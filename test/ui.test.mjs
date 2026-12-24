@@ -162,7 +162,7 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.2.0');
+  assert.equal(summary.json.version, '0.3.0');
 });
 
 test('ui: HTML содержит основные экраны, вход и элементы управления', () => {

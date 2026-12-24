@@ -190,7 +190,7 @@ test('api: /api/* требует ключ хаба, summary/providers/settings/m
 
   const summary = await requestJson(`${base}/api/summary`, { token: apiHubKey });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.2.0');
+  assert.equal(summary.json.version, '0.3.0');
   assert.equal(summary.json.providers, 0);
   assert.equal(summary.json.models, 0);
   assert.equal(summary.json.modelDisplayMode, 'plain');

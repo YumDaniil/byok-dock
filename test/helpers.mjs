@@ -321,20 +321,35 @@ export function runCli(args, { env = {}, timeoutMs = 30_000 } = {}) {
 
 /**
  * Запустить `byokdock serve --port 0` и дождаться строки с адресом.
+ * passwordStdin: пароль передаётся одной строкой в stdin (как это делает
+ * macOS-приложение), без переменной BYOKDOCK_TEST_PASSWORD.
  * Возвращает порт, строку URL, живые stdout/stderr и функцию остановки.
  */
-export function startCliServe({ home, password, port = 0, extraArgs = [], extraEnv = {} }) {
-  const args = ['serve', '--port', String(port), ...extraArgs];
+export function startCliServe({
+  home,
+  password,
+  port = 0,
+  extraArgs = [],
+  extraEnv = {},
+  passwordStdin = false,
+  stdinData = undefined,
+}) {
+  const args = ['serve', '--port', String(port), ...(passwordStdin ? ['--password-stdin'] : []), ...extraArgs];
+  const env = {
+    ...process.env,
+    BYOKDOCK_HOME: home,
+    BYOKDOCK_TEST_MODE: '1',
+    ...(passwordStdin ? {} : { BYOKDOCK_TEST_PASSWORD: password }),
+    ...extraEnv,
+  };
   const child = spawn(process.execPath, [BIN_PATH, ...args], {
-    env: {
-      ...process.env,
-      BYOKDOCK_HOME: home,
-      BYOKDOCK_TEST_MODE: '1',
-      BYOKDOCK_TEST_PASSWORD: password,
-      ...extraEnv,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    env,
+    stdio: [passwordStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
+  if (passwordStdin) {
+    child.stdin.on('error', () => {});
+    child.stdin.end(stdinData !== undefined ? stdinData : `${password}\n`);
+  }
   let stdout = '';
   let stderr = '';
   let settled = false;

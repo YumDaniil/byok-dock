@@ -16,7 +16,7 @@ import { generateHubKey, createHubKeyRecord, resetHubKey, verifyHubKey } from '.
 import { emptyVaultData, readVaultFile, vaultKeys, writeVaultFile } from './vault.mjs';
 import { validateAlias, normalizeBaseUrl, parseModels, maskSecret } from './providers.mjs';
 import { createLogger } from './log.mjs';
-import { createDockServer, HOST } from './server.mjs';
+import { createDockServer, HOST, LAN_HOST } from './server.mjs';
 import { createRuntime } from './runtime.mjs';
 import {
   HUB_KEY_ENV,
@@ -33,8 +33,12 @@ const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совмест
   byokdock provider list              alias, baseUrl, маска ключа, модели
   byokdock provider remove <alias>    удалить провайдера и его ключ
   byokdock key reset                  выпустить новый ключ хаба
-  byokdock serve [--port 8787]        запустить шлюз на 127.0.0.1
-  byokdock hermes-sync [--prune]      добавить/обновить провайдеров в Hermes
+  byokdock serve [--port 8787] [--lan] [--password-stdin]
+                                      запустить шлюз (по умолчанию только 127.0.0.1;
+                                      --lan — доступ в локальной сети по HTTP без шифрования;
+                                      --password-stdin — прочитать пароль одной строкой из stdin)
+  byokdock hermes-sync [--prune] [--port 8787]
+                                      добавить/обновить провайдеров в Hermes
   byokdock --version
   byokdock --help
 
@@ -43,7 +47,8 @@ const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совмест
   HERMES_HOME                         каталог Hermes (по умолчанию ~/.hermes)
 
 Парольная фраза и ключи провайдеров вводятся скрыто с терминала и не попадают
-в аргументы командной строки. Шлюз слушает только 127.0.0.1.
+в аргументы командной строки. По умолчанию шлюз слушает только 127.0.0.1;
+флаг --lan открывает доступ другим устройствам в локальной сети.
 `;
 
 /** Скрытый ввод строки с терминала (без эха). */
@@ -116,6 +121,84 @@ export function readHidden(label) {
   });
 }
 
+/**
+ * Прочитать одну строку пароля из stdin (для --password-stdin, запуск из GUI).
+ * Без эха, без логов и без argv; лишние данные после перевода строки не читаются.
+ */
+export function readStdinLine({ maxBytes = 8192, timeoutMs = 30_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    if (!stdin) {
+      reject(new Error('Не удалось прочитать пароль из stdin: stdin недоступен'));
+      return;
+    }
+    const chunks = [];
+    let total = 0;
+    let done = false;
+    let timer = null;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      stdin.removeListener('data', onData);
+      stdin.removeListener('end', onEnd);
+      stdin.removeListener('error', onError);
+      try {
+        stdin.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        stdin.unref?.();
+      } catch {
+        // ignore
+      }
+    };
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      if (err) {
+        reject(err);
+        return;
+      }
+      let line = Buffer.concat(chunks).toString('utf8');
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      resolve(line);
+    };
+    const onData = (chunk) => {
+      if (done) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const nl = buf.indexOf(0x0a);
+      if (nl !== -1) {
+        if (total + nl > maxBytes) {
+          finish(new Error('Строка пароля из stdin слишком длинная'));
+          return;
+        }
+        chunks.push(buf.subarray(0, nl));
+        total += nl;
+        finish();
+        return;
+      }
+      total += buf.length;
+      if (total > maxBytes) {
+        finish(new Error('Строка пароля из stdin слишком длинная'));
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => finish(); // EOF без перевода строки — берём то, что пришло
+    const onError = () => finish(new Error('Не удалось прочитать пароль из stdin'));
+
+    timer = setTimeout(() => finish(new Error('Пароль не получен из stdin за отведённое время')), timeoutMs);
+    stdin.on('data', onData);
+    stdin.on('end', onEnd);
+    stdin.on('error', onError);
+    stdin.resume();
+  });
+}
+
 function testPassword(home) {
   if (!isTestHome(home, process.env)) return null;
   const value = process.env.BYOKDOCK_TEST_PASSWORD;
@@ -146,7 +229,7 @@ async function getProviderApiKey(home, alias) {
   return value;
 }
 
-function parseFlags(args, allowed) {
+function parseFlags(args, allowed, { booleans = [] } = {}) {
   const positional = [];
   const flags = {};
   for (let i = 0; i < args.length; i += 1) {
@@ -163,7 +246,13 @@ function parseFlags(args, allowed) {
         value = name.slice(eq + 1);
         name = name.slice(0, eq);
       }
-      if (!allowed.includes(name)) throw new Error(`Неизвестный параметр --${name}`);
+      if (!allowed.includes(name) && !booleans.includes(name)) throw new Error(`Неизвестный параметр --${name}`);
+      if (booleans.includes(name)) {
+        if (value !== undefined) throw new Error(`Флаг --${name} не принимает значение`);
+        if (Object.hasOwn(flags, name)) throw new Error(`Параметр --${name} указан дважды`);
+        flags[name] = true;
+        continue;
+      }
       if (value === undefined) {
         if (i + 1 >= args.length) throw new Error(`Не указано значение для --${name}`);
         i += 1;
@@ -178,6 +267,53 @@ function parseFlags(args, allowed) {
     }
   }
   return { positional, flags };
+}
+
+function parsePortFlag(value, min, max) {
+  if (!/^\d+$/.test(String(value))) {
+    throw new Error(`--port должен быть целым числом от ${min} до ${max}`);
+  }
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < min || port > max) {
+    throw new Error(`--port должен быть целым числом от ${min} до ${max}`);
+  }
+  return port;
+}
+
+/** Разобрать аргументы `serve` без запуска сервера (удобно для тестов и GUI-обвязки). */
+export function parseServeArgs(args) {
+  const { positional, flags } = parseFlags(args, ['port'], { booleans: ['lan', 'password-stdin'] });
+  if (positional.length > 0) {
+    throw new Error('Использование: byokdock serve [--port 8787] [--lan] [--password-stdin]');
+  }
+  const port = Object.hasOwn(flags, 'port') ? parsePortFlag(flags.port, 0, 65535) : DEFAULT_PORT;
+  const lan = flags.lan === true;
+  return {
+    port,
+    lan,
+    host: lan ? LAN_HOST : HOST,
+    passwordStdin: flags['password-stdin'] === true,
+  };
+}
+
+/** Разобрать аргументы `hermes-sync`. */
+export function parseHermesSyncArgs(args) {
+  const { positional, flags } = parseFlags(args, ['port'], { booleans: ['prune'] });
+  if (positional.length > 0) {
+    throw new Error('Использование: byokdock hermes-sync [--prune] [--port 8787]');
+  }
+  return {
+    prune: flags.prune === true,
+    port: Object.hasOwn(flags, 'port') ? parsePortFlag(flags.port, 1, 65535) : DEFAULT_PORT,
+  };
+}
+
+/** Предупреждение в лог при явном LAN-режиме; секретов не содержит. */
+export function formatLanWarning(port) {
+  return (
+    `Предупреждение: LAN-режим включён (--lan): сервер слушает ${LAN_HOST}:${port} и доступен ` +
+    'другим устройствам в локальной сети. Трафик не шифруется; доступ по-прежнему требует ключ хаба.\n'
+  );
 }
 
 async function cmdInit() {
@@ -332,20 +468,7 @@ async function resolveHubKeyForSync(home, config, hermesHome) {
 }
 
 async function cmdHermesSync(args) {
-  let prune = false;
-  const positional = [];
-  for (const arg of args) {
-    if (arg === '--prune') {
-      prune = true;
-    } else if (arg.startsWith('-')) {
-      throw new Error(`Неизвестный параметр ${arg}`);
-    } else {
-      positional.push(arg);
-    }
-  }
-  if (positional.length > 0) {
-    throw new Error('Использование: byokdock hermes-sync [--prune]');
-  }
+  const { prune, port } = parseHermesSyncArgs(args);
 
   const home = getHome();
   const config = loadConfig(home);
@@ -367,6 +490,7 @@ async function cmdHermesSync(args) {
     prune,
     hubKey,
     verifyHubKey: (key) => verifyHubKey(key, config),
+    port,
   });
 
   process.stdout.write(`Hermes: ${result.configPath}\n`);
@@ -396,11 +520,15 @@ async function cmdHermesSync(args) {
   }
 }
 
-function listen(server, port) {
+function listen(server, port, host = HOST) {
   return new Promise((resolve, reject) => {
     const onError = (err) => {
       server.removeListener('listening', onListening);
-      reject(new Error(`Не удалось запустить сервер на ${HOST}:${port}${err && err.code ? ` (${err.code})` : ''}`));
+      const code = err && err.code ? err.code : '';
+      let reason = `Не удалось запустить сервер на ${host}:${port}`;
+      if (code === 'EADDRINUSE') reason = `Не удалось запустить сервер: порт ${port} на ${host} уже занят`;
+      else if (code === 'EACCES') reason = `Не удалось запустить сервер: нет прав на порт ${port} на ${host}`;
+      reject(new Error(`${reason}${code ? ` (${code})` : ''}`));
     };
     const onListening = () => {
       server.removeListener('error', onError);
@@ -408,30 +536,26 @@ function listen(server, port) {
     };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen(port, HOST);
+    server.listen(port, host);
   });
 }
 
 async function cmdServe(args) {
-  const { positional, flags } = parseFlags(args, ['port']);
-  if (positional.length > 0) throw new Error('Использование: byokdock serve [--port 8787]');
-  let port = DEFAULT_PORT;
-  if (Object.hasOwn(flags, 'port')) {
-    if (!/^\d+$/.test(String(flags.port))) {
-      throw new Error('--port должен быть целым числом от 0 до 65535');
-    }
-    port = Number(flags.port);
-    if (!Number.isInteger(port) || port < 0 || port > 65535) {
-      throw new Error('--port должен быть целым числом от 0 до 65535');
-    }
-  }
+  const { port, lan, host, passwordStdin } = parseServeArgs(args);
 
   const home = getHome();
   const config = loadConfig(home);
   for (const warning of permissionWarnings(home)) {
     process.stderr.write(`Предупреждение: ${warning}\n`);
   }
-  const password = await getPassword(home);
+  let password;
+  if (passwordStdin) {
+    // В терминале скрываем ввод (в консоли он не эхится); из pipe читаем одну строку.
+    password = process.stdin.isTTY ? await readHidden('Парольная фраза: ') : await readStdinLine();
+    if (!password) throw new Error('Парольная фраза не может быть пустой');
+  } else {
+    password = await getPassword(home);
+  }
   const vaultData = readVaultFile(vaultPath(home), password);
   const keys = vaultKeys(vaultData);
   for (const provider of Object.values(config.providers)) {
@@ -442,30 +566,39 @@ async function cmdServe(args) {
 
   const log = createLogger();
   const runtime = createRuntime({ home, password, config, keys, vaultData });
+  let actualPort = port;
   const server = createDockServer({
     runtime,
     log,
     // Ключ хаба перечитывается из config.json, поэтому key reset действует
     // сразу, без перезапуска сервера.
     getAuthRecord: () => loadConfig(home),
+    // Hermes-sync из веб-UI пишет base_url с текущим (фактическим) портом сервера.
+    gatewayPort: () => actualPort,
   });
 
-  await listen(server, port);
+  await listen(server, port, host);
   const address = server.address();
-  const actualPort = address && typeof address === 'object' ? address.port : port;
-  process.stdout.write(`BYOK Dock ${VERSION} слушает http://${HOST}:${actualPort}\n`);
+  actualPort = address && typeof address === 'object' ? address.port : port;
+  if (lan) process.stderr.write(formatLanWarning(actualPort));
 
-  await new Promise((resolve) => {
+  // Обработчики сигналов ставим до строки готовности, чтобы приложение,
+  // увидевшее «слушает», могло сразу безопасно остановить процесс.
+  const stopped = new Promise((resolve) => {
     let stopping = false;
     const stop = () => {
       if (stopping) return;
       stopping = true;
+      process.removeListener('SIGINT', stop);
+      process.removeListener('SIGTERM', stop);
       server.close(() => resolve());
       if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   });
+  process.stdout.write(`BYOK Dock ${VERSION} слушает http://${host}:${actualPort}\n`);
+  await stopped;
 }
 
 export async function main(argv = process.argv.slice(2)) {

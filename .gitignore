@@ -18,3 +18,11 @@ Thumbs.db
 coverage/
 *.tgz
 *.tmp
+
+# macOS-приложение: сгенерированный Xcode-проект, сборка, кэш Node и staged runtime
+macos/*.xcodeproj/
+macos/build/
+macos/.cache/
+macos/Resources/node
+macos/Resources/app/
+macos/Resources/Node-LICENSE.txt

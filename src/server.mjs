@@ -15,8 +15,9 @@ import {
   syncHermes,
 } from './hermes-sync.mjs';
 
-/** Шлюз слушает только loopback; другого адреса нет. */
+/** Шлюз по умолчанию слушает только loopback; LAN-адрес — только при явном --lan. */
 export const HOST = '127.0.0.1';
+export const LAN_HOST = '0.0.0.0';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -95,7 +96,8 @@ function methodNotAllowed(res, allow) {
  *   authRecord | getAuthRecord — запись ключа хаба (или функция, читающая её из config.json)
  *   upstreamTimeoutMs, modelsTimeoutMs, fetchImpl — для тестов
  *   hermesHome               — каталог Hermes (по умолчанию HERMES_HOME или ~/.hermes)
- *   gatewayPort              — порт в base_url для hermes-sync (по умолчанию 8787)
+ *   gatewayPort              — порт в base_url для hermes-sync: число или функция,
+ *                              возвращающая текущий порт сервера (по умолчанию 8787)
  */
 export function createDockServer({
   runtime = null,
@@ -119,6 +121,17 @@ export function createDockServer({
   const proxy = createProxy({ runtime: rt, fetchImpl, upstreamTimeoutMs, modelsTimeoutMs });
   const readAuth = typeof getAuthRecord === 'function' ? getAuthRecord : () => authRecord;
   const hermesHomeFor = () => (typeof hermesHome === 'function' ? hermesHome() : hermesHome);
+  const gatewayPortFor = () => {
+    let value = gatewayPort;
+    if (typeof value === 'function') {
+      try {
+        value = value();
+      } catch {
+        value = null;
+      }
+    }
+    return Number.isInteger(value) && value >= 1 && value <= 65535 ? value : DEFAULT_PORT;
+  };
 
   const server = http.createServer((req, res) => {
     const started = performance.now();
@@ -271,7 +284,7 @@ export function createDockServer({
           providers,
           hermesHome: hermesHomeFor(),
           prune,
-          port: gatewayPort,
+          port: gatewayPortFor(),
         });
         sendJson(res, 200, preview);
         return;
@@ -290,7 +303,7 @@ export function createDockServer({
           prune: body.prune === true,
           hubKey: token,
           verifyHubKey: (key) => verifyHubKey(key, record || rt.config),
-          port: gatewayPort,
+          port: gatewayPortFor(),
         });
         sendJson(res, 200, result);
         return;

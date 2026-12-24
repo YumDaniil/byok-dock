@@ -1,5 +1,83 @@
 # Changelog
 
+## v0.3.0
+
+**Этапы A–D плана v0.3.0: серверные флаги для GUI, нативное macOS-приложение,
+упаковка и установка `.app`.** Сборка, ad-hoc подпись, 44 проверки бандла и
+установка в `/Applications/BYOK Dock.app` выполнены. Приложение при этом **не
+запускалось**, Keychain не использовался, реальные `~/.hermes/config.yaml` и
+`~/.config/byokdock` не затрагивались; ручной GUI-этап E — по отдельной команде.
+Полный отчёт: [docs/v0.3.0.md](docs/v0.3.0.md), сборка: [macos/README.md](macos/README.md).
+
+### Добавлено
+
+- `serve --password-stdin`: чтение одной строки пароля из stdin (без эха, логов
+  и argv); в TTY без флага — прежний скрытый ввод.
+- `serve --lan`: явный доступ в локальной сети (`0.0.0.0:<port>`, HTTP без
+  шифрования, предупреждение в stderr, доступ по ключу хаба). По умолчанию —
+  только `127.0.0.1`; `--host` не поддерживается.
+- Строка готовности в stdout `BYOK Dock 0.3.0 слушает http://<host>:<port>`,
+  корректная остановка по `SIGTERM`/`SIGINT`, понятная ошибка занятого порта.
+- `hermes-sync --port N` и использование фактического порта сервера в
+  `/api/hermes/sync`; без `--port` — 8787, как раньше.
+- **macOS-приложение** (`macos/`): SwiftUI-окно + `WKWebView` с веб-UI v0.2 +
+  встроенный Node-сервер (не Electron).
+  - автозапуск сервера при открытии приложения, статус и кнопки
+    «Запустить / Остановить / Перезапустить», «В браузере», «Журнал»;
+  - `KeychainStore`: пароль хранилища в Keychain macOS
+    (`ru.byokdock.app` / `vault-password`), сохранение после успешного запуска,
+    авто-разблокировка, повторный запрос при ошибке, «Забыть пароль»;
+  - `MenuBarController`: постоянная иконка в строке меню, меню «Открыть BYOK
+    Dock», статус, старт/стоп/перезапуск, «Настройки…», «Выйти полностью»;
+  - жизненный цикл: закрытие окна и ⌘Q скрывают окно, сервер и иконка остаются;
+    полный выход — только «Выйти полностью» (остановка сервера → `NSApp.terminate`);
+  - single instance (`LSMultipleInstancesProhibited` + проверка в AppDelegate),
+    повторный запуск показывает окно;
+  - настройки: порт (8787 по умолчанию, предупреждение о повторном Hermes-sync),
+    LAN (выключен по умолчанию, большое предупреждение о нешифрованном трафике),
+    Keychain, «О приложении»;
+  - `WKWebView` только для `http://127.0.0.1:<port>/`, внешние ссылки и окна
+    заблокированы; ATS — только `NSAllowsLocalNetworking` и исключения
+    `localhost`/`127.0.0.1`, без `NSAllowsArbitraryLoads`;
+  - бандл: `Contents/Resources/node` (официальный Node v26.13.0 arm64),
+    `app/bin`, `app/src`, `app/public`, `app/package.json` (без `node_modules`),
+    `AppIcon.icns`, лицензия Node; `BYOKDock.entitlements` — без App Sandbox;
+  - ad-hoc подпись (`Signature=adhoc`), вложенный Node сохраняет официальную
+    подпись Node.js Foundation; Info.plist: bundle id `ru.byokdock.app`,
+    display name `BYOK Dock`, версия `0.3.0`.
+- Иконка приложения (`Resources/AppIcon.icns`) и генератор
+  `scripts/make-macos-icon.swift`.
+- Скрипты: `scripts/stage-runtime.sh` (официальный Node tar с проверкой SHA-256
+  и `otool -L`, копирование файлов сервера), `scripts/build-macos.sh`
+  (staging → xcodegen → xcodebuild Release → ad-hoc codesign → проверки →
+  `/Applications/BYOK Dock.app` с бэкапом старой копии),
+  `scripts/verify-macos-bundle.sh` (44 проверки бандла без запуска).
+- Тесты `test/serve.test.mjs` (`--password-stdin`, `--port`/`--lan`, SIGTERM,
+  занятый порт, `hermes-sync --port`); всего 78 тестов.
+- Документация: `macos/README.md`, `docs/v0.3.0.md`, раздел о v0.3.0 в
+  `docs/security.md`, обновлены `README.md` и `.gitignore`.
+
+### Изменено
+
+- `package.json`, `src/config.mjs` (`VERSION`), `Info.plist` — `0.3.0`.
+- `byokdock serve` печатает фактический порт после `listen` (для диагностики и
+  GUI); обработчики `SIGTERM`/`SIGINT` ставятся до строки готовности.
+
+### Проверено
+
+- `npm test` — 78/78 PASS; `npm run check` — OK.
+- `xcodebuild Release` — `** BUILD SUCCEEDED **`, 0 предупреждений Swift.
+- `verify-macos-bundle.sh` — 44/44 PASS для `macos/build/BYOK Dock.app` и
+  `/Applications/BYOK Dock.app` (`plutil`, `codesign --verify --deep --strict`,
+  ad-hoc, `otool -L` только системные dylib, ATS, ресурсы, отсутствие
+  `node_modules`, совпадение файлов с проектом, запуск встроенного Node в
+  `env -i`, `node --check`).
+- 27 самотестов `ServerConfig` и 16 smoke-проверок встроенного Node/файлов
+  бандла на временном `BYOKDOCK_HOME` и эфемерном порту — PASS (пароль не в
+  argv/выводе, `/health`, веб-UI, SIGTERM, ошибки пароля/порта/хранилища).
+- **Не проверено (этап E):** запуск GUI, окно/WKWebView, Keychain, меню-бар,
+  ⌘Q/закрытие/полный выход, LAN на реальном интерфейсе.
+
 ## v0.2.0
 
 Этапы A–D плана v0.2.0: runtime/CRUD провайдеров, режимы моделей, `/p/<alias>`,

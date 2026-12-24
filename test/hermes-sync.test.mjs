@@ -392,7 +392,7 @@ test('/api/hermes: preview и sync с общим ключом хаба, бэка
   const synced = configOf(apiHermes);
   assert.ok(synced.includes('byok-dock-mock:'));
   assert.ok(synced.includes('byok-dock-mock2:'));
-  assert.ok(synced.includes("base_url: 'http://127.0.0.1:8787/p/mock2/v1'"));
+  assert.ok(synced.includes(`base_url: 'http://127.0.0.1:${info.port}/p/mock2/v1'`));
   assert.ok(synced.includes('other-provider:'));
   assert.ok(synced.includes('provider: byok-dock'));
   assert.ok(envOf(apiHermes).includes(`${HUB_KEY_ENV}=${hubKey}`));
