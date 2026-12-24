@@ -153,6 +153,32 @@ async function listen(server) {
   return address.port;
 }
 
+function textFromContent(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (typeof part === 'string') return part;
+      if (part && typeof part.text === 'string') return part.text;
+      return '';
+    })
+    .join('');
+}
+
+function extractAssistantText(json) {
+  const choice = json && Array.isArray(json.choices) ? json.choices[0] : null;
+  const message = choice && choice.message && typeof choice.message === 'object' ? choice.message : null;
+  if (!message) return { text: '', field: '', finish: choice && choice.finish_reason };
+  const content = textFromContent(message.content).trim();
+  if (content) return { text: content, field: 'content', finish: choice.finish_reason };
+  for (const field of ['reasoning_content', 'reasoning']) {
+    const raw = message[field];
+    const text = (typeof raw === 'string' ? raw : textFromContent(raw)).trim();
+    if (text) return { text, field, finish: choice.finish_reason };
+  }
+  return { text: '', field: '', finish: choice.finish_reason };
+}
+
 async function main() {
   line(`BYOK Dock ${VERSION} — живая проверка`);
   line(`Каталог данных: ${HOME}`);
@@ -240,21 +266,24 @@ async function main() {
     const chatBody = {
       model,
       messages: [{ role: 'user', content: 'Ответь одним словом: работает' }],
-      max_tokens: 32,
+      max_tokens: 512,
     };
     const chatRes = await api('/v1/chat/completions', { method: 'POST', body: JSON.stringify(chatBody) });
     const chatRaw = await chatRes.text();
     if (!chatRes.ok) fail(`Обычный запрос: HTTP ${chatRes.status} — ${errorMessage(chatRaw)}`);
     let chatJson;
     try { chatJson = JSON.parse(chatRaw); } catch { fail('Обычный ответ не является JSON'); }
-    const answer = chatJson && chatJson.choices && chatJson.choices[0] && chatJson.choices[0].message
-      ? chatJson.choices[0].message.content : '';
-    if (typeof answer !== 'string' || !answer.trim()) fail('Обычный ответ пустой');
-    line(`  ✓ обычный ответ: ${answer.replace(/\s+/g, ' ').trim().slice(0, 140)}`);
+    const answerInfo = extractAssistantText(chatJson);
+    if (!answerInfo.text) {
+      const finish = answerInfo.finish ? ` (finish_reason: ${answerInfo.finish})` : '';
+      fail(`Обычный ответ пустой${finish}: модель не вернула ни content, ни reasoning_content`);
+    }
+    const answerNote = answerInfo.field !== 'content' ? ` (${answerInfo.field})` : '';
+    line(`  ✓ обычный ответ${answerNote}: ${answerInfo.text.replace(/\s+/g, ' ').trim().slice(0, 140)}`);
 
     const streamRes = await api('/v1/chat/completions', {
       method: 'POST',
-      body: JSON.stringify({ ...chatBody, stream: true, max_tokens: 16 }),
+      body: JSON.stringify({ ...chatBody, stream: true }),
     });
     if (!streamRes.ok) {
       const raw = await streamRes.text();
