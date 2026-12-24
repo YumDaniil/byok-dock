@@ -1,4 +1,10 @@
+import { VERSION } from './config.mjs';
 import { splitModel } from './providers.mjs';
+import {
+  buildDisplayCatalog,
+  createModelCatalog,
+  parsePrefixedModel,
+} from './models.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 120_000;
@@ -17,8 +23,9 @@ export class HttpError extends Error {
 /**
  * Прочитать JSON-тело запроса не больше limit байт.
  * Слишком большое тело не буферизуется: байты отбрасываются, клиент получает 413.
+ * allowEmpty: пустое тело считается {} (нужно для POST /api/hermes/sync).
  */
-export function readJsonBody(req, limit = MAX_BODY_BYTES) {
+export function readJsonBody(req, limit = MAX_BODY_BYTES, { allowEmpty = false } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -54,11 +61,20 @@ export function readJsonBody(req, limit = MAX_BODY_BYTES) {
       }
       const text = Buffer.concat(chunks).toString('utf8');
       if (!text.trim()) {
+        if (allowEmpty) {
+          resolve({});
+          return;
+        }
         reject(new HttpError(400, 'Пустое тело запроса: ожидался JSON', 'invalid_request_error'));
         return;
       }
       try {
-        resolve(JSON.parse(text));
+        const parsed = JSON.parse(text);
+        if (allowEmpty && (parsed === null || parsed === undefined)) {
+          resolve({});
+          return;
+        }
+        resolve(parsed);
       } catch {
         reject(new HttpError(400, 'Некорректный JSON в теле запроса', 'invalid_request_error'));
       }
@@ -117,102 +133,169 @@ function waitForDrainOrClose(res) {
 }
 
 /**
- * OpenAI-совместимый прокси: /v1/models и /v1/chat/completions.
- * Ключи провайдеров приходят только из расшифрованного vault (аргумент keys).
+ * OpenAI-совместимый прокси: /v1/models и /v1/chat/completions,
+ * а также /p/<alias>/v1/... (force-alias). Ключи провайдеров приходят
+ * только из расшифрованного vault (runtime.keys или аргумент keys).
  */
 export function createProxy({
-  config,
+  runtime = null,
+  config = null,
   keys = {},
   fetchImpl = globalThis.fetch,
   upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
   modelsTimeoutMs = DEFAULT_MODELS_TIMEOUT_MS,
+  catalog = null,
 } = {}) {
-  const providers = config && config.providers && typeof config.providers === 'object' ? config.providers : {};
+  const getConfig = runtime ? () => runtime.config : () => config;
+  const getKeys = runtime ? () => runtime.keys : () => keys;
+  const modelCatalog = catalog || runtime?.catalog || createModelCatalog({
+    getConfig,
+    getKeys,
+    fetchImpl,
+    modelsTimeoutMs,
+  });
 
-  async function fetchProviderModels(provider, key) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), modelsTimeoutMs);
-    try {
-      const response = await fetchImpl(joinUrl(provider.baseUrl, '/models'), {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${key}`,
-          Accept: 'application/json',
-          'User-Agent': 'byokdock/0.1.0',
-        },
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        try {
-          await response.body?.cancel?.();
-        } catch {
-          // ignore
-        }
-        return [];
-      }
-      const json = await response.json();
-      const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : [];
-      const out = [];
-      for (const item of list) {
-        const id = typeof item === 'string' ? item : item && typeof item.id === 'string' ? item.id : null;
-        if (id && !out.includes(id)) out.push(id);
-      }
-      return out;
-    } catch {
-      return [];
-    } finally {
-      clearTimeout(timer);
-    }
+  function currentProviders() {
+    const cfg = getConfig();
+    return cfg && cfg.providers && typeof cfg.providers === 'object' && !Array.isArray(cfg.providers)
+      ? cfg.providers
+      : {};
   }
 
-  /** Собрать список моделей всех провайдеров; ошибка одного не роняет остальных. */
+  function currentKeys() {
+    const map = getKeys();
+    return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+  }
+
+  function currentMode() {
+    const cfg = getConfig();
+    return cfg && cfg.modelDisplayMode === 'prefix' ? 'prefix' : 'plain';
+  }
+
+  function findProvider(alias) {
+    const providers = currentProviders();
+    const provider = Object.hasOwn(providers, alias) ? providers[alias] : null;
+    if (!provider || typeof provider !== 'object' || typeof provider.baseUrl !== 'string') return null;
+    return provider;
+  }
+
+  /** /v1/models: plain → alias/model, prefix → [alias] Название. */
   async function handleModels() {
-    const data = [];
-    const seen = new Set();
-    for (const provider of Object.values(providers)) {
-      if (!provider || typeof provider !== 'object' || typeof provider.alias !== 'string' || typeof provider.baseUrl !== 'string') {
-        continue;
-      }
-      try {
-        let models = Array.isArray(provider.models) && provider.models.length > 0 ? provider.models : null;
-        if (!models) {
-          const key = Object.hasOwn(keys, provider.alias) ? keys[provider.alias] : null;
-          if (typeof key !== 'string' || !key) continue;
-          models = await fetchProviderModels(provider, key);
-        }
-        for (const model of models) {
-          if (typeof model !== 'string' || !model) continue;
-          const id = `${provider.alias}/${model}`;
-          if (seen.has(id)) continue;
-          seen.add(id);
-          data.push({ id, object: 'model', owned_by: provider.alias });
-        }
-      } catch {
-        // повреждённая запись провайдера не должна ломать /v1/models
-      }
-    }
-    return { object: 'list', data };
+    const groups = await modelCatalog.get();
+    const entries = buildDisplayCatalog(groups, currentMode());
+    return {
+      object: 'list',
+      data: entries.map((entry) => ({ id: entry.id, object: 'model', owned_by: entry.alias })),
+    };
   }
 
-  async function handleChat(req, res, logCtx = {}) {
+  /** /p/<alias>/v1/models: только чистые upstream-ID этого alias. */
+  async function handleProviderModels(alias) {
+    const provider = findProvider(alias);
+    if (!provider) {
+      throw new HttpError(404, `Провайдер «${alias}» не найден`, 'not_found_error');
+    }
+    const groups = await modelCatalog.get();
+    const group = groups.find((item) => item.alias === alias);
+    const entries = group ? group.entries : [];
+    return {
+      object: 'list',
+      data: entries.map((entry) => ({ id: entry.id, object: 'model', owned_by: alias })),
+    };
+  }
+
+  async function findPrefixedRoute(alias, displayName) {
+    const groups = await modelCatalog.get();
+    const wanted = `[${alias}] ${displayName}`;
+    const hit = buildDisplayCatalog(groups, 'prefix').find((entry) => entry.id === wanted);
+    if (!hit) return null;
+    return { alias: hit.alias, model: hit.upstreamModel };
+  }
+
+  async function resolveChatRoute(rawModel, forceAlias) {
+    if (typeof rawModel !== 'string' || !rawModel.trim()) {
+      throw new HttpError(400, 'Поле "model" обязательно. Формат: alias/model или [alias] Название', 'invalid_request_error');
+    }
+    const model = rawModel.trim();
+    if (forceAlias) {
+      if (model.startsWith('[')) {
+        const parsed = parsePrefixedModel(model);
+        if (!parsed) {
+          throw new HttpError(400, 'Модель должна быть в формате alias/model или [alias] Название', 'invalid_request_error');
+        }
+        if (parsed.alias !== forceAlias) {
+          throw new HttpError(
+            400,
+            `Модель «${model}» относится к другому провайдеру; на /p/${forceAlias} используйте модель «${forceAlias}»`,
+            'invalid_request_error',
+          );
+        }
+        const hit = await findPrefixedRoute(parsed.alias, parsed.displayName);
+        if (!hit) {
+          throw new HttpError(
+            404,
+            `Модель «${model}» не найдена у провайдера «${forceAlias}». Используйте ID из /p/${forceAlias}/v1/models`,
+            'not_found_error',
+          );
+        }
+        return hit;
+      }
+      const prefix = `${forceAlias}/`;
+      if (model.startsWith(prefix)) {
+        const rest = model.slice(prefix.length);
+        if (!rest) {
+          throw new HttpError(400, 'Модель должна быть в формате alias/model или [alias] Название', 'invalid_request_error');
+        }
+        return { alias: forceAlias, model: rest };
+      }
+      return { alias: forceAlias, model };
+    }
+
+    if (model.startsWith('[')) {
+      const parsed = parsePrefixedModel(model);
+      if (!parsed) {
+        throw new HttpError(400, 'Модель должна быть в формате alias/model или [alias] Название', 'invalid_request_error');
+      }
+      const hit = await findPrefixedRoute(parsed.alias, parsed.displayName);
+      if (!hit) {
+        throw new HttpError(
+          404,
+          `Модель «${model}» не найдена. Используйте ID из /v1/models или формат alias/model`,
+          'not_found_error',
+        );
+      }
+      return hit;
+    }
+
+    const route = splitModel(model);
+    if (!route) {
+      throw new HttpError(
+        400,
+        'Модель должна быть в формате alias/model (например, deepseek/deepseek-chat) или [alias] Название',
+        'invalid_request_error',
+      );
+    }
+    return route;
+  }
+
+  async function handleChat(req, res, logCtx = {}, options = {}) {
+    const forceAlias = typeof options.forceAlias === 'string' && options.forceAlias ? options.forceAlias : null;
     const body = await readJsonBody(req, MAX_BODY_BYTES);
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new HttpError(400, 'Тело запроса должно быть JSON-объектом', 'invalid_request_error');
     }
     if (typeof body.model !== 'string' || !body.model.trim()) {
-      throw new HttpError(400, 'Поле "model" обязательно. Формат: alias/model', 'invalid_request_error');
+      throw new HttpError(400, 'Поле "model" обязательно. Формат: alias/model или [alias] Название', 'invalid_request_error');
     }
-    const route = splitModel(body.model);
-    if (!route) {
-      throw new HttpError(400, 'Модель должна быть в формате alias/model (например, deepseek/deepseek-chat)', 'invalid_request_error');
-    }
+    const route = await resolveChatRoute(body.model, forceAlias);
     logCtx.alias = route.alias;
     logCtx.model = route.model;
 
-    const provider = Object.hasOwn(providers, route.alias) ? providers[route.alias] : null;
-    if (!provider || typeof provider !== 'object' || typeof provider.baseUrl !== 'string') {
+    const provider = findProvider(route.alias);
+    if (!provider) {
       throw new HttpError(404, `Провайдер «${route.alias}» не найден. Формат модели: alias/model`, 'not_found_error');
     }
+    const keys = currentKeys();
     const key = Object.hasOwn(keys, route.alias) ? keys[route.alias] : null;
     if (typeof key !== 'string' || key.length === 0) {
       throw new HttpError(502, `Для провайдера «${route.alias}» нет ключа в хранилище`, 'upstream_error');
@@ -264,7 +347,7 @@ export function createProxy({
             Authorization: `Bearer ${key}`,
             'Content-Type': 'application/json',
             Accept: isStream ? 'text/event-stream' : 'application/json',
-            'User-Agent': 'byokdock/0.1.0',
+            'User-Agent': `byokdock/${VERSION}`,
           },
           body: payloadText,
           signal: controller.signal,
@@ -384,5 +467,5 @@ export function createProxy({
     }
   }
 
-  return { handleModels, handleChat };
+  return { handleModels, handleProviderModels, handleChat };
 }

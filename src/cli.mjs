@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   VERSION,
   DEFAULT_PORT,
@@ -11,11 +12,18 @@ import {
   saveConfig,
   permissionWarnings,
 } from './config.mjs';
-import { generateHubKey, createHubKeyRecord, resetHubKey } from './auth.mjs';
+import { generateHubKey, createHubKeyRecord, resetHubKey, verifyHubKey } from './auth.mjs';
 import { emptyVaultData, readVaultFile, vaultKeys, writeVaultFile } from './vault.mjs';
 import { validateAlias, normalizeBaseUrl, parseModels, maskSecret } from './providers.mjs';
 import { createLogger } from './log.mjs';
 import { createDockServer, HOST } from './server.mjs';
+import { createRuntime } from './runtime.mjs';
+import {
+  HUB_KEY_ENV,
+  readHermesEnvValue,
+  resolveHermesHome,
+  syncHermes,
+} from './hermes-sync.mjs';
 
 const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совместимый шлюз для ваших API-ключей
 
@@ -26,11 +34,13 @@ const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совмест
   byokdock provider remove <alias>    удалить провайдера и его ключ
   byokdock key reset                  выпустить новый ключ хаба
   byokdock serve [--port 8787]        запустить шлюз на 127.0.0.1
+  byokdock hermes-sync [--prune]      добавить/обновить провайдеров в Hermes
   byokdock --version
   byokdock --help
 
 Переменные окружения:
   BYOKDOCK_HOME                       каталог данных (по умолчанию ~/.config/byokdock)
+  HERMES_HOME                         каталог Hermes (по умолчанию ~/.hermes)
 
 Парольная фраза и ключи провайдеров вводятся скрыто с терминала и не попадают
 в аргументы командной строки. Шлюз слушает только 127.0.0.1.
@@ -186,6 +196,7 @@ async function cmdInit() {
     version: VERSION,
     createdAt: new Date().toISOString(),
     ...record,
+    modelDisplayMode: 'plain',
     providers: {},
   };
 
@@ -227,15 +238,11 @@ async function cmdProviderAdd(args) {
   }
 
   const password = await getPassword(home);
-  const vaultFile = vaultPath(home);
-  const data = readVaultFile(vaultFile, password);
+  const data = readVaultFile(vaultPath(home), password);
   const keys = vaultKeys(data);
   const apiKey = await getProviderApiKey(home, alias);
-  keys[alias] = apiKey;
-
-  writeVaultFile(vaultFile, data, password);
-  config.providers[alias] = { alias, baseUrl, models, createdAt: new Date().toISOString() };
-  saveConfig(home, config);
+  const runtime = createRuntime({ home, password, config, keys, vaultData: data });
+  runtime.addProvider({ alias, baseUrl, models, apiKey });
 
   process.stdout.write(`Провайдер «${alias}» добавлен.\n`);
   process.stdout.write(`  baseUrl: ${baseUrl}\n`);
@@ -276,13 +283,10 @@ async function cmdProviderRemove(args) {
   }
 
   const password = await getPassword(home);
-  const vaultFile = vaultPath(home);
-  const data = readVaultFile(vaultFile, password);
+  const data = readVaultFile(vaultPath(home), password);
   const keys = vaultKeys(data);
-  delete keys[alias];
-  delete config.providers[alias];
-  writeVaultFile(vaultFile, data, password);
-  saveConfig(home, config);
+  const runtime = createRuntime({ home, password, config, keys, vaultData: data });
+  runtime.removeProvider(alias);
 
   process.stdout.write(`Провайдер «${alias}» удалён.\n`);
 }
@@ -300,6 +304,96 @@ async function cmdKeyReset(args) {
   process.stdout.write('Ключ хаба заменён. Старый ключ больше не работает.\n');
   process.stdout.write('Новый ключ хаба (показывается один раз — сохраните его сейчас):\n');
   process.stdout.write(`${hubKey}\n`);
+}
+
+async function resolveHubKeyForSync(home, config, hermesHome) {
+  const candidates = [];
+  if (isTestHome(home, process.env) && process.env.BYOKDOCK_TEST_HUB_KEY) {
+    candidates.push(process.env.BYOKDOCK_TEST_HUB_KEY);
+  }
+  if (process.env.BYOKDOCK_HUB_KEY) candidates.push(process.env.BYOKDOCK_HUB_KEY);
+  const fromEnvFile = readHermesEnvValue(hermesHome, HUB_KEY_ENV);
+  if (fromEnvFile) candidates.push(fromEnvFile);
+  for (const candidate of candidates) {
+    const key = String(candidate || '').trim();
+    if (key && verifyHubKey(key, config)) return key;
+  }
+  if (!process.stdin.isTTY) {
+    throw new Error(
+      `Не удалось получить ключ хаба для .env Hermes. Задайте ${HUB_KEY_ENV} в окружении или добавьте строку ${HUB_KEY_ENV}=byokdock_... в .env вручную.`,
+    );
+  }
+  const entered = (await readHidden(`Ключ хаба (byokdock_...) для ${path.join(hermesHome, '.env')}: `)).trim();
+  if (!entered) throw new Error('Ключ хаба не введён');
+  if (!verifyHubKey(entered, config)) {
+    throw new Error('Ключ хаба не подходит. Если потеряли — byokdock key reset (нужна парольная фраза).');
+  }
+  return entered;
+}
+
+async function cmdHermesSync(args) {
+  let prune = false;
+  const positional = [];
+  for (const arg of args) {
+    if (arg === '--prune') {
+      prune = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Неизвестный параметр ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  if (positional.length > 0) {
+    throw new Error('Использование: byokdock hermes-sync [--prune]');
+  }
+
+  const home = getHome();
+  const config = loadConfig(home);
+  const password = await getPassword(home);
+  const vaultData = readVaultFile(vaultPath(home), password);
+  const keys = vaultKeys(vaultData);
+  const runtime = createRuntime({ home, password, config, keys, vaultData });
+  const candidates = await runtime.hermesProviders();
+  const providers = candidates.filter((item) => item.models.length > 0);
+  const skipped = candidates.filter((item) => item.models.length === 0).map((item) => item.alias);
+  const hermesHome = resolveHermesHome(undefined, process.env);
+  let hubKey = null;
+  if (providers.length > 0) {
+    hubKey = await resolveHubKeyForSync(home, config, hermesHome);
+  }
+  const result = syncHermes({
+    providers,
+    hermesHome,
+    prune,
+    hubKey,
+    verifyHubKey: (key) => verifyHubKey(key, config),
+  });
+
+  process.stdout.write(`Hermes: ${result.configPath}\n`);
+  if (result.changed) {
+    process.stdout.write(`Резервная копия: ${result.backup}\n`);
+  }
+  if (result.added.length > 0) process.stdout.write(`Добавлены: ${result.added.join(', ')}\n`);
+  if (result.updated.length > 0) process.stdout.write(`Обновлены: ${result.updated.join(', ')}\n`);
+  if (result.pruned.length > 0) process.stdout.write(`Удалены (--prune): ${result.pruned.join(', ')}\n`);
+  if (result.kept.length > 0) {
+    process.stdout.write(`Оставлены без изменений (нет alias в BYOK Dock; для удаления: --prune): ${result.kept.join(', ')}\n`);
+  }
+  if (result.unchanged.length > 0) process.stdout.write(`Без изменений: ${result.unchanged.join(', ')}\n`);
+  if (result.envUpdated) process.stdout.write(`Ключ хаба записан в ${result.envPath} (${HUB_KEY_ENV}).\n`);
+  if (skipped.length > 0) {
+    process.stdout.write(`Пропущены (не удалось получить список моделей): ${skipped.join(', ')}\n`);
+  }
+  if (!result.changed && !result.envUpdated) {
+    process.stdout.write('Изменений нет.\n');
+  }
+  if (result.providers.length > 0) {
+    const first = result.providers[0];
+    process.stdout.write('Активная модель Hermes не изменена. Выбрать провайдера:\n');
+    process.stdout.write(`  hermes config set model.provider ${first.key}\n`);
+    process.stdout.write(`  hermes config set model.default ${first.model}\n`);
+    process.stdout.write('  hermes config set model.base_url ""\n');
+  }
 }
 
 function listen(server, port) {
@@ -338,7 +432,8 @@ async function cmdServe(args) {
     process.stderr.write(`Предупреждение: ${warning}\n`);
   }
   const password = await getPassword(home);
-  const keys = vaultKeys(readVaultFile(vaultPath(home), password));
+  const vaultData = readVaultFile(vaultPath(home), password);
+  const keys = vaultKeys(vaultData);
   for (const provider of Object.values(config.providers)) {
     if (provider && provider.alias && !Object.hasOwn(keys, provider.alias)) {
       process.stderr.write(`Предупреждение: для провайдера «${provider.alias}» нет ключа в хранилище.\n`);
@@ -346,9 +441,9 @@ async function cmdServe(args) {
   }
 
   const log = createLogger();
+  const runtime = createRuntime({ home, password, config, keys, vaultData });
   const server = createDockServer({
-    config,
-    keys,
+    runtime,
     log,
     // Ключ хаба перечитывается из config.json, поэтому key reset действует
     // сразу, без перезапуска сервера.
@@ -418,6 +513,10 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (command === 'serve') {
     await cmdServe(rest);
+    return 0;
+  }
+  if (command === 'hermes-sync') {
+    await cmdHermesSync(rest);
     return 0;
   }
   throw new Error(`Неизвестная команда «${command}». Запустите: byokdock --help`);

@@ -30,7 +30,7 @@ before(async () => {
   const closedPort = await getClosedPort();
 
   const config = {
-    version: '0.1.0',
+    version: '0.2.0',
     providers: {
       mock: { alias: 'mock', baseUrl: mock.url, models: null },
       fixed: { alias: 'fixed', baseUrl: 'http://127.0.0.1:1/v1', models: ['fix-1', 'fix-2'] },
@@ -61,7 +61,7 @@ test('proxy: /health без ключа и привязка только к 127.0
   assert.equal(gateway.server.address().address, '127.0.0.1');
   const res = await requestJson(`${gateway.url}/health`);
   assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { ok: true, version: '0.1.0' });
+  assert.deepEqual(res.json, { ok: true, version: '0.2.0' });
 });
 
 test('proxy: /v1/models — configured + upstream, ошибки провайдеров не роняют ответ', async () => {

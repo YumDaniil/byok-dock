@@ -63,6 +63,7 @@ export async function startMockProvider({
   key = MOCK_KEY,
   extraKeys = [],
   models = ['alpha', 'beta'],
+  modelNames = {},
   modelsDelayMs = 0,
   modelsError = false,
   streamDelayMs = 50,
@@ -111,7 +112,15 @@ export async function startMockProvider({
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model', owned_by: 'mock' })) }));
+      res.end(JSON.stringify({
+        object: 'list',
+        data: models.map((id) => ({
+          id,
+          object: 'model',
+          owned_by: 'mock',
+          ...(typeof modelNames[id] === 'string' && modelNames[id] ? { name: modelNames[id] } : {}),
+        })),
+      }));
       return;
     }
 
