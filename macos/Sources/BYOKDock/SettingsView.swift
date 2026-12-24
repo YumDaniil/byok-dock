@@ -6,6 +6,8 @@ import AppKit
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var server: ServerController
+    @ObservedObject var remote: RemoteServerController
+    let onSwitchMode: (ServerMode) -> Void
     @ObservedObject private var themeSync = ThemeSync.shared
 
     @State private var portText = ""
@@ -13,6 +15,7 @@ struct SettingsView: View {
     @State private var lanMessage: String?
     @State private var keychainMessage: String?
     @State private var confirmLan = false
+    @State private var confirmStopRemote = false
     @FocusState private var portFocused: Bool
 
     var body: some View {
@@ -25,6 +28,13 @@ struct SettingsView: View {
                 header(theme)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        modeSection(theme)
+                        RemoteSettingsView(
+                            settings: settings,
+                            remote: remote,
+                            onSwitchMode: onSwitchMode,
+                            onRequestStopRemote: { confirmStopRemote = true }
+                        )
                         portSection(theme)
                         lanSection(theme)
                         keychainSection(theme)
@@ -41,6 +51,9 @@ struct SettingsView: View {
             if confirmLan {
                 lanConfirmOverlay(theme)
             }
+            if confirmStopRemote {
+                stopRemoteConfirmOverlay(theme)
+            }
         }
         .environment(\.nativeTheme, theme)
         .ignoresSafeArea(.container, edges: .top)
@@ -49,9 +62,11 @@ struct SettingsView: View {
         .onAppear {
             portText = String(settings.port)
             server.refreshKeychainStatus()
+            remote.refreshKeychainStatus(profile: settings.remoteProfile)
         }
         .onDisappear {
             confirmLan = false
+            confirmStopRemote = false
         }
     }
 
@@ -86,6 +101,63 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Активный сервер
+
+    private func modeSection(_ theme: NativeTheme) -> some View {
+        NativeCard(title: "Активный сервер", systemImage: "rectangle.2.swap") {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(settings.mode == .remote ? "Сейчас активен удалённый сервер (SSH)" : "Сейчас активен локальный сервер")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.text.color)
+                    Text(settings.mode == .remote
+                        ? "Локальный сервер остановлен. При возврате в локальный режим SSH-туннель закрывается, а локальный сервер запускается заново (из Keychain или с паролем)."
+                        : "При переходе в удалённый режим локальный сервер останавливается и поднимается SSH-туннель к выбранному устройству. Активен всегда один сервер.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                ModeSwitchView(
+                    mode: settings.mode,
+                    disabled: server.state.isStarting || server.state.isStopping,
+                    onChange: onSwitchMode
+                )
+            }
+            HStack(spacing: 14) {
+                Text("Локальный: \(localStateSummary)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.muted.color)
+                Text("Удалённый: \(remoteStateSummary)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.muted.color)
+            }
+        }
+    }
+
+    private var localStateSummary: String {
+        switch server.state {
+        case .stopped: return "остановлен"
+        case .needsPassword: return "нужен пароль"
+        case .starting: return "запуск…"
+        case .running: return "работает"
+        case .stopping: return "остановка…"
+        case .error: return "ошибка"
+        }
+    }
+
+    private var remoteStateSummary: String {
+        switch remote.state {
+        case .disconnected: return "отключён"
+        case .needsPassword: return "нужен пароль vault"
+        case .checking: return "проверка SSH…"
+        case .startingRemote: return "запуск serve…"
+        case .tunneling: return "туннель…"
+        case .connected: return "подключён"
+        case .error: return "ошибка"
+        }
+    }
+
     // MARK: Порт
 
     private var parsedPort: Int? {
@@ -104,7 +176,13 @@ struct SettingsView: View {
     }
 
     private func portSection(_ theme: NativeTheme) -> some View {
-        NativeCard(title: "Порт сервера", systemImage: "number") {
+        NativeCard(title: "Порт локального сервера", systemImage: "number") {
+            if settings.mode == .remote {
+                NativeCallout(
+                    tone: .info,
+                    text: "Сейчас активен удалённый режим: порт относится к локальному серверу и не используется. Порт удалённого BYOK Dock задаётся в профиле SSH ниже."
+                )
+            }
             Text("Порт локального сервера BYOK Dock. По умолчанию 8787.")
                 .font(.system(size: 12))
                 .foregroundStyle(theme.textSecondary.color)
@@ -156,6 +234,12 @@ struct SettingsView: View {
 
     private func lanSection(_ theme: NativeTheme) -> some View {
         NativeCard(title: "Доступ в локальной сети (LAN)", systemImage: "network") {
+            if settings.mode == .remote {
+                NativeCallout(
+                    tone: .info,
+                    text: "Сейчас активен удалённый режим: LAN-настройки относятся к локальному серверу и не применяются. Удалённый сервер доступен только через loopback-туннель 127.0.0.1 и наружу не открывается."
+                )
+            }
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Разрешить подключения с других устройств")
@@ -297,6 +381,70 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: Остановка удалённого сервера (подтверждение)
+
+    private func stopRemoteConfirmOverlay(_ theme: NativeTheme) -> some View {
+        let pidText = remote.remotePID.map { String($0) } ?? "—"
+        return ZStack {
+            theme.overlay.color
+                .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(theme.dangerSoft.color)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(theme.dangerBorder.color, lineWidth: 1)
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(theme.danger.color)
+                    }
+                    .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Остановить удалённый сервер?")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(theme.text.color)
+                        Text("Профиль: \(settings.remoteProfile.displayTarget) · порт \(settings.remoteProfile.remotePort)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Text("Будет остановлен только процесс BYOK Dock с PID \(pidText), запущенный этим приложением, и только если его командная строка всё ещё относится к byokdock. SSH-туннель закроется. Сервер, запущенный как сервис или другим способом, не затрагивается.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Отмена") { confirmStopRemote = false }
+                        .buttonStyle(NativeButtonStyle(kind: .secondary, size: .small))
+                        .keyboardShortcut(.cancelAction)
+                    Button("Остановить удалённый сервер") {
+                        confirmStopRemote = false
+                        let profile = settings.remoteProfile
+                        Task { await remote.stopRemoteServer(profile: profile) }
+                    }
+                    .buttonStyle(NativeButtonStyle(kind: .danger, size: .small))
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(24)
+            .frame(width: 500)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(theme.surface.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(theme.dangerBorder.color, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.18), radius: 30, x: 0, y: 14)
+            .padding(20)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: Keychain
 
     private func keychainSection(_ theme: NativeTheme) -> some View {
@@ -344,7 +492,7 @@ struct SettingsView: View {
     // MARK: О приложении
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.0"
     }
 
     private var dataDirectoryFull: String {
@@ -371,13 +519,13 @@ struct SettingsView: View {
             infoRow(theme, "Версия", value: appVersion)
             infoRow(theme, "Папка данных", value: dataDirectoryDisplay, mono: true, help: dataDirectoryFull)
             HStack {
-                Text("Локальный веб-UI")
+                Text(settings.mode == .remote ? "Веб-UI через SSH-туннель" : "Локальный веб-UI")
                     .font(.system(size: 12))
                     .foregroundStyle(theme.textSecondary.color)
                 Spacer()
-                Button("Открыть в браузере") { openLocalUI() }
+                Button("Открыть в браузере") { openActiveUI() }
                     .buttonStyle(NativeButtonStyle(kind: .secondary, size: .small))
-                    .disabled(!server.state.isRunning)
+                    .disabled(!webReady)
             }
             Text("Встроенный Node и файлы сервера лежат внутри приложения; данные остаются в \(dataDirectoryDisplay).")
                 .font(.system(size: 11))
@@ -402,10 +550,18 @@ struct SettingsView: View {
         }
     }
 
-    private func openLocalUI() {
-        guard server.state.isRunning,
-              let port = server.activePort,
-              let url = ServerConfig.loopbackBaseURL(port: port) else { return }
+    private var webReady: Bool {
+        settings.mode == .remote ? remote.state.isConnected : server.state.isRunning
+    }
+
+    private func openActiveUI() {
+        let port: Int?
+        if settings.mode == .remote {
+            port = remote.activeLocalPort
+        } else {
+            port = server.activePort
+        }
+        guard let port, let url = ServerConfig.loopbackBaseURL(port: port) else { return }
         NSWorkspace.shared.open(url)
     }
 }

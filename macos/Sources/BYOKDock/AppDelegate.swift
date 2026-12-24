@@ -42,13 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 AppState.shared.isFullQuit = true
                 AppState.shared.server.terminateNow()
+                AppState.shared.remote.terminateNow()
             }
         }
         notificationObservers.append(workspaceToken)
 
-        // Сервер стартует автоматически при открытии приложения.
+        // Сервер стартует автоматически при открытии приложения (режим из настроек).
         Task { @MainActor in
-            await state.server.startOnLaunch()
+            await state.startActiveServerOnLaunch()
         }
     }
 
@@ -75,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         AppState.shared.server.terminateNow()
+        AppState.shared.remote.terminateNow()
     }
 
     // MARK: Single instance

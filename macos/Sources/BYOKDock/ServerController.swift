@@ -73,6 +73,9 @@ final class ServerController: NSObject, ObservableObject {
     /// Есть ли разблокированный пароль в памяти (без раскрытия значения).
     var hasUnlockedPassword: Bool { unlockedPassword != nil }
 
+    /// В удалённом режиме локальный сервер не запускается (активен один сервер).
+    private var isLocalMode: Bool { settings.mode == .local }
+
     /// Можно ли перезапустить сервер без нового ввода пароля (в памяти или в Keychain).
     private var canRestartWithoutPrompt: Bool {
         unlockedPassword != nil || passwordSavedInKeychain
@@ -80,7 +83,7 @@ final class ServerController: NSObject, ObservableObject {
 
     /// Перезапустит ли сервер применение настроек порта/LAN.
     var willRestartOnSettingsChange: Bool {
-        guard canRestartWithoutPrompt else { return false }
+        guard isLocalMode, canRestartWithoutPrompt else { return false }
         switch state {
         case .running, .starting:
             return true
@@ -95,6 +98,7 @@ final class ServerController: NSObject, ObservableObject {
 
     /// Автозапуск при открытии приложения: пароль из Keychain или запрос пароля.
     func startOnLaunch() async {
+        guard isLocalMode else { return }
         guard case .stopped = state else { return }
         refreshKeychainStatus()
         if let saved = keychain.readPassword() {
@@ -108,6 +112,7 @@ final class ServerController: NSObject, ObservableObject {
 
     /// Ввод пароля пользователем. При успешном запуске пароль сохраняется в Keychain.
     func submitPassword(_ password: String) async {
+        guard isLocalMode else { return }
         guard !password.isEmpty else { return }
         if state == .running || state == .starting { return }
         await start(password: password, saveToKeychain: true, fromKeychain: false)
@@ -115,6 +120,7 @@ final class ServerController: NSObject, ObservableObject {
 
     /// Кнопка «Запустить» в окне/меню.
     func startRequested() {
+        guard isLocalMode else { return }
         switch state {
         case .stopped, .error:
             if let password = unlockedPassword {
@@ -136,6 +142,7 @@ final class ServerController: NSObject, ObservableObject {
 
     /// Кнопка «Перезапустить».
     func restartRequested() {
+        guard isLocalMode else { return }
         switch state {
         case .starting, .stopping, .needsPassword:
             return
@@ -146,6 +153,7 @@ final class ServerController: NSObject, ObservableObject {
 
     /// Применить изменённые порт/LAN: перезапустить сервер, если он работает (или был ошибкой запуска).
     func applySettingsChange() {
+        guard isLocalMode else { return }
         guard canRestartWithoutPrompt else { return }
         switch state {
         case .running, .starting:
@@ -193,6 +201,7 @@ final class ServerController: NSObject, ObservableObject {
     // MARK: Запуск
 
     private func start(password: String, saveToKeychain: Bool, fromKeychain: Bool) async {
+        guard isLocalMode else { return }
         if case .running = state { return }
         if case .starting = state { return }
 

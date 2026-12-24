@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты визуальной оболочки v0.4.0: компилирует NativeTheme.swift с
+# Self-тесты визуальной оболочки v0.5.0: компилирует NativeTheme.swift с
 # macos/Tests/NativeThemeSelfTest.swift и проверяет структуру панели/темы.
 # Приложение НЕ запускается, окна не открываются.
 set -uo pipefail
@@ -26,7 +26,7 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.4.0"
+echo "Структурные проверки оболочки v0.5.0"
 for file in AppHeaderView.swift ThemeSync.swift NativeTheme.swift NativeControls.swift RootView.swift SettingsView.swift WebView.swift AppState.swift WindowAccessor.swift; do
   check "есть Sources/BYOKDock/$file" test -f "$SRC_DIR/$file"
 done
@@ -75,17 +75,17 @@ contains "SettingsView: карточки веб-UI" "$SRC_DIR/SettingsView.swift
 contains "SettingsView: кастомный переключатель" "$SRC_DIR/SettingsView.swift" "NativeToggleStyle()"
 contains "SettingsView: поля в стиле веб-UI" "$SRC_DIR/SettingsView.swift" "nativeFieldChrome(focused: portFocused)"
 contains "SettingsView: заголовок окна с резервом" "$SRC_DIR/SettingsView.swift" "NativeLayout.trafficLightReserve"
-contains "SettingsView: версия 0.4.0" "$SRC_DIR/SettingsView.swift" "0.4.0"
+contains "SettingsView: версия 0.5.0" "$SRC_DIR/SettingsView.swift" "0.5.0"
 
 not_contains "нет системных серых кнопок .borderedProminent" "\\.buttonStyle\\(\\.borderedProminent\\)|\\.tint\\(\\.red\\)"
 not_contains "нет системных roundedBorder-полей" "\\.textFieldStyle\\(\\.roundedBorder\\)"
 not_contains "нет .background(.bar)" "\\.background\\(\\.bar\\)"
 not_contains "нет ссылок на ToolbarView" "ToolbarView"
 
-check "Info.plist: версия 0.4.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.4.0'"
-check "Info.plist: build 4" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '4'"
-check "project.yml: MARKETING_VERSION 0.4.0" bash -c "grep -q 'MARKETING_VERSION: \"0.4.0\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.4.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.4.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "Info.plist: версия 0.5.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.5.0'"
+check "Info.plist: build 5" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '5'"
+check "project.yml: MARKETING_VERSION 0.5.0" bash -c "grep -q 'MARKETING_VERSION: \"0.5.0\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.5.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.5.0' '$ROOT/scripts/verify-macos-bundle.sh'"
 
 echo "Swift self-test темы/палитры/геометрии"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/byokdock-theme-test.XXXXXX")"

@@ -2,35 +2,56 @@ import SwiftUI
 import AppKit
 
 /// Корневое содержимое окна: единая нативная панель в стиле веб-UI + WKWebView
-/// с веб-UI v0.2 + нативные экраны пароля/ошибок в том же стиле.
+/// с веб-UI + нативные экраны пароля/ошибок для локального и удалённого (SSH) режима.
 struct RootView: View {
     let state: AppState
     @ObservedObject var settings: AppSettings
     @ObservedObject var server: ServerController
+    @ObservedObject var remote: RemoteServerController
     @ObservedObject private var themeSync = ThemeSync.shared
 
     @State private var passwordInput = ""
+    @State private var remotePasswordInput = ""
     @State private var showLog = false
     @State private var webReloadID = UUID()
     @FocusState private var passwordFocused: Bool
+    @FocusState private var remotePasswordFocused: Bool
 
     init(state: AppState) {
         self.state = state
         self.settings = state.settings
         self.server = state.server
+        self.remote = state.remote
+    }
+
+    private var isRemote: Bool { settings.mode == .remote }
+
+    private var webReady: Bool {
+        isRemote ? remote.state.isConnected : server.state.isRunning
+    }
+
+    private var webPort: Int {
+        if isRemote {
+            if let port = remote.activeLocalPort { return port }
+            let preferred = settings.remoteProfile.localPort
+            return preferred != 0 ? preferred : settings.remoteProfile.remotePort
+        }
+        return server.activePort ?? settings.port
     }
 
     private var webURL: URL? {
-        guard server.state.isRunning, let port = server.activePort else { return nil }
-        return ServerConfig.loopbackBaseURL(port: port)
+        guard webReady else { return nil }
+        return ServerConfig.loopbackBaseURL(port: webPort)
     }
 
-    private var allowedPort: Int {
-        server.activePort ?? settings.port
-    }
+    private var allowedPort: Int { webPort }
 
     private var allowedHosts: Set<String> {
-        ServerConfig.allowedWebHosts(lan: server.activeLan)
+        isRemote ? ServerConfig.defaultAllowedHosts : ServerConfig.allowedWebHosts(lan: server.activeLan)
+    }
+
+    private var activeLogLines: [String] {
+        isRemote ? remote.logLines : server.logLines
     }
 
     var body: some View {
@@ -43,9 +64,11 @@ struct RootView: View {
                 AppHeaderView(
                     settings: settings,
                     server: server,
+                    remote: remote,
                     onSettings: { state.openSettings() },
                     onOpenBrowser: { openInBrowser() },
-                    onShowLog: { showLog = true }
+                    onShowLog: { showLog = true },
+                    onSwitchMode: { mode in state.switchMode(mode) }
                 )
                 ZStack {
                     // WKWebView остаётся в иерархии даже при остановленном сервере,
@@ -55,9 +78,15 @@ struct RootView: View {
                         reloadID: webReloadID,
                         port: allowedPort,
                         allowedHosts: allowedHosts,
-                        onLog: { message in server.note(message) }
+                        onLog: { message in
+                            if settings.mode == .remote {
+                                remote.note(message)
+                            } else {
+                                server.note(message)
+                            }
+                        }
                     )
-                    if !server.state.isRunning {
+                    if !webReady {
                         placeholder(theme: theme)
                     }
                 }
@@ -68,6 +97,7 @@ struct RootView: View {
         .frame(minWidth: NativeLayout.windowMinWidth, minHeight: NativeLayout.windowMinHeight)
         .background(WindowAccessor { window in state.configureWindow(window) })
         .onAppear {
+            remote.refreshKeychainStatus(profile: settings.remoteProfile)
             DispatchQueue.main.async {
                 if let window = NSApp.windows.first(where: { $0.title == ServerConfig.appName }) {
                     state.configureWindow(window)
@@ -75,7 +105,10 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $showLog) {
-            LogSheet(lines: server.logLines)
+            LogSheet(
+                lines: activeLogLines,
+                title: isRemote ? "Журнал SSH" : "Журнал сервера"
+            )
         }
         .onChange(of: server.state) { _, newValue in
             if newValue.isRunning {
@@ -84,6 +117,17 @@ struct RootView: View {
             if case .needsPassword = newValue {
                 passwordInput = ""
             }
+        }
+        .onChange(of: remote.state) { _, newValue in
+            if newValue.isConnected {
+                webReloadID = UUID()
+            }
+            if case .needsPassword = newValue {
+                remotePasswordInput = ""
+            }
+        }
+        .onChange(of: settings.mode) { _, _ in
+            webReloadID = UUID()
         }
         .animation(.easeInOut(duration: 0.18), value: theme)
     }
@@ -101,46 +145,88 @@ struct RootView: View {
             )
             .allowsHitTesting(false)
 
-            switch server.state {
-            case .needsPassword(let message):
-                passwordCard(theme: theme, message: message)
-            case .stopped:
-                statusCard(
-                    theme: theme,
-                    icon: "power",
-                    tint: theme.muted,
-                    tintSoft: theme.surface2,
-                    tintBorder: theme.border,
-                    title: "Сервер остановлен",
-                    subtitle: "Нажмите «Запустить», чтобы открыть локальный веб-UI.",
-                    error: nil,
-                    showStart: true
-                )
-            case .starting:
-                progressCard(
-                    theme: theme,
-                    title: "Запуск сервера…",
-                    subtitle: "http://\(ServerConfig.loopbackHost):\(settings.port)/"
-                )
-            case .stopping:
-                progressCard(theme: theme, title: "Остановка сервера…", subtitle: "Останавливаем процесс Node…")
-            case .error(let message):
-                statusCard(
-                    theme: theme,
-                    icon: "exclamationmark.triangle.fill",
-                    tint: theme.danger,
-                    tintSoft: theme.dangerSoft,
-                    tintBorder: theme.dangerBorder,
-                    title: "Сервер не запущен",
-                    subtitle: nil,
-                    error: message,
-                    showStart: true
-                )
-            case .running:
-                EmptyView()
+            if isRemote {
+                remotePlaceholder(theme: theme)
+            } else {
+                localPlaceholder(theme: theme)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func localPlaceholder(theme: NativeTheme) -> some View {
+        switch server.state {
+        case .needsPassword(let message):
+            passwordCard(theme: theme, message: message)
+        case .stopped:
+            statusCard(
+                theme: theme,
+                icon: "power",
+                tint: theme.muted,
+                tintSoft: theme.surface2,
+                tintBorder: theme.border,
+                title: "Сервер остановлен",
+                subtitle: "Нажмите «Запустить», чтобы открыть локальный веб-UI.",
+                error: nil,
+                showStart: true
+            )
+        case .starting:
+            progressCard(
+                theme: theme,
+                title: "Запуск сервера…",
+                subtitle: "http://\(ServerConfig.loopbackHost):\(settings.port)/"
+            )
+        case .stopping:
+            progressCard(theme: theme, title: "Остановка сервера…", subtitle: "Останавливаем процесс Node…")
+        case .error(let message):
+            statusCard(
+                theme: theme,
+                icon: "exclamationmark.triangle.fill",
+                tint: theme.danger,
+                tintSoft: theme.dangerSoft,
+                tintBorder: theme.dangerBorder,
+                title: "Сервер не запущен",
+                subtitle: nil,
+                error: message,
+                showStart: true
+            )
+        case .running:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func remotePlaceholder(theme: NativeTheme) -> some View {
+        switch remote.state {
+        case .needsPassword(let message):
+            remotePasswordCard(theme: theme, message: message)
+        case .disconnected:
+            remoteDisconnectedCard(theme: theme)
+        case .checking:
+            progressCard(
+                theme: theme,
+                title: "Проверка SSH-подключения…",
+                subtitle: "\(settings.remoteProfile.displayTarget) · BatchMode=yes · StrictHostKeyChecking=yes"
+            )
+        case .startingRemote:
+            progressCard(
+                theme: theme,
+                title: "Запуск удалённого сервера…",
+                subtitle: "serve --password-stdin в фоне · пароль передаётся только через stdin SSH"
+            )
+        case .tunneling:
+            let port = remote.activeLocalPort ?? settings.remoteProfile.localPort
+            progressCard(
+                theme: theme,
+                title: "Поднимаем SSH-туннель…",
+                subtitle: "127.0.0.1:\(port) → 127.0.0.1:\(settings.remoteProfile.remotePort) через \(settings.remoteProfile.displayTarget)"
+            )
+        case .connected:
+            EmptyView()
+        case .error(let message):
+            remoteErrorCard(theme: theme, message: message)
+        }
     }
 
     private func cardChrome<Content: View>(
@@ -218,8 +304,107 @@ struct RootView: View {
         }
     }
 
+    private func remoteDisconnectedCard(theme: NativeTheme) -> some View {
+        let profile = settings.remoteProfile
+        let configured = SSHCommandBuilder.validate(profile: profile) == nil
+        return cardChrome(theme: theme, maxWidth: 600) {
+            VStack(spacing: 16) {
+                iconTile(icon: "network", tint: theme.muted, fill: theme.surface2, border: theme.border)
+                VStack(spacing: 6) {
+                    Text("Удалённый сервер не подключён")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(theme.text.color)
+                    Text(configured
+                        ? "Профиль SSH: \(profile.displayTarget) · порт BYOK Dock \(profile.remotePort). В режиме «Удалённый» локальный сервер остановлен — активен один сервер."
+                        : "Профиль SSH не настроен. Укажите alias из ~/.ssh/config или host/порт/пользователя в «Настройках → Удалённый сервер».")
+                        .font(.system(size: 13))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 480)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    remoteFactRow(theme, "SSH", "/usr/bin/ssh · BatchMode=yes · StrictHostKeyChecking=yes")
+                    remoteFactRow(theme, "Туннель", "127.0.0.1:<локальный порт> → 127.0.0.1:\(profile.remotePort)")
+                    remoteFactRow(theme, "Сервер", "если /health уже отвечает — только туннель; иначе запуск serve --password-stdin в фоне")
+                }
+                .padding(12)
+                .frame(maxWidth: 480, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(theme.inputBg.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(theme.border.color, lineWidth: 1)
+                )
+                HStack(spacing: 8) {
+                    if configured {
+                        Button("Подключиться") { connectRemote() }
+                            .buttonStyle(NativeButtonStyle(kind: .primary, size: .regular))
+                    }
+                    Button(configured ? "Настройки SSH" : "Настроить профиль") { state.openSettings() }
+                        .buttonStyle(NativeButtonStyle(kind: .secondary, size: .regular))
+                    Button("Локальный режим") { state.switchMode(.local) }
+                        .buttonStyle(NativeButtonStyle(kind: .ghost, size: .regular))
+                }
+                Text("Пароль SSH приложение не запрашивает и не хранит: работает ssh-agent/Keychain и ~/.ssh/config.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.faint.color)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func remoteErrorCard(theme: NativeTheme, message: String) -> some View {
+        cardChrome(theme: theme, maxWidth: 600) {
+            VStack(spacing: 16) {
+                iconTile(icon: "exclamationmark.triangle.fill", tint: theme.danger, fill: theme.dangerSoft, border: theme.dangerBorder)
+                VStack(spacing: 6) {
+                    Text("Удалённое подключение не удалось")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(theme.text.color)
+                    Text("Профиль: \(settings.remoteProfile.displayTarget) · порт \(settings.remoteProfile.remotePort)")
+                        .font(.system(size: 13))
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                NativeCallout(tone: .danger, text: message, icon: "exclamationmark.triangle.fill")
+                    .frame(maxWidth: 500)
+                HStack(spacing: 8) {
+                    Button("Повторить") { connectRemote() }
+                        .buttonStyle(NativeButtonStyle(kind: .primary, size: .regular))
+                    Button("Настройки SSH") { state.openSettings() }
+                        .buttonStyle(NativeButtonStyle(kind: .secondary, size: .regular))
+                    Button("Вернуться в локальный режим") { state.switchMode(.local) }
+                        .buttonStyle(NativeButtonStyle(kind: .ghost, size: .regular))
+                }
+                Text("Проверка known_hosts не отключается автоматически. Неизвестный хост добавьте один раз вручную: ssh <host>. Ключ без пароля добавьте в агент: ssh-add --apple-use-keychain <key>.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.faint.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 500)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func remoteFactRow(_ theme: NativeTheme, _ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(theme.muted.color)
+                .frame(width: 54, alignment: .leading)
+            Text(value)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func progressCard(theme: NativeTheme, title: String, subtitle: String) -> some View {
-        cardChrome(theme: theme, maxWidth: 400) {
+        cardChrome(theme: theme, maxWidth: 460) {
             VStack(spacing: 14) {
                 ProgressView()
                     .controlSize(.small)
@@ -231,6 +416,7 @@ struct RootView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(theme.muted.color)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity)
         }
@@ -294,6 +480,83 @@ struct RootView: View {
         }
     }
 
+    private func remotePasswordCard(theme: NativeTheme, message: String?) -> some View {
+        let profile = settings.remoteProfile
+        return cardChrome(theme: theme, maxWidth: 580) {
+            VStack(spacing: 16) {
+                BrandMark(size: 46)
+                VStack(spacing: 6) {
+                    Text("Пароль удалённого vault")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(theme.text.color)
+                    Text("Удалённый сервер на \(profile.displayTarget) не отвечает. Пароль нужен, чтобы запустить там serve --password-stdin. Он передаётся только через stdin SSH и не пишется в argv, файлы и журнал.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 470)
+                }
+
+                VStack(spacing: 10) {
+                    ZStack(alignment: .leading) {
+                        SecureField("", text: $remotePasswordInput)
+                            .focused($remotePasswordFocused)
+                            .nativeFieldChrome(focused: remotePasswordFocused)
+                            .onSubmit { submitRemotePassword() }
+                        if remotePasswordInput.isEmpty {
+                            Text("Пароль удалённого vault")
+                                .font(.system(size: 13))
+                                .foregroundStyle(theme.faint.color)
+                                .padding(.leading, 12)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(width: 340)
+
+                    if let message {
+                        NativeCallout(tone: .danger, text: message, icon: "exclamationmark.triangle.fill")
+                            .frame(width: 420)
+                    }
+
+                    HStack(spacing: 10) {
+                        Toggle("", isOn: $remote.savePasswordToKeychain)
+                            .labelsHidden()
+                            .toggleStyle(NativeToggleStyle())
+                            .accessibilityLabel("Сохранить пароль удалённого vault в Keychain")
+                        Text("Сохранить в Keychain macOS (по профилю)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.textSecondary.color)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(width: 340)
+
+                    Button("Подключиться") {
+                        submitRemotePassword()
+                    }
+                    .buttonStyle(NativeButtonStyle(kind: .primary, size: .regular))
+                    .frame(width: 340)
+                    .disabled(remotePasswordInput.isEmpty)
+                }
+
+                HStack(spacing: 8) {
+                    Button("Настройки SSH") { state.openSettings() }
+                        .buttonStyle(NativeButtonStyle(kind: .secondary, size: .small))
+                    Button("Вернуться в локальный режим") { state.switchMode(.local) }
+                        .buttonStyle(NativeButtonStyle(kind: .ghost, size: .small))
+                }
+                Text("Пароль SSH приложение не запрашивает и не хранит. «Забыть пароль» — в настройках.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.faint.color)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            remotePasswordFocused = true
+        }
+    }
+
     private func submitPassword() {
         let value = passwordInput
         passwordInput = ""
@@ -301,15 +564,29 @@ struct RootView: View {
         Task { await server.submitPassword(value) }
     }
 
+    private func submitRemotePassword() {
+        let value = remotePasswordInput
+        remotePasswordInput = ""
+        guard !value.isEmpty else { return }
+        let profile = settings.remoteProfile
+        Task { await remote.submitPassword(profile: profile, password: value) }
+    }
+
+    private func connectRemote() {
+        let profile = settings.remoteProfile
+        Task { await remote.connectUsingSavedPassword(profile: profile) }
+    }
+
     private func openInBrowser() {
-        guard server.state.isRunning, let port = server.activePort, let url = ServerConfig.loopbackBaseURL(port: port) else { return }
+        guard webReady, let url = ServerConfig.loopbackBaseURL(port: webPort) else { return }
         NSWorkspace.shared.open(url)
     }
 }
 
-/// Лист с журналом встроенного сервера (без паролей и ключей).
+/// Лист с журналом встроенного сервера или SSH (без паролей и ключей).
 struct LogSheet: View {
     let lines: [String]
+    var title: String = "Журнал сервера"
     @ObservedObject private var themeSync = ThemeSync.shared
     @Environment(\.dismiss) private var dismiss
 
@@ -328,7 +605,7 @@ struct LogSheet: View {
                 }
                 .frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Журнал сервера")
+                    Text(title)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(theme.text.color)
                     Text("Последние \(lines.count) строк · без паролей и ключей")

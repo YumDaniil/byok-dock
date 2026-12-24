@@ -1,5 +1,86 @@
 # Changelog
 
+## v0.5.0
+
+**Удалённый сервер BYOK Dock по OpenSSH (macOS-приложение).** Режим
+«Локальный / Удалённый»: активен один сервер; локальный останавливается при
+переходе в удалённый и запускается при возврате. Системный `/usr/bin/ssh` с
+`BatchMode=yes`, `ConnectTimeout=10`, `ServerAliveInterval=30`,
+`StrictHostKeyChecking=yes`; `sshpass` не используется, проверка known_hosts не
+отключается. Один профиль (alias из `~/.ssh/config` или ручные
+host/port/user/identityFile), `remotePort` 8787, команда/путь `byokdock`,
+локальный порт туннеля (0 = авто); хранение в `UserDefaults` без паролей SSH и
+ключей. Проверка remote `/health` → только туннель; иначе запуск
+`serve --password-stdin` в фоне (`read` из stdin ssh → `printf | nohup`), пароль
+не пишется в argv/файлы/логи; health-ожидание до 20 с. Туннель
+`ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`, WKWebView открывает UI через
+loopback-туннель. Пароль удалённого vault — Keychain отдельным item по профилю,
+«Забыть пароль». Остановка только процесса, запущенного приложением (PID +
+проверка `byokdock`, подтверждение). Визуал v0.4 сохранён (единая панель,
+traffic lights, темы); в шапке/настройках — переключатель режима, SSH-бейдж,
+статусы и форма профиля. Встроенный сервер не менялся (`0.3.0`, 78 Node-тестов
+без изменений). Сборка `macos/build/BYOK Dock.app` (144 МБ, `0.5.0`) — без
+установки в `/Applications` и без запуска приложения. Полный отчёт:
+[docs/v0.5.0.md](docs/v0.5.0.md).
+
+### Добавлено
+
+- `RemoteProfile.swift`: `ServerMode`, `RemoteProfile` (alias/manual, remotePort,
+  command, localPort), `RemoteProfileStore` (JSON в `UserDefaults`), аккаунт
+  Keychain по профилю.
+- `SSHCommandBuilder.swift`: чистые функции argv для проверки/запуска/остановки/
+  туннеля, валидация полей, shell-экранирование remote command (`bash -lc`),
+  скрипты запуска (`serve --password-stdin`, `nohup`, stdin-пароль) и остановки
+  (только PID byokdock), классификация ошибок SSH (known_hosts, изменённый host
+  key, ssh-agent, таймаут, refused, DNS).
+- `RemoteServerController.swift`: `@MainActor ObservableObject` — состояния
+  `disconnected/needsPassword/checking/startingRemote/tunneling/connected/error`,
+  `checkRemote`, `connect`, `connectUsingSavedPassword`, `submitPassword`,
+  `disconnect`, `stopRemoteServer`, `restartTunnel`, `startOnLaunch`,
+  `forgetPassword`; `SSHCommandRunner` с таймаутом; health-проверка через
+  туннель; выбор свободного loopback-порта; журнал без паролей.
+- `RemoteSettingsView.swift`: форма профиля SSH, проверка, статус, подключение,
+  остановка с подтверждением, пароль удалённого vault и Keychain, предупреждения.
+- `RemoteStatusBadge.swift`: переключатель «Локальный / Удалённый» и SSH-бейдж.
+- `macos/Tests/RemoteSelfTest.swift` и `scripts/test-macos-remote.sh`: 192
+  Swift-проверки с фейковым `ssh` + 66 структурных проверок.
+- `docs/v0.5.0.md`.
+
+### Изменено
+
+- `AppSettings.swift`: `mode` (`server.mode`) и `remoteProfile` (`remote.profile`)
+  в `UserDefaults`; локальный порт/LAN не изменились.
+- `ServerController.swift`: запрет запуска локального сервера в удалённом режиме
+  (`guard isLocalMode`), локальная логика/Keychain/порт/LAN сохранены.
+- `AppState.swift`, `AppDelegate.swift`: `switchMode`, автозапуск активного
+  режима, остановка туннеля при полном выходе/выключении Mac, настройки с
+  удалённым разделом.
+- `RootView.swift`, `AppHeaderView.swift`, `SettingsView.swift`: удалённые
+  заглушки/карточка пароля/статусы, переключатель режима, раздел «Активный
+  сервер», предупреждения о LAN/порте в удалённом режиме.
+- `MenuBarController.swift`: переключение режима и действия активного сервера.
+- Версия: `Info.plist`, `project.yml` (`0.5.0`, build `5`), `build-macos.sh`,
+  `verify-macos-bundle.sh`, `test-macos-ui.sh`; fallback версии в настройках.
+- Документация: `README.md`, `macos/README.md`, `docs/security.md`,
+  `CHANGELOG.md`.
+
+### Проверено
+
+- `scripts/test-macos-remote.sh` — PASS (66 структурных + 192 Swift-проверки,
+  фейковый ssh, временные каталоги; реальный SSH/Keychain не использовались).
+- `scripts/test-macos-ui.sh` — PASS (129 Swift-проверок + 59 проверок скрипта).
+- `npm test` — 78/78 PASS; `npm run check` — OK.
+- `xcodebuild Release` — `** BUILD SUCCEEDED **`.
+- `scripts/build-macos.sh` (`BYOKDOCK_SKIP_INSTALL=1`) — 44/44 PASS,
+  `macos/build/BYOK Dock.app` версии `0.5.0` (144 МБ, ad-hoc).
+
+### Не выполнялось
+
+- Реальный SSH-хост, реальные ключи/`~/.ssh/config`/`known_hosts`, реальный
+  запуск `nohup serve --password-stdin` на удалённом устройстве, реальный
+  Keychain, запуск GUI и WKWebView через туннель — только ручной этап.
+- Установка в `/Applications`, `versions/v0.5.0/`, коммит/тег/GitHub Release.
+
 ## v0.4.0
 
 **Новый визуал macOS-приложения:** единая верхняя панель с нативными

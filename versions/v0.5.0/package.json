@@ -1,0 +1,29 @@
+{
+  "name": "byokdock",
+  "version": "0.3.0",
+  "description": "BYOK Dock — локальный OpenAI-совместимый шлюз для ваших API-ключей",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "byokdock": "bin/byokdock.mjs"
+  },
+  "scripts": {
+    "start": "node bin/byokdock.mjs serve",
+    "live-check": "node live-check.mjs",
+    "test": "node --test test/vault.test.mjs test/auth.test.mjs test/proxy.test.mjs test/e2e.test.mjs test/runtime.test.mjs test/models.test.mjs test/provider-routes.test.mjs test/hermes-sync.test.mjs test/ui.test.mjs test/serve.test.mjs",
+    "check": "node --check live-check.mjs && node --check bin/byokdock.mjs && node --check src/cli.mjs && node --check src/config.mjs && node --check src/vault.mjs && node --check src/auth.mjs && node --check src/providers.mjs && node --check src/log.mjs && node --check src/models.mjs && node --check src/runtime.mjs && node --check src/hermes-sync.mjs && node --check src/proxy.mjs && node --check src/server.mjs && node --check public/ui.js && node --check test/helpers.mjs && node --check test/vault.test.mjs && node --check test/auth.test.mjs && node --check test/proxy.test.mjs && node --check test/e2e.test.mjs && node --check test/runtime.test.mjs && node --check test/models.test.mjs && node --check test/provider-routes.test.mjs && node --check test/hermes-sync.test.mjs && node --check test/ui.test.mjs && node --check test/serve.test.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ]
+}

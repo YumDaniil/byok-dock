@@ -23,6 +23,7 @@ final class AppState: NSObject {
 
     let settings: AppSettings
     let server: ServerController
+    let remote: RemoteServerController
     let themeSync: ThemeSync
     let mainWindowDelegate = MainWindowDelegate()
 
@@ -36,6 +37,7 @@ final class AppState: NSObject {
     override private init() {
         settings = AppSettings()
         server = ServerController(settings: settings)
+        remote = RemoteServerController()
         themeSync = ThemeSync.shared
         super.init()
 
@@ -115,7 +117,14 @@ final class AppState: NSObject {
 
     func openSettings() {
         if settingsWindow == nil {
-            let view = SettingsView(settings: settings, server: server)
+            let view = SettingsView(
+                settings: settings,
+                server: server,
+                remote: remote,
+                onSwitchMode: { [weak self] mode in
+                    self?.switchMode(mode)
+                }
+            )
             let hosting = NSHostingController(rootView: view)
             let window = NSWindow(contentViewController: hosting)
             window.title = "Настройки BYOK Dock"
@@ -139,13 +148,38 @@ final class AppState: NSObject {
         NSApp.activate()
     }
 
+    /// Активен всегда один сервер: при переходе на удалённый локальный
+    /// останавливается, при возврате — запускается снова (из Keychain/пароля).
+    func switchMode(_ newMode: ServerMode) {
+        guard settings.mode != newMode else { return }
+        settings.mode = newMode
+        Task { @MainActor in
+            if newMode == .remote {
+                await server.stop()
+                await remote.connectUsingSavedPassword(profile: settings.remoteProfile)
+            } else {
+                await remote.disconnect()
+                await server.startOnLaunch()
+            }
+        }
+    }
+
+    /// Автозапуск при открытии приложения с учётом сохранённого режима.
+    func startActiveServerOnLaunch() async {
+        if settings.mode == .remote {
+            await remote.startOnLaunch(profile: settings.remoteProfile)
+        } else {
+            await server.startOnLaunch()
+        }
+    }
+
     /// Пункт «Выйти полностью» из меню иконки — единственный путь полного выхода.
     func requestFullQuit() {
         guard !isQuitting else { return }
-        if server.state.isRunning || server.state.isStarting {
+        if server.state.isRunning || server.state.isStarting || remote.state.isConnected || remote.state.isBusy {
             let alert = NSAlert()
             alert.messageText = "Сервер BYOK Dock ещё работает"
-            alert.informativeText = "Выйти полностью? Сервер будет остановлен."
+            alert.informativeText = "Выйти полностью? Локальный сервер и SSH-туннель будут остановлены. Удалённый сервер на другом устройстве может остаться работать."
             alert.alertStyle = .warning
             alert.addButton(withTitle: "Выйти полностью")
             alert.addButton(withTitle: "Отмена")
@@ -159,6 +193,8 @@ final class AppState: NSObject {
         isQuitting = true
         Task { @MainActor in
             await server.stop()
+            await remote.disconnect()
+            remote.terminateNow()
             isFullQuit = true
             NSApp.terminate(nil)
         }
