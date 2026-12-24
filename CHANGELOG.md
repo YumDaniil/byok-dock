@@ -1,5 +1,86 @@
 # Changelog
 
+## v0.4.0
+
+**Новый визуал macOS-приложения:** единая верхняя панель с нативными
+`traffic lights`, стиль веб-UI, синхронизация темы и акцента, редизайн экрана
+пароля/ошибок и настроек. Логика сервера, `ServerController`, `KeychainStore`,
+порта, LAN, Hermes-sync и меню-бара не менялась; встроенный сервер остался
+`0.3.0` (`package.json` и `src/config.mjs` прежние, 78 Node-тестов не менялись).
+Сборка `macos/build/BYOK Dock.app` (143 МБ) выполнена без установки в
+`/Applications` и без запуска приложения. Полный отчёт:
+[docs/v0.4.0.md](docs/v0.4.0.md).
+
+### Добавлено
+
+- `NativeTheme.swift`: токены нейтральной тёмной/светлой палитры из
+  `public/ui.css`, пять акцентов (neutral/amber/blue/mint/violet), разбор
+  CSS-цветов (`#rgb`, `#rrggbb`, `rgb()`, `rgba()`), проверка контраста,
+  геометрия оболочки (`headerHeight = 54`, `trafficLightReserve = 84`) и
+  спецификация JS-моста (`ThemeBridgeSpec`: `byokdock_theme`, `byokdock_accent`,
+  `byokTheme`, список CSS-переменных, пользовательский скрипт).
+- `ThemeSync.swift`: `ObservableObject` с текущей `NativeTheme`, синхронизация
+  через `WKScriptMessageHandler`, сохранение последней темы/акцента в
+  `UserDefaults`, системная тема до загрузки UI и реакция на
+  `AppleInterfaceThemeChangedNotification`.
+- `AppHeaderView.swift`: одна панель 54 pt вместо `ToolbarView` — резерв 84 pt
+  под нативные `traffic lights`, логотип-ключ и «BYOK Dock / local key dock»,
+  статус с точкой, LAN-бейдж «LAN · без шифрования», компактные кнопки
+  «Запустить/Остановить/Перезапустить/В браузере/Журнал/Настройки»;
+  адаптация под ширину < 1120 pt (скрывается подпись статуса и текст LAN-бейджа).
+- `NativeControls.swift`: кнопки (`primary/secondary/ghost/danger/dangerGhost`),
+  переключатель, поле ввода с акцентным фокусом, callout-предупреждения,
+  карточки разделов и векторный логотип в стиле веб-UI; без системных серых
+  кнопок и `roundedBorder`-полей.
+- `WindowDragView` в `WindowAccessor.swift` — перетаскивание окна за свободную
+  часть верхней панели; `window.isMovableByWindowBackground = true`.
+- `macos/Tests/NativeThemeSelfTest.swift` и `scripts/test-macos-ui.sh`:
+  129 Swift-проверок палитр/акцентов/контраста/геометрии/JS-моста и 57
+  структурных проверок исходников плюс компиляция/запуск self-теста (всего 59
+  проверок скрипта; приложение не запускается).
+- `docs/v0.4.0.md` — отчёт о версии.
+
+### Изменено
+
+- `BYOKDockApp`/`AppState`: `styleMask.insert(.fullSizeContentView)`,
+  `titleVisibility = .hidden`, `titlebarAppearsTransparent = true`,
+  `titlebarSeparatorStyle = .none`, `toolbar = nil`; окно настроек получило тот
+  же скрытый titlebar и полноразмерный контент; тема применяется к обоим окнам
+  (`NSAppearance`, `backgroundColor`).
+- `RootView.swift`: `AppHeaderView` + `WKWebView` под панелью; экран пароля,
+  ошибок, остановки и запуска — карточки в стиле веб-UI с мягким акцентным
+  свечением; журнал (`LogSheet`) переведён на токены темы.
+- `WebView.swift`: `WKUserScript` на `.atDocumentEnd`, `ThemeMessageHandler`
+  (`byokTheme`), повторный запрос темы в `didFinish`, фон `WKWebView` под цвет
+  темы; ограничения навигации не менялись.
+- `SettingsView.swift`: карточки, кастомный переключатель, поля и кнопки в стиле
+  веб-UI; тексты и логика порта/LAN/Keychain/«О приложении» сохранены.
+- `View`/`RootView`/`SettingsView` используют общий `EnvironmentValues.nativeTheme`;
+  `ToolbarView.swift` удалён.
+- Версия macOS-приложения: `project.yml` (`0.4.0`, build `4`), `Info.plist`
+  (`0.4.0`, build `4`), fallback версии в настройках, `scripts/build-macos.sh`
+  (`VERSION=0.4.0`), `scripts/verify-macos-bundle.sh` (ожидает `0.4.0`).
+- Документация: `README.md`, `macos/README.md`, `CHANGELOG.md`, новый
+  `docs/v0.4.0.md`.
+
+### Проверено
+
+- `xcodebuild Release` — `** BUILD SUCCEEDED **`, предупреждений Swift нет.
+- `scripts/verify-macos-bundle.sh` — 44/44 PASS для
+  `macos/build/BYOK Dock.app` (`0.4.0`, ad-hoc подпись, ресурсы, ATS, встроенный
+  Node, совпадение файлов с проектом).
+- `npm test` — 78/78 PASS; `npm run check` — OK (сервер не менялся).
+- `scripts/test-macos-ui.sh` — PASS (129 Swift-проверок + 59 проверок скрипта).
+
+### Не выполнялось
+
+- Установка в `/Applications`: собрано в `macos/build/BYOK Dock.app`; старая
+  v0.3.0 в `/Applications` (PID 54528) не трогалась.
+- Запуск приложения, GUI-проверка окна/панели/тем/настроек, Keychain и LAN —
+  по отдельной команде пользователя.
+
+---
+
 ## v0.3.0
 
 **Этапы A–D плана v0.3.0: серверные флаги для GUI, нативное macOS-приложение,

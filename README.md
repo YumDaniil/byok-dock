@@ -10,7 +10,7 @@
 провайдерами, моделями и Hermes можно из локального веб-интерфейса на
 `http://127.0.0.1:8787/`.
 
-- Версия: **0.3.0** (macOS-приложение + сервер)
+- Версия: **0.4.0** (macOS-приложение) · **0.3.0** (встроенный сервер)
 - Node.js: **22+**, ESM, **без сторонних runtime-зависимостей**
 - Лицензия: **MIT**
 - Сервер слушает **только `127.0.0.1`** (LAN-доступ — только явным флагом `--lan`)
@@ -200,7 +200,7 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
 - Полные API key провайдеров в браузер не передаются — только маска; ключ
   хаба в HTML не попадает. Подробнее: [docs/v0.2.0.md](docs/v0.2.0.md).
 
-## macOS-приложение (v0.3.0)
+## macOS-приложение (v0.4.0)
 
 Нативное приложение **BYOK Dock** (SwiftUI + `WKWebView` + встроенный Node,
 не Electron) лежит в `macos/` и собирается в `/Applications/BYOK Dock.app`:
@@ -231,13 +231,20 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
   повторить Hermes-sync), LAN-доступ (по умолчанию выключен; при включении —
   большое предупреждение: только локальная сеть, HTTP без шифрования, доступ
   по ключу хаба), статус Keychain и «Забыть пароль».
+- **Визуал v0.4.0:** вместо отдельной системной titlebar-строки — одна верхняя
+  панель 54 pt в стиле веб-UI, нативные `traffic lights` встроены слева
+  (резерв 84 pt), справа статус, LAN-бейдж и компактные кнопки. Тёмная/светлая
+  тема и пять акцентов нативной оболочки синхронизируются с темой/акцентом
+  веб-UI через JS-мост (`byokdock_theme`, `byokdock_accent`); до загрузки UI —
+  системная нейтральная тема. Экран пароля/ошибок, журнал и настройки — карточки
+  и поля в стиле веб-UI, без системных серых кнопок.
 - **Подпись и ATS:** ad-hoc подпись, без App Sandbox (нужен запуск встроенного
   Node и LAN); ATS разрешает только локальный HTTP (`NSAllowsLocalNetworking`
   + исключения `localhost`/`127.0.0.1`), без `NSAllowsArbitraryLoads`.
   Приложение не нотаризовано; на другом Mac Gatekeeper предупредит.
 - Сборка и проверка бандла выполняются **без запуска** приложения. Ручной
   запуск GUI, Keychain и LAN — отдельный этап ручной проверки.
-- Подробности: [macos/README.md](macos/README.md), [docs/v0.3.0.md](docs/v0.3.0.md).
+- Подробности: [macos/README.md](macos/README.md), [docs/v0.4.0.md](docs/v0.4.0.md), [docs/v0.3.0.md](docs/v0.3.0.md).
 
 ## Backend v0.2.0: режимы и `/api/*`
 
@@ -323,7 +330,7 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
   Responses API — только OpenAI-совместимый транспорт `chat/completions`.
 - Нет Docker, systemd/launchd, автозапуска, аккаунтов, синхронизации, хостинга и
   публикации в npm. В CLI парольная фраза не хранится; в macOS-приложении
-  v0.3.0 используется Keychain macOS.
+  v0.4.0 используется Keychain macOS.
 - **OpenCode Go в v0.1 не поддерживается** как обычный OpenAI-совместимый
   провайдер: ему нужны стабильный `x-opencode-session` и особый `User-Agent`
   (иначе 400). Это возможное улучшение следующих версий, а не обещание v0.1.
@@ -364,8 +371,11 @@ npm run check   # node --check всех .mjs и public/ui.js
 синтетические.
 
 macOS-приложение проверяется отдельно, без запуска GUI и без Keychain:
-`bash scripts/build-macos.sh` (сборка, подпись, 44 проверки бандла) и
-`bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"`.
+`bash scripts/build-macos.sh` (сборка, подпись, 44 проверки бандла),
+`bash scripts/test-macos-ui.sh` (Swift self-тесты темы/панели и структурные
+проверки оболочки) и `bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"`.
+Версия macOS-приложения — `0.4.0`; серверная часть не менялась (`0.3.0`,
+`package.json` и `src/config.mjs` прежние).
 
 ## License
 

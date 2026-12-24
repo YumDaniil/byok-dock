@@ -1,11 +1,13 @@
 import SwiftUI
 import AppKit
 
-/// Корневое содержимое окна: нативная панель + WKWebView с веб-UI v0.2 + нативные заглушки/ввод пароля.
+/// Корневое содержимое окна: единая нативная панель в стиле веб-UI + WKWebView
+/// с веб-UI v0.2 + нативные экраны пароля/ошибок в том же стиле.
 struct RootView: View {
     let state: AppState
     @ObservedObject var settings: AppSettings
     @ObservedObject var server: ServerController
+    @ObservedObject private var themeSync = ThemeSync.shared
 
     @State private var passwordInput = ""
     @State private var showLog = false
@@ -32,31 +34,46 @@ struct RootView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ToolbarView(
-                settings: settings,
-                server: server,
-                onSettings: { state.openSettings() },
-                onOpenBrowser: { openInBrowser() },
-                onShowLog: { showLog = true }
-            )
-            Divider()
-            ZStack {
-                WebContentView(
-                    url: webURL,
-                    reloadID: webReloadID,
-                    port: allowedPort,
-                    allowedHosts: allowedHosts,
-                    onLog: { message in server.note(message) }
+        let theme = themeSync.theme
+        ZStack {
+            theme.bg.color
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                AppHeaderView(
+                    settings: settings,
+                    server: server,
+                    onSettings: { state.openSettings() },
+                    onOpenBrowser: { openInBrowser() },
+                    onShowLog: { showLog = true }
                 )
-                if !server.state.isRunning {
-                    placeholder
+                ZStack {
+                    // WKWebView остаётся в иерархии даже при остановленном сервере,
+                    // чтобы не терять сессию веб-UI (localStorage/ключ хаба).
+                    WebContentView(
+                        url: webURL,
+                        reloadID: webReloadID,
+                        port: allowedPort,
+                        allowedHosts: allowedHosts,
+                        onLog: { message in server.note(message) }
+                    )
+                    if !server.state.isRunning {
+                        placeholder(theme: theme)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .environment(\.nativeTheme, theme)
+        .frame(minWidth: NativeLayout.windowMinWidth, minHeight: NativeLayout.windowMinHeight)
+        .background(WindowAccessor { window in state.configureWindow(window) })
+        .onAppear {
+            DispatchQueue.main.async {
+                if let window = NSApp.windows.first(where: { $0.title == ServerConfig.appName }) {
+                    state.configureWindow(window)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 1000, minHeight: 720)
-        .background(WindowAccessor { window in state.configureWindow(window) })
         .sheet(isPresented: $showLog) {
             LogSheet(lines: server.logLines)
         }
@@ -68,46 +85,56 @@ struct RootView: View {
                 passwordInput = ""
             }
         }
+        .animation(.easeInOut(duration: 0.18), value: theme)
     }
 
-    // MARK: Заглушка, пока сервер не запущен
+    // MARK: Экраны до загрузки веб-UI
 
-    private var placeholder: some View {
+    private func placeholder(theme: NativeTheme) -> some View {
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
+            theme.bg.color
+            RadialGradient(
+                colors: [theme.accentSoft.color, Color.clear],
+                center: UnitPoint(x: 0.5, y: 0.04),
+                startRadius: 10,
+                endRadius: 560
+            )
+            .allowsHitTesting(false)
+
             switch server.state {
             case .needsPassword(let message):
-                passwordCard(message: message)
+                passwordCard(theme: theme, message: message)
             case .stopped:
                 statusCard(
-                    icon: "stop.circle",
+                    theme: theme,
+                    icon: "power",
+                    tint: theme.muted,
+                    tintSoft: theme.surface2,
+                    tintBorder: theme.border,
                     title: "Сервер остановлен",
                     subtitle: "Нажмите «Запустить», чтобы открыть локальный веб-UI.",
-                    showStart: true,
-                    error: nil
+                    error: nil,
+                    showStart: true
                 )
             case .starting:
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("Запуск сервера…")
-                        .font(.headline)
-                    Text("http://\(ServerConfig.loopbackHost):\(settings.port)/")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                progressCard(
+                    theme: theme,
+                    title: "Запуск сервера…",
+                    subtitle: "http://\(ServerConfig.loopbackHost):\(settings.port)/"
+                )
             case .stopping:
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("Остановка сервера…")
-                        .font(.headline)
-                }
+                progressCard(theme: theme, title: "Остановка сервера…", subtitle: "Останавливаем процесс Node…")
             case .error(let message):
                 statusCard(
+                    theme: theme,
                     icon: "exclamationmark.triangle.fill",
+                    tint: theme.danger,
+                    tintSoft: theme.dangerSoft,
+                    tintBorder: theme.dangerBorder,
                     title: "Сервер не запущен",
                     subtitle: nil,
-                    showStart: true,
-                    error: message
+                    error: message,
+                    showStart: true
                 )
             case .running:
                 EmptyView()
@@ -116,89 +143,151 @@ struct RootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func statusCard(icon: String, title: String, subtitle: String?, showStart: Bool, error: String?) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 36))
-                .foregroundStyle(error == nil ? Color.secondary : Color.red)
-            Text(title)
-                .font(.title2.weight(.semibold))
-            if let subtitle {
-                Text(subtitle)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if let error {
-                Text(error)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 520)
-                    .textSelection(.enabled)
-            }
-            if showStart {
-                Button("Запустить") {
-                    server.startRequested()
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(32)
-        .frame(maxWidth: 640)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.secondary.opacity(0.22))
-        )
+    private func cardChrome<Content: View>(
+        theme: NativeTheme,
+        maxWidth: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .padding(30)
+            .frame(maxWidth: maxWidth)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(theme.surface.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(theme.border.color, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(theme.isDark ? 0.38 : 0.10), radius: 30, x: 0, y: 14)
+            .padding(24)
     }
 
-    private func passwordCard(message: String?) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 36))
-                .foregroundStyle(.orange)
-            Text("Введите пароль хранилища")
-                .font(.title2.weight(.semibold))
-            Text("Пароль нужен для расшифровки локального хранилища ключей (vault.enc). Это не ключ хаба (byokdock_…) и не ключ провайдера.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 470)
-            SecureField("Пароль хранилища", text: $passwordInput)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 340)
-                .focused($passwordFocused)
-                .onSubmit { submitPassword() }
-            if let message {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 470)
-            }
-            Button("Разблокировать") {
-                submitPassword()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(passwordInput.isEmpty)
-            Text("После успешного запуска пароль сохраняется в Keychain macOS (ru.byokdock.app).")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func iconTile(icon: String, tint: RGBAColor, fill: RGBAColor, border: RGBAColor, size: CGFloat = 48) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
+                .fill(fill.color)
+            RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
+                .stroke(border.color, lineWidth: 1)
+            Image(systemName: icon)
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundStyle(tint.color)
         }
-        .padding(32)
-        .frame(maxWidth: 580)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.secondary.opacity(0.22))
-        )
+        .frame(width: size, height: size)
+    }
+
+    private func statusCard(
+        theme: NativeTheme,
+        icon: String,
+        tint: RGBAColor,
+        tintSoft: RGBAColor,
+        tintBorder: RGBAColor,
+        title: String,
+        subtitle: String?,
+        error: String?,
+        showStart: Bool
+    ) -> some View {
+        cardChrome(theme: theme, maxWidth: 560) {
+            VStack(spacing: 16) {
+                iconTile(icon: icon, tint: tint, fill: tintSoft, border: tintBorder)
+                VStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(theme.text.color)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 13))
+                            .foregroundStyle(theme.textSecondary.color)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let error {
+                    NativeCallout(tone: .danger, text: error, icon: "exclamationmark.triangle.fill")
+                        .frame(maxWidth: 460)
+                }
+                if showStart {
+                    Button("Запустить") {
+                        server.startRequested()
+                    }
+                    .buttonStyle(NativeButtonStyle(kind: .primary, size: .regular))
+                    .frame(minWidth: 160)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func progressCard(theme: NativeTheme, title: String, subtitle: String) -> some View {
+        cardChrome(theme: theme, maxWidth: 400) {
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(theme.accent.color)
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(theme.text.color)
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.muted.color)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func passwordCard(theme: NativeTheme, message: String?) -> some View {
+        cardChrome(theme: theme, maxWidth: 540) {
+            VStack(spacing: 16) {
+                BrandMark(size: 46)
+                VStack(spacing: 6) {
+                    Text("Введите пароль хранилища")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(theme.text.color)
+                    Text("Пароль нужен для расшифровки локального хранилища ключей (vault.enc). Это не ключ хаба (byokdock_…) и не ключ провайдера.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 430)
+                }
+
+                VStack(spacing: 10) {
+                    ZStack(alignment: .leading) {
+                        SecureField("", text: $passwordInput)
+                            .focused($passwordFocused)
+                            .nativeFieldChrome(focused: passwordFocused)
+                            .onSubmit { submitPassword() }
+                        if passwordInput.isEmpty {
+                            Text("Пароль хранилища")
+                                .font(.system(size: 13))
+                                .foregroundStyle(theme.faint.color)
+                                .padding(.leading, 12)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(width: 340)
+
+                    if let message {
+                        NativeCallout(tone: .danger, text: message, icon: "exclamationmark.triangle.fill")
+                            .frame(width: 340)
+                    }
+
+                    Button("Разблокировать") {
+                        submitPassword()
+                    }
+                    .buttonStyle(NativeButtonStyle(kind: .primary, size: .regular))
+                    .frame(width: 340)
+                    .disabled(passwordInput.isEmpty)
+                }
+
+                Text("После успешного запуска пароль сохраняется в Keychain macOS (ru.byokdock.app).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.faint.color)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+        }
         .task {
             try? await Task.sleep(nanoseconds: 150_000_000)
             passwordFocused = true
@@ -221,43 +310,82 @@ struct RootView: View {
 /// Лист с журналом встроенного сервера (без паролей и ключей).
 struct LogSheet: View {
     let lines: [String]
+    @ObservedObject private var themeSync = ThemeSync.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Журнал сервера")
-                    .font(.headline)
+        let theme = themeSync.theme
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(theme.accentSoft.color)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(theme.accentBorder.color, lineWidth: 1)
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.accent.color)
+                }
+                .frame(width: 30, height: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Журнал сервера")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(theme.text.color)
+                    Text("Последние \(lines.count) строк · без паролей и ключей")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.muted.color)
+                }
                 Spacer()
                 Button("Закрыть") { dismiss() }
+                    .buttonStyle(NativeButtonStyle(kind: .secondary, size: .small))
                     .keyboardShortcut(.cancelAction)
             }
-            Divider()
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            Rectangle()
+                .fill(theme.border.color)
+                .frame(height: 1)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     if lines.isEmpty {
                         Text("Записей пока нет.")
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.muted.color)
                     } else {
                         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                             Text(line)
                                 .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(theme.textSecondary.color)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
-                .padding(8)
+                .padding(12)
             }
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color(nsColor: .textBackgroundColor))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(theme.inputBg.color)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(theme.border.color, lineWidth: 1)
+            )
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+
             Text("Пароль хранилища и ключи в журнал не пишутся.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.faint.color)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
         }
-        .padding(18)
-        .frame(width: 760, height: 440)
+        .frame(width: 780, height: 480)
+        .background(theme.bg.color)
+        .environment(\.nativeTheme, theme)
     }
 }

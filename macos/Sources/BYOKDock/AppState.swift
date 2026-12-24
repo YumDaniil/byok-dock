@@ -23,18 +23,28 @@ final class AppState: NSObject {
 
     let settings: AppSettings
     let server: ServerController
+    let themeSync: ThemeSync
     let mainWindowDelegate = MainWindowDelegate()
 
     weak var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var didConfigureWindow = false
+    private var cancellables = Set<AnyCancellable>()
     var isFullQuit = false
     var isQuitting = false
 
     override private init() {
         settings = AppSettings()
         server = ServerController(settings: settings)
+        themeSync = ThemeSync.shared
         super.init()
+
+        themeSync.$theme
+            .receive(on: RunLoop.main)
+            .sink { [weak self] theme in
+                self?.applyTheme(theme)
+            }
+            .store(in: &cancellables)
     }
 
     func configureWindow(_ window: NSWindow) {
@@ -42,7 +52,26 @@ final class AppState: NSObject {
         window.delegate = mainWindowDelegate
         window.title = ServerConfig.appName
         window.isReleasedWhenClosed = false
-        let minimum = NSSize(width: 1000, height: 720)
+
+        // Единая верхняя панель вместо системной titlebar-строки:
+        // контент полноразмерный, заголовок скрыт, toolbar отсутствует;
+        // нативные traffic lights остаются вверху слева.
+        applyWindowChrome(window)
+        // SwiftUI Window может повторно применить свой titlebar после первого
+        // viewDidMoveToWindow — закрепляем прозрачный full-size chrome ещё раз.
+        DispatchQueue.main.async { [weak window] in
+            guard let window else { return }
+            self.applyWindowChrome(window)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak window] in
+            guard let window else { return }
+            self.applyWindowChrome(window)
+        }
+        window.isMovableByWindowBackground = true
+        window.tabbingMode = .disallowed
+        applyTheme(themeSync.theme)
+
+        let minimum = NSSize(width: NativeLayout.windowMinWidth, height: NativeLayout.windowMinHeight)
         window.minSize = minimum
         if !didConfigureWindow {
             didConfigureWindow = true
@@ -50,6 +79,25 @@ final class AppState: NSObject {
                 window.setContentSize(NSSize(width: 1180, height: 800))
             }
             window.center()
+        }
+    }
+
+    /// Закрепляет прозрачный полноразмерный chrome окна: контент уходит под
+    /// titlebar, а нативные traffic lights остаются поверх панели приложения.
+    private func applyWindowChrome(_ window: NSWindow) {
+        window.styleMask.insert(.fullSizeContentView)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.toolbar = nil
+    }
+
+    /// Тема/акцент нативной оболочки применяется к обоим окнам (панель, заголовок,
+    /// traffic lights и системные контролы следуют выбранной светлой/тёмной теме).
+    private func applyTheme(_ theme: NativeTheme) {
+        for window in [mainWindow, settingsWindow].compactMap({ $0 }) {
+            window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+            window.backgroundColor = theme.bg.nsColor
         }
     }
 
@@ -71,12 +119,21 @@ final class AppState: NSObject {
             let hosting = NSHostingController(rootView: view)
             let window = NSWindow(contentViewController: hosting)
             window.title = "Настройки BYOK Dock"
-            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.toolbar = nil
+            window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 580, height: 680))
+            window.backgroundColor = themeSync.theme.bg.nsColor
+            window.appearance = NSAppearance(named: themeSync.theme.isDark ? .darkAqua : .aqua)
+            window.setContentSize(NSSize(width: NativeLayout.settingsWidth, height: NativeLayout.settingsHeight))
+            window.minSize = NSSize(width: 560, height: 640)
             window.center()
             settingsWindow = window
         }
+        applyTheme(themeSync.theme)
         server.refreshKeychainStatus()
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate()

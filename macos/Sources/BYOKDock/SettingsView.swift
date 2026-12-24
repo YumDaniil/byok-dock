@@ -1,35 +1,51 @@
 import SwiftUI
 import AppKit
 
-/// Настройки: порт (с предупреждением о Hermes-sync), LAN (большое предупреждение
-/// о нешифрованном трафике), Keychain и информация о приложении.
+/// Настройки в стиле веб-UI: карточки, поля и переключатели на токенах темы.
+/// Логика порта, LAN, Keychain и «О приложении» сохранена как в v0.3.0.
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var server: ServerController
+    @ObservedObject private var themeSync = ThemeSync.shared
 
     @State private var portText = ""
     @State private var portMessage: String?
     @State private var lanMessage: String?
     @State private var keychainMessage: String?
     @State private var confirmLan = false
+    @FocusState private var portFocused: Bool
 
     var body: some View {
+        let theme = themeSync.theme
         ZStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    header
-                    portSection
-                    lanSection
-                    keychainSection
-                    infoSection
+            theme.bg.color
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                header(theme)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        portSection(theme)
+                        lanSection(theme)
+                        keychainSection(theme)
+                        infoSection(theme)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 18)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(20)
             }
+
             if confirmLan {
-                lanConfirmOverlay
+                lanConfirmOverlay(theme)
             }
         }
-        .frame(width: 580, height: 680)
+        .environment(\.nativeTheme, theme)
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(minWidth: 560, minHeight: 640)
+        .animation(.easeInOut(duration: 0.18), value: theme)
         .onAppear {
             portText = String(settings.port)
             server.refreshKeychainStatus()
@@ -39,44 +55,35 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: Заголовок
+    // MARK: Заголовок окна
 
-    private var header: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "gearshape.fill")
-                .font(.system(size: 22))
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Настройки BYOK Dock")
-                    .font(.title2.weight(.semibold))
-                Text("Порт и LAN применяются перезапуском встроенного сервера. Пароль хранилища хранится в Keychain macOS.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private func header(_ theme: NativeTheme) -> some View {
+        HStack(spacing: 10) {
+            Text("Настройки")
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(theme.text.color)
+            Text("BYOK Dock")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(theme.faint.color)
+            WindowDragView()
+                .frame(maxWidth: .infinity, minHeight: NativeLayout.headerHeight)
+            Text(appVersion)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(theme.muted.color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(theme.surface2.color))
+                .overlay(Capsule().stroke(theme.border.color, lineWidth: 1))
         }
-    }
-
-    private func sectionCard<Content: View>(
-        title: String,
-        systemImage: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: systemImage)
-                .font(.headline)
-            content()
+        .padding(.leading, NativeLayout.trafficLightReserve)
+        .padding(.trailing, NativeLayout.headerHorizontalPadding)
+        .frame(height: NativeLayout.headerHeight)
+        .background(theme.panel.color)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.border.color)
+                .frame(height: 1)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.18))
-        )
     }
 
     // MARK: Порт
@@ -96,40 +103,39 @@ struct SettingsView: View {
         return parsedPort != settings.port
     }
 
-    private var portSection: some View {
-        sectionCard(title: "Порт сервера", systemImage: "number") {
+    private func portSection(_ theme: NativeTheme) -> some View {
+        NativeCard(title: "Порт сервера", systemImage: "number") {
             Text("Порт локального сервера BYOK Dock. По умолчанию 8787.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12))
+                .foregroundStyle(theme.textSecondary.color)
             HStack(spacing: 10) {
                 TextField("8787", text: $portText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 90)
+                    .focused($portFocused)
+                    .nativeFieldChrome(focused: portFocused)
+                    .frame(width: 96)
                     .onSubmit { applyPort() }
                 Button("Применить") { applyPort() }
+                    .buttonStyle(NativeButtonStyle(kind: .primary, size: .small))
                     .disabled(!canApplyPort)
                 Text("сейчас: \(settings.port)")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.muted.color)
             }
             if let portValidationMessage {
                 Text(portValidationMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.danger.color)
             }
             if let parsedPort, parsedPort != settings.port {
-                Label(
-                    "После смены порта нужно повторить Hermes-sync: в записях Hermes останутся адреса со старым портом (http://127.0.0.1:\(settings.port)/…).",
-                    systemImage: "exclamationmark.triangle.fill"
+                NativeCallout(
+                    tone: .warning,
+                    text: "После смены порта нужно повторить Hermes-sync: в записях Hermes останутся адреса со старым портом (http://127.0.0.1:\(settings.port)/…)."
                 )
-                .font(.callout)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
             }
             if let portMessage {
                 Text(portMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.muted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -148,15 +154,16 @@ struct SettingsView: View {
 
     // MARK: LAN
 
-    private var lanSection: some View {
-        sectionCard(title: "Доступ в локальной сети (LAN)", systemImage: "network") {
-            HStack(alignment: .top, spacing: 12) {
+    private func lanSection(_ theme: NativeTheme) -> some View {
+        NativeCard(title: "Доступ в локальной сети (LAN)", systemImage: "network") {
+            HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Разрешить подключения с других устройств")
-                        .font(.body.weight(.medium))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.text.color)
                     Text("Выключено по умолчанию: сервер слушает только 127.0.0.1. При включении — 0.0.0.0:\(settings.port).")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
@@ -165,27 +172,24 @@ struct SettingsView: View {
                     set: { handleLanToggle($0) }
                 ))
                 .labelsHidden()
-                .toggleStyle(.switch)
+                .toggleStyle(NativeToggleStyle())
                 .accessibilityLabel("Доступ в локальной сети")
             }
             if settings.lan {
-                Label(
-                    "LAN-доступ включён. Трафик не шифруется — включайте только в доверенной домашней сети. Доступ по-прежнему требует ключ хаба byokdock_… (без ключа — 401).",
-                    systemImage: "exclamationmark.triangle.fill"
+                NativeCallout(
+                    tone: .danger,
+                    text: "LAN-доступ включён. Трафик не шифруется — включайте только в доверенной домашней сети. Доступ по-прежнему требует ключ хаба byokdock_… (без ключа — 401)."
                 )
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
                 Text(lanAddressesText)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(theme.textSecondary.color)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let lanMessage {
                 Text(lanMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.muted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -222,57 +226,72 @@ struct SettingsView: View {
         server.applySettingsChange()
     }
 
-    private var lanConfirmOverlay: some View {
+    private func lanConfirmOverlay(_ theme: NativeTheme) -> some View {
         ZStack {
-            Color.black.opacity(0.45)
+            theme.overlay.color
+                .ignoresSafeArea()
+
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.orange)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(theme.warningSoft.color)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(theme.warningBorder.color, lineWidth: 1)
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(theme.warning.color)
+                    }
+                    .frame(width: 44, height: 44)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Включить доступ в локальной сети?")
-                            .font(.title2.weight(.bold))
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(theme.text.color)
                         Text("Сервер станет доступен другим устройствам в вашей локальной сети.")
-                            .font(.callout)
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.textSecondary.color)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Трафик не шифруется")
-                        .font(.body.weight(.bold))
-                        .foregroundStyle(.red)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.danger.color)
                     Text("Сервер работает по обычному HTTP. Данные и ключ хаба может перехватить любое устройство в той же сети.")
+                        .foregroundStyle(theme.textSecondary.color)
                     Text("Включайте только в доверенной домашней сети.")
+                        .foregroundStyle(theme.text.color)
                     Text("Доступ по-прежнему требует ключ хаба byokdock_…: без ключа сервер отвечает 401. Это защищает API, но не шифрует трафик.")
+                        .foregroundStyle(theme.textSecondary.color)
                 }
-                .font(.callout)
+                .font(.system(size: 12))
                 .fixedSize(horizontal: false, vertical: true)
                 Text(lanAddressesText)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(theme.muted.color)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack {
+                HStack(spacing: 8) {
                     Spacer()
                     Button("Отмена") { confirmLan = false }
+                        .buttonStyle(NativeButtonStyle(kind: .secondary, size: .small))
                         .keyboardShortcut(.cancelAction)
                     Button("Включить LAN") { enableLan() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
+                        .buttonStyle(NativeButtonStyle(kind: .danger, size: .small))
+                        .keyboardShortcut(.defaultAction)
                 }
             }
             .padding(24)
-            .frame(width: 480)
+            .frame(width: 500)
             .background(
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color(nsColor: .windowBackgroundColor))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(theme.surface.color)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(Color.orange.opacity(0.7), lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(theme.warningBorder.color, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+            .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.18), radius: 30, x: 0, y: 14)
             .padding(20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -280,17 +299,19 @@ struct SettingsView: View {
 
     // MARK: Keychain
 
-    private var keychainSection: some View {
-        sectionCard(title: "Пароль хранилища и Keychain", systemImage: "key.fill") {
+    private func keychainSection(_ theme: NativeTheme) -> some View {
+        NativeCard(title: "Пароль хранилища и Keychain", systemImage: "key.fill") {
             HStack(spacing: 10) {
                 Image(systemName: server.passwordSavedInKeychain ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(server.passwordSavedInKeychain ? Color.green : Color.secondary)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(server.passwordSavedInKeychain ? theme.success.color : theme.muted.color)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.passwordSavedInKeychain ? "Пароль сохранён в Keychain" : "Пароль не сохранён в Keychain")
-                        .font(.body.weight(.medium))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.text.color)
                     Text("Keychain macOS · сервис ru.byokdock.app · аккаунт vault-password")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.muted.color)
                 }
                 Spacer(minLength: 8)
                 Button("Забыть пароль") {
@@ -304,16 +325,17 @@ struct SettingsView: View {
                         keychainMessage = "Пароль удалён из Keychain и памяти приложения. После остановки или перезапуска сервера пароль нужно будет ввести снова."
                     }
                 }
+                .buttonStyle(NativeButtonStyle(kind: .dangerGhost, size: .small))
                 .disabled(!server.passwordSavedInKeychain)
             }
             Text("Пароль нужен только для расшифровки vault.enc. Он не пишется в логи, настройки, аргументы командной строки и веб-страницу; встроенный сервер получает его через stdin.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.muted.color)
                 .fixedSize(horizontal: false, vertical: true)
             if let keychainMessage {
                 Text(keychainMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.muted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -322,7 +344,7 @@ struct SettingsView: View {
     // MARK: О приложении
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0"
     }
 
     private var dataDirectoryFull: String {
@@ -344,33 +366,38 @@ struct SettingsView: View {
         return full
     }
 
-    private var infoSection: some View {
-        sectionCard(title: "О приложении", systemImage: "info.circle") {
-            infoRow("Версия", value: appVersion)
-            infoRow("Папка данных", value: dataDirectoryDisplay, mono: true, help: dataDirectoryFull)
+    private func infoSection(_ theme: NativeTheme) -> some View {
+        NativeCard(title: "О приложении", systemImage: "info.circle") {
+            infoRow(theme, "Версия", value: appVersion)
+            infoRow(theme, "Папка данных", value: dataDirectoryDisplay, mono: true, help: dataDirectoryFull)
             HStack {
                 Text("Локальный веб-UI")
-                    .font(.callout)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.textSecondary.color)
                 Spacer()
                 Button("Открыть в браузере") { openLocalUI() }
+                    .buttonStyle(NativeButtonStyle(kind: .secondary, size: .small))
                     .disabled(!server.state.isRunning)
             }
             Text("Встроенный Node и файлы сервера лежат внутри приложения; данные остаются в \(dataDirectoryDisplay).")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.muted.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func infoRow(_ title: String, value: String, mono: Bool = false, help: String? = nil) -> some View {
+    private func infoRow(_ theme: NativeTheme, _ title: String, value: String, mono: Bool = false, help: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(.callout)
+                .font(.system(size: 12))
+                .foregroundStyle(theme.textSecondary.color)
             Spacer()
             Text(value)
-                .font(mono ? .caption.monospaced() : .callout)
-                .foregroundStyle(.secondary)
+                .font(mono ? .system(size: 11, design: .monospaced) : .system(size: 12))
+                .foregroundStyle(theme.muted.color)
                 .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
                 .help(help ?? value)
         }
     }

@@ -30,3 +30,25 @@ struct WindowAccessor: NSViewRepresentable {
         }
     }
 }
+
+/// Невидимая область перетаскивания окна за верхнюю панель (аналог titlebar).
+/// Ставится в свободную часть панели, чтобы не перехватывать клики по кнопкам.
+struct WindowDragView: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragView {
+        DragView()
+    }
+
+    func updateNSView(_ nsView: DragView, context: Context) {}
+
+    final class DragView: NSView {
+        override var acceptsFirstResponder: Bool { false }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+            true
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}

@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.3.0)
+# BYOK Dock для macOS (v0.4.0)
 
 Нативное macOS-приложение: **SwiftUI** + **WKWebView** с существующим веб-UI
 v0.2 + **встроенный Node-сервер**. Это не Electron: оболочка лёгкая, а Node и
@@ -7,9 +7,9 @@ v0.2 + **встроенный Node-сервер**. Это не Electron: обо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия: `0.3.0`
+- Версия приложения: `0.4.0` (встроенный сервер не менялся — `0.3.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app`
+- Установка: `/Applications/BYOK Dock.app` (v0.4.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -26,18 +26,24 @@ macos/
     ServerConfig.swift      # пути, порт, argv, allowlist WKWebView, LAN IP
     ServerController.swift  # Process: старт/стоп/перезапуск, /health, журнал
     KeychainStore.swift     # Keychain: ru.byokdock.app / vault-password
-    RootView.swift          # панель + WKWebView + заглушки + ввод пароля
-    ToolbarView.swift       # статус, кнопки, индикатор LAN
-    SettingsView.swift      # порт, LAN, Keychain, «О приложении»
-    WebView.swift           # WKWebView и запрет любых не-локальных переходов
+    RootView.swift          # AppHeaderView + WKWebView + заглушки + ввод пароля + журнал
+    AppHeaderView.swift     # единая верхняя панель 54 pt: traffic lights, бренд, статус, кнопки
+    NativeTheme.swift       # токены темы/акцентов (ui.css), геометрия, JS-мост-спецификация
+    ThemeSync.swift         # синхронизация темы/акцента с веб-UI (WKScriptMessageHandler)
+    NativeControls.swift    # кнопки/переключатель/поля/карточки/логотип в стиле веб-UI
+    SettingsView.swift      # порт, LAN, Keychain, «О приложении» в стиле веб-UI
+    WebView.swift           # WKWebView, запрет не-локальных переходов, JS-мост темы
     MenuBarController.swift # NSStatusItem и меню
-    WindowAccessor.swift    # доступ к NSWindow из SwiftUI
+    WindowAccessor.swift    # доступ к NSWindow + область перетаскивания панели
+  Tests/
+    NativeThemeSelfTest.swift # Swift self-тесты палитры, контраста, геометрии, JS-моста
   Resources/
     AppIcon.icns            # иконка (генерируется scripts/make-macos-icon.swift)
 scripts/
   stage-runtime.sh          # официальный Node tar + app files → macos/Resources
   build-macos.sh            # staging → xcodegen → xcodebuild → codesign → проверки → /Applications
   verify-macos-bundle.sh    # 44 проверки бандла (plutil/codesign/otool/ресурсы)
+  test-macos-ui.sh          # Swift self-тесты темы/панели + структурные проверки оболочки
   make-macos-icon.swift     # генератор иконки 1024×1024
 ```
 
@@ -118,6 +124,18 @@ scripts/build-macos.sh`.
 bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"
 ```
 
+Проверить оболочку (тема/панель) без запуска приложения:
+
+```bash
+bash scripts/test-macos-ui.sh
+```
+
+Скрипт компилирует `NativeTheme.swift` с `macos/Tests/NativeThemeSelfTest.swift`
+и проверяет палитры/акценты/контраст/геометрию/JS-мост (129 проверок), а также
+структуру исходников (57 проверок): `fullSizeContentView` + скрытый titlebar +
+`toolbar = nil`, резерв 84 pt под `traffic lights`, отсутствие `ToolbarView` и
+системных серых кнопок, наличие JS-моста темы.
+
 **Приложение при сборке не запускается:** нет `open`, нет прямого запуска
 `.app`, не открываются окна, не используется Keychain. Встроенный Node
 запускается только для безопасных проверок (`--version`, `--check`), а в ручном
@@ -174,6 +192,35 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
   запросить доступ к созданной ранее записи Keychain или отказать в нём
   (ACL привязан к подписи). Тогда нажмите «Забыть пароль» и введите пароль
   заново. Это ожидаемое поведение ad-hoc/неподписанного Developer ID билда.
+
+### Визуал v0.4.0
+
+- **Одна верхняя панель** высотой 54 pt вместо отдельной системной titlebar-строки:
+  `fullSizeContentView`, `titleVisibility = .hidden`,
+  `titlebarAppearsTransparent = true`, `toolbar = nil`, `titlebarSeparatorStyle = .none`.
+  Нативные `traffic lights` остаются слева; под них зарезервировано 84 pt, затем
+  логотип-ключ и «BYOK Dock / local key dock». Справа — точка и текст статуса,
+  LAN-бейдж «LAN · без шифрования», компактные кнопки «Запустить», «Остановить»,
+  «Перезапустить», «В браузере», «Журнал», «Настройки». Панель тянется за окно
+  (`WindowDragView` + `isMovableByWindowBackground`); под кнопками нет отдельной линии.
+- **Стиль веб-UI:** нейтральная палитра из `public/ui.css` (тёмная/светлая),
+  акценты neutral/amber/blue/mint/violet, скругления 9–20 pt, тонкие бордеры,
+  собственные кнопки/переключатель/поля/карточки (`NativeControls.swift`).
+- **Синхронизация темы:** при загрузке веб-UI и при смене темы/акцента в нём
+  (`MutationObserver` на `data-theme`/`data-accent`) JS-мост `byokTheme` шлёт
+  `resolved`, `accent`, `pref`, `accentPref` и CSS-переменные; `ThemeSync`
+  обновляет `NativeTheme`, панель, окно настроек и `NSWindow.appearance`.
+  Ключи — `byokdock_theme` (`light`/`dark`/`system`) и `byokdock_accent`
+  (`neutral`/`amber`/`blue`/`mint`/`violet`), как в `public/ui.js`.
+  До загрузки UI — системная светлая/тёмная тема с нейтральным акцентом;
+  последняя синхронизированная тема сохраняется в `UserDefaults`, чтобы окно не
+  мигало при следующем запуске. Смена системной темы macOS при пресете
+  «системная» подхватывается по `AppleInterfaceThemeChangedNotification`.
+- **Экраны пароля/ошибок/запуска:** центрированная карточка на фоне с мягким
+  акцентным свечением, иконка-плитка, кастомное поле пароля с видимым фокусом,
+  одна акцентная кнопка. **Настройки** и **журнал** — карточки/поля того же стиля;
+  большие предупреждения LAN и смены порта сохранены. Логика `ServerController`,
+  `KeychainStore`, `ServerConfig`, меню-бара и порта не менялась.
 
 ### Окно, меню-бар и жизненный цикл
 
@@ -270,6 +317,19 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
 8. Проверить, что `~/.config/byokdock` и `~/.hermes/config.yaml` не сломаны.
 9. Внешние ссылки в веб-UI не открываются; при остановленном сервере —
    заглушка.
+
+### Ручной чек-лист v0.4.0 (не выполнялся)
+
+1. Нет отдельной системной строки; `traffic lights` встроены в верхнюю панель;
+   логотип, статус и кнопки не перекрыты на ширине 1000 px и при увеличении.
+2. Тёмная/светлая/системная тема и пять акцентов: панель, экран пароля,
+   настройки и веб-UI выглядят единообразно; переключение темы/акцента в веб-UI
+   меняет нативную панель.
+3. Окно тянется за панель; кнопки `traffic lights` работают; закрытие/скрытие
+   окна и возврат из меню-бара работают как раньше.
+4. Сервер запускается/останавливается/перезапускается; статус, LAN-предупреждение,
+   настройки порта и Keychain работают как в v0.3.0.
+5. Минимальный размер 1000×720, длинный статус/alias и LAN-бейдж не ломают панель.
 
 ## Если сборка/подпись/ATS упирается в ограничение
 

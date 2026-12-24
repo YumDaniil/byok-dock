@@ -2,7 +2,8 @@ import SwiftUI
 import WebKit
 
 /// WKWebView с жёстким ограничением навигации: только локальный HTTP-UI на текущем порту.
-/// Внешние ссылки и новые окна не открываются.
+/// Внешние ссылки и новые окна не открываются. Через JS-мост тема и акцент веб-UI
+/// передаются нативной оболочке (см. `ThemeBridgeSpec`, `ThemeSync`).
 struct WebContentView: NSViewRepresentable {
     let url: URL?
     let reloadID: UUID
@@ -19,11 +20,23 @@ struct WebContentView: NSViewRepresentable {
         configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.userContentController.add(
+            context.coordinator.messageHandler,
+            name: ThemeBridgeSpec.handlerName
+        )
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: ThemeBridgeSpec.userScript,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+        )
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
+        webView.underPageBackgroundColor = ThemeSync.shared.theme.bg.nsColor
         context.coordinator.webView = webView
         if let url {
             context.coordinator.load(url: url, reloadID: reloadID, force: true)
@@ -34,6 +47,7 @@ struct WebContentView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.webView = webView
+        webView.underPageBackgroundColor = ThemeSync.shared.theme.bg.nsColor
         if let url {
             context.coordinator.load(url: url, reloadID: reloadID, force: false)
         }
@@ -43,6 +57,7 @@ struct WebContentView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: WebContentView
         weak var webView: WKWebView?
+        let messageHandler = ThemeMessageHandler()
         private var lastReloadID: UUID?
         private var lastURL: URL?
 
@@ -89,6 +104,12 @@ struct WebContentView: NSViewRepresentable {
         ) -> WKWebView? {
             parent.onLog("Всплывающее окно из веб-UI заблокировано.")
             return nil
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // Страховочный запрос темы после загрузки: пользовательский скрипт
+            // присылает её сам, но повтор не мешает (например, при кэшированной странице).
+            webView.evaluateJavaScript("window.__byokThemeSend && window.__byokThemeSend();", completionHandler: nil)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
