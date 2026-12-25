@@ -52,6 +52,10 @@
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
           <span>Аналитика</span>
         </button>
+        <button class="nav-item" type="button" data-action="nav" data-view="account">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+          <span>Аккаунт</span>
+        </button>
         <button class="nav-item" type="button" data-action="nav" data-view="settings">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h2M10 12h10M4 17h7M15 17h5"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="13" cy="17" r="2"/></svg>
           <span>Настройки</span>
@@ -63,7 +67,7 @@
           <span class="status-dot" id="sidebarDot"></span>
           <div class="gateway-text">
             <strong id="sidebarStatus">Проверяем шлюз</strong>
-            <span id="sidebarVersion">v0.10.0 · 127.0.0.1</span>
+            <span id="sidebarVersion">v0.11.0 · 127.0.0.1</span>
           </div>
         </div>
         <div class="sidebar-key" id="sidebarKeyState">
@@ -112,6 +116,9 @@
       </section>
       <section class="view" id="view-analytics" data-view="analytics" hidden>
         <div id="analyticsContent"></div>
+      </section>
+      <section class="view" id="view-account" data-view="account" hidden>
+        <div id="accountContent"></div>
       </section>
       <section class="view" id="view-settings" data-view="settings" hidden>
         <div id="settingsContent"></div>

@@ -1,5 +1,86 @@
 # Changelog
 
+## v0.11.0
+
+**Аккаунты, подтверждение подключения BYOK-ключа, opt-in публичная аналитика и
+интернет-режим (relay).** Windows-версия и мобильный пульт в эту версию не
+вошли.
+
+**Аккаунты и профили** (`src/accounts.mjs`, `$BYOKDOCK_HOME/accounts.json`,
+`0600`): локальная регистрация/вход/профиль/смена пароля/выход, сессии
+(`byokacc_…` — токен выдаётся один раз, хранится только SHA-256 хеш; TTL 30
+дней, до 50 сессий, отзыв), пароли — только scrypt-хеши с индивидуальной
+солью, блокировка на 60 с после 5 неверных попыток. Внешний VPS/оператор ПДн не
+подключён; реальные ПДн не требуются. Привязка устройств к аккаунту
+(`POST /api/account/devices/bind`, `DELETE /api/account/devices/<id>`) с ролью
+и правами из `team.json`; восстановление потерянного устройства через аккаунт
+(`POST /api/account/recover`, `byokdock account recover --login … --lost …`,
+`TeamStore.recoverDeviceFromAccount`) — старая привязка/участник отзываются
+(`revokedReason: 'lost'`), новая запись наследует роль/права/`teamId`, при
+потере владельца владение и все права переходят новому устройству; старые
+сессии потерянного устройства отзываются. **API:** `/api/account/*` (регистрация,
+вход, восстановление, профиль, пароль, сессии, устройства, подтверждение,
+публичная аналитика, relay); без каталога данных — `503 not_configured`.
+
+**Подтверждение аккаунта при подключении BYOK-ключа в Hermes и др.:**
+`POST /api/hermes/sync` создаёт запрос (`client: 'hermes'`) и возвращает
+`accountConfirmation` без кода; другие клиенты — `POST
+/api/account/byok/requests` (ключ хаба). В профиле — «Создать код» (8 цифр, TTL
+10 минут, в файле только scrypt-хеш, показывается один раз), «Подтвердить в
+профиле», «Отменить»; подтверждение кодом — `POST /api/account/byok/confirm
+{ requestId, code }` (ключ хаба или сессия), 5 неверных попыток сбрасывают
+код; подтверждение действует 30 дней. Пароли/токены/коды не попадают в логи,
+ответы и DOM.
+
+**Публичная аналитика профиля (opt-in):** по умолчанию выключена
+(`publicAnalytics.enabled: false`), включается только сессией аккаунта
+(`GET/POST /api/account/public-analytics`, `POST …/rotate`). Публичный адрес
+`GET /api/public/analytics/<slug>` (`pub_` + 16 hex, без авторизации) отдаёт
+только агрегаты за 30 дней: `totals` (requests/promptTokens/completionTokens/
+totalTokens/errors), `byModel`, `byProvider`, `byDay` по флагам `include`;
+промпты, ответы, ключи, `keyId`/маски, логин и устройства не публикуются; при
+выключении — `404`.
+
+**Интернет-режим (relay):** `src/relay-ws.mjs` (минимальный WebSocket RFC
+6455 без зависимостей), `src/relay.mjs` (`createRelayServer`, `E2ESession`,
+`RelayAgent`, `RelayClient`, `RELAY_WARNING`), `src/relay-config.mjs`
+(`relay.json`, `0600`). Relay не хранит данные и не пишет тела сообщений;
+канал аутентифицируется `HMAC(relayKey, '<role>:<channel>')`; после
+X25519-обмена трафик шифруется AES-256-GCM (E2E), внутри — HTTP-туннель к
+локальному шлюзу (`/health`, `/api/*`, `/v1/*`, `/p/*`; обычные JSON-ответы,
+без SSE; лимиты 4 МБ запрос / 8 МБ ответ). Relay видит метаданные, но не
+содержимое; изначальные API-ключи остаются в vault и через relay не
+передаются; предупреждение о метаданных и о незашифрованном трафике без E2E —
+в UI, CLI и документации. **CLI:** `byokdock relay serve|agent|status`;
+`byokdock serve` сам поднимает агента при включённом `relay.json`. **API:**
+`GET/POST /api/account/relay` (ключ relay не возвращается, только `hasKey`).
+
+**UI:** раздел «Аккаунт» — вход/регистрация, профиль и сессии, устройства и
+восстановление, подтверждение ключа (код показывается один раз), публичная
+аналитика (переключатель по умолчанию выключен), интернет-режим с
+предупреждением; сессионный токен — только в `sessionStorage`, новых команд
+Swift не потребовалось. **CLI:** `byokdock account status|recover`.
+**Хранение:** `accounts.json` `0600`, `relay.json` `0600`, `relay-key.txt`
+`0600`; существующие форматы vault/config/team/usage не менялись.
+Версия API-ответа `/health` — `0.11.0`; macOS-приложение — `0.11.0` (build 11).
+
+Новые файлы: `src/accounts.mjs`, `src/public-analytics.mjs`,
+`src/relay-ws.mjs`, `src/relay.mjs`, `src/relay-config.mjs`,
+`test/v011-accounts.test.mjs` (6), `test/v011-confirm.test.mjs` (2),
+`test/v011-analytics.test.mjs` (2), `test/v011-relay.test.mjs` (5),
+`docs/v0.11.0.md`. Изменены: `src/server.mjs`, `src/team.mjs`, `src/cli.mjs`,
+`src/config.mjs`, `public/index.html`, `public/ui.js`, `package.json`,
+`macos/project.yml`, `macos/Info.plist`, `macos/Sources/BYOKDock/AppBridge.swift`,
+`macos/Tests/TeamSelfTest.swift`, `scripts/build-macos.sh`,
+`scripts/verify-macos-bundle.sh`, `scripts/test-macos-ui.sh`, `test/ui.test.mjs`,
+`test/{auth,runtime,proxy,e2e,serve}.test.mjs`, `README.md`,
+`docs/security.md`, `macos/README.md`. Тесты: `npm test` — 144/144, `npm run
+check` — OK; macOS self-тесты — UI 353, devices 155+68, remote 192,
+integrations 349+22; `xcodebuild Release` — BUILD SUCCEEDED (без
+предупреждений Swift-компилятора), `verify-macos-bundle.sh` — 68 PASS.
+`macos/build/BYOK Dock.app` — 0.11.0 (build 11). Установка в `/Applications` и
+GUI-прогон — за координатором. Windows и мобильный пульт не реализованы.
+
 ## v0.10.0
 
 **Usage-ledger, лимиты токенов на BYOK-ключ и раздел «Аналитика».**

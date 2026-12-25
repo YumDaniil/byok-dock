@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.10.0:
+# Self-тесты оболочки v0.11.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,7 +34,7 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.10.0 (локальный UI + мост + интеграции + устройства + аналитика)"
+echo "Структурные проверки оболочки v0.11.0 (локальный UI + мост + интеграции + устройства + аналитика)"
 
 # --- Файлы оболочки ---
 for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
@@ -171,7 +171,7 @@ contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
 contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
 not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
 contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
-contains "index.html: версия 0.10.0" "$UI_DIR/index.html" 'v0.10.0'
+contains "index.html: версия 0.11.0" "$UI_DIR/index.html" 'v0.11.0'
 contains "ui.css: .vote-overlay" "$UICSS" '.vote-overlay {'
 contains "ui.css: .vote-panel" "$UICSS" '.vote-panel {'
 contains "ui.css: .vote-actions" "$UICSS" '.vote-actions {'
@@ -354,13 +354,45 @@ contains "ui.css: .log-box" "$UICSS" '.log-box {'
 contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
 contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
 
+# v0.11.0: аккаунт, подтверждение ключа, публичная аналитика, интернет-режим
+contains "ui.js: loadAccount" "$UIJS" 'function loadAccount'
+contains "ui.js: renderAccount" "$UIJS" 'function renderAccount'
+contains "ui.js: accountApi" "$UIJS" 'function accountApi'
+contains "ui.js: вход в аккаунт" "$UIJS" 'accountLoginForm'
+contains "ui.js: регистрация" "$UIJS" 'accountRegisterForm'
+contains "ui.js: профиль" "$UIJS" 'accountProfileForm'
+contains "ui.js: смена пароля" "$UIJS" 'accountPasswordForm'
+contains "ui.js: привязка устройства" "$UIJS" 'data-action="account-bind"'
+contains "ui.js: восстановление устройства" "$UIJS" 'accountRecoverForm'
+contains "ui.js: подтверждение ключа" "$UIJS" 'accountConfirmCodeForm'
+contains "ui.js: одноразовый код" "$UIJS" 'Одноразовый код подтверждения'
+contains "ui.js: публичная аналитика" "$UIJS" 'accountPublicForm'
+contains "ui.js: opt-in по умолчанию выключена" "$UIJS" 'По желанию (opt-in). По умолчанию выключена.'
+contains "ui.js: интернет-режим" "$UIJS" 'accountRelayForm'
+contains "ui.js: предупреждение relay" "$UIJS" 'relay видит незашифрованный трафик'
+contains "ui.js: /api/account/register" "$UIJS" '/api/account/register'
+contains "ui.js: /api/account/byok/requests" "$UIJS" '/api/account/byok/requests'
+contains "ui.js: /api/account/public-analytics" "$UIJS" '/api/account/public-analytics'
+contains "ui.js: /api/account/relay" "$UIJS" '/api/account/relay'
+contains "index.html: раздел «Аккаунт»" "$UI_DIR/index.html" 'data-action="nav" data-view="account"'
+contains "index.html: view-account" "$UI_DIR/index.html" 'id="view-account"'
+not_contains_file "ui.js: токен аккаунта не в localStorage" "$UIJS" 'localStorage.setItem(ACCOUNT_SESSION_KEY'
+contains "Node: accounts.mjs" "$ROOT/src/accounts.mjs" 'export class AccountStore'
+contains "Node: public-analytics.mjs" "$ROOT/src/public-analytics.mjs" 'export function buildPublicAnalytics'
+contains "Node: relay.mjs" "$ROOT/src/relay.mjs" 'export class RelayAgent'
+contains "Node: relay-config.mjs" "$ROOT/src/relay-config.mjs" 'export function loadRelayConfig'
+contains "Node: CLI account" "$ROOT/src/cli.mjs" "command === 'account'"
+contains "Node: CLI relay" "$ROOT/src/cli.mjs" "command === 'relay'"
+not_contains_file "ui.js: пароль не выводится" "$UIJS" 'esc(password)'
+contains "AppBridge: fallback версии 0.11.0" "$SRC_DIR/AppBridge.swift" '"0.11.0"'
+
 # --- Версии ---
-check "Info.plist: версия 0.10.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.10.0'"
-check "Info.plist: build 10" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '10'"
-check "project.yml: MARKETING_VERSION 0.10.0" bash -c "grep -q 'MARKETING_VERSION: \"0.10.0\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 10" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"10\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.10.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.10.0' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.10.0" bash -c "grep -q '^VERSION=\"0.10.0\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.11.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.11.0'"
+check "Info.plist: build 11" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '11'"
+check "project.yml: MARKETING_VERSION 0.11.0" bash -c "grep -q 'MARKETING_VERSION: \"0.11.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 11" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"11\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.11.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.11.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.11.0" bash -c "grep -q '^VERSION=\"0.11.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'

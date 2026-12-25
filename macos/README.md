@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.10.0)
+# BYOK Dock для macOS (v0.11.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.10.0` (build 10; встроенный сервер и CLI — `0.10.0`)
+- Версия приложения: `0.11.0` (build 11; встроенный сервер и CLI — `0.11.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.10.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.11.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -622,3 +622,39 @@ TeamSelfTest 68, структурные 30, `scripts/test-macos-remote.sh` — 1
 `macos/build/BYOK Dock.app` (0.10.0, build 10). Установка в `/Applications`,
 GUI-прогон и снимок `versions/v0.10.0` — за координатором. Подробности:
 `docs/v0.10.0.md`, `docs/security.md`.
+
+## Аккаунты, подтверждение ключа, публичная аналитика и relay v0.11.0
+
+Веб-UI получил раздел **«Аккаунт»** (пункт в сайдбаре, `view-account`,
+`accountContent`): вход/регистрация (логин + пароль, поля `type="password"`),
+профиль и сессии, привязка этого устройства и восстановление потерянного
+устройства, подтверждение подключения BYOK-ключа (одноразовый код
+показывается один раз; «Подтвердить в профиле»; отмена), настройки публичной
+аналитики (по умолчанию выключена, только агрегаты, без промптов/ответов),
+интернет-режим (relay: URL/канал/ключ, предупреждение о метаданных и
+незашифрованном трафике без E2E, ключ не возвращается в UI). Сессионный токен
+аккаунта хранится только в `sessionStorage` вкладки; пароль не хранится в
+состоянии и не выводится.
+
+Новых команд Swift/JS-моста не добавлено: аккаунт-UI ходит в `/api/account/*`
+и `/api/public/analytics/<slug>` через существующий `api.request` моста
+`byokdock` (в браузере — `fetch`); `BridgePolicy.validateAPIPath` уже разрешает
+`/api/*`, а `api.request` принимает token (ключ хаба или сессию аккаунта).
+`AppBridge` только обновлён fallback-версией `0.11.0`. Встроенный Node-runtime
+бандла получил новые модули: `src/accounts.mjs`, `src/public-analytics.mjs`,
+`src/relay-ws.mjs`, `src/relay.mjs`, `src/relay-config.mjs`; `byokdock serve`
+поднимает relay-агент только при явно включённом `relay.json`. Приложение
+по-прежнему не запускает GUI/агент само по себе; установка в `/Applications`
+не выполнялась (сборка с `BYOKDOCK_SKIP_INSTALL=1`).
+
+Проверено без запуска GUI: `npm test` — 144/144, `npm run check` — без ошибок,
+`scripts/test-macos-ui.sh` — 353 PASS (структура UI/моста + NativeTheme +
+AppBridgeSelfTest 208), `scripts/test-macos-devices.sh` — DeviceSelfTest 155,
+TeamSelfTest 68, структурные 30, `scripts/test-macos-remote.sh` — 192 PASS,
+`scripts/test-macos-integrations.sh` — 349 + 22 PASS, `xcodebuild Release` —
+успешно, Swift-компилятор без предупреждений (в журнале только системные
+сообщения Xcode о CoreSimulator/AppIntents), `verify-macos-bundle.sh` — 68
+PASS для `macos/build/BYOK Dock.app` (0.11.0, build 11). Установка в
+`/Applications`, GUI-прогон и снимок `versions/v0.11.0` — за координатором.
+Windows-версия и мобильный пульт не реализованы. Подробности:
+`docs/v0.11.0.md`, `docs/security.md`.

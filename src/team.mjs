@@ -684,6 +684,57 @@ export class TeamStore {
     return { deviceId, wasRemote, member: clone(target) };
   }
 
+  /**
+   * Восстановление потерянного устройства через аккаунт (v0.11.0).
+   *
+   * Заменяет участника команды с deviceId = lostDeviceId новым устройством:
+   * старая запись отзывается, новая получает ту же роль и права (для
+   * владельца — все права и ownerDeviceId). Если команды нет или потерянное
+   * устройство в ней не найдено, возвращает { restored: false }.
+   */
+  recoverDeviceFromAccount({ lostDeviceId, newDevice } = {}) {
+    if (!isValidDeviceId(lostDeviceId)) throw new TeamError('Некорректный deviceId', 'TEAM_BAD_DEVICE');
+    if (!newDevice || typeof newDevice !== 'object') throw new TeamError('Некорректные данные нового устройства', 'TEAM_BAD_DEVICE');
+    validatePublicKey(newDevice.publicKey);
+    if (!isValidDeviceId(newDevice.deviceId) || deviceIdFromPublicKey(newDevice.publicKey) !== newDevice.deviceId) {
+      throw new TeamError('deviceId не соответствует публичному ключу', 'TEAM_BAD_DEVICE');
+    }
+    const team = this._readTeam();
+    if (!team || !Array.isArray(team.members)) return { restored: false, team: null, member: null, lost: null };
+    const lost = team.members.find((m) => m.deviceId === lostDeviceId);
+    if (!lost) return { restored: false, team: clone(team), member: null, lost: null };
+    if (newDevice.deviceId === lostDeviceId) throw new TeamError('Новое устройство должно отличаться от потерянного', 'TEAM_BAD_DEVICE');
+    const clash = team.members.find((m) => m.deviceId === newDevice.deviceId && !m.revokedAt);
+    if (clash) throw new TeamError('Новое устройство уже в команде', 'TEAM_ALREADY_PAIRED');
+    const now = isoNow(this.now);
+    const wasOwner = lost.role === 'owner' || team.ownerDeviceId === lostDeviceId;
+    const wasRemote = lost.role === 'remote' || team.remoteDeviceId === lostDeviceId;
+    lost.revokedAt = now;
+    lost.pin = null;
+    lost.address = null;
+    const role = wasOwner ? 'owner' : (ROLES.includes(lost.role) ? lost.role : 'member');
+    const permissions = wasOwner ? [...PERMISSIONS] : validatePermissionsList(lost.permissions || defaultPermissions(role));
+    const member = {
+      deviceId: newDevice.deviceId,
+      name: typeof newDevice.name === 'string' && newDevice.name.trim() ? newDevice.name.trim().slice(0, 48) : 'Устройство',
+      publicKey: newDevice.publicKey,
+      role,
+      permissions,
+      platform: typeof newDevice.platform === 'string' && newDevice.platform ? newDevice.platform.slice(0, 32) : 'unknown',
+      pairedAt: now,
+      lastSeen: now,
+      revokedAt: null,
+      pin: null,
+      address: null,
+    };
+    validateMemberRecord(member);
+    team.members.push(member);
+    if (wasOwner) team.ownerDeviceId = member.deviceId;
+    if (wasRemote) team.remoteDeviceId = member.deviceId;
+    this._writeTeam(team);
+    return { restored: true, team: clone(team), member: clone(member), lost: clone(lost) };
+  }
+
   // MARK: Спаривание
 
   /**

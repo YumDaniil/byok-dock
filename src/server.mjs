@@ -27,6 +27,15 @@ import {
   previewHermesSync,
   syncHermes,
 } from './hermes-sync.mjs';
+import { AccountError, AccountStore, SESSION_PREFIX } from './accounts.mjs';
+import { buildPublicAnalytics } from './public-analytics.mjs';
+import { TeamStore } from './team.mjs';
+import {
+  RelayConfigError,
+  loadRelayConfig,
+  publicRelayConfig,
+  saveRelayConfig,
+} from './relay-config.mjs';
 
 /** Шлюз по умолчанию слушает только loopback; LAN-адрес — только при явном --lan. */
 export const HOST = '127.0.0.1';
@@ -129,6 +138,7 @@ export function createDockServer({
   usageHome = null,
   usageLedger = null,
   limitsStore = null,
+  accountStore = null,
   now = () => Date.now(),
 } = {}) {
   const rt = runtime || createRuntime({
@@ -141,6 +151,11 @@ export function createDockServer({
   // $BYOKDOCK_HOME/usage-limits.json. Без usageHome — только в памяти процесса.
   const ledger = usageLedger || new UsageLedger({ home: usageHome, now });
   const limits = limitsStore || new LimitsStore({ home: usageHome, now });
+  // v0.11.0: аккаунты/профили/подтверждение — локальный account-сервис в
+  // $BYOKDOCK_HOME/accounts.json (без внешнего VPS). Без usageHome —
+  // account-маршруты отвечают 503 not_configured.
+  const accounts = accountStore || (usageHome ? new AccountStore({ home: usageHome, now }) : null);
+  const teamStoreFor = () => (usageHome ? new TeamStore({ home: usageHome, now }) : null);
   const proxy = createProxy({
     runtime: rt,
     fetchImpl,
@@ -289,6 +304,311 @@ export function createDockServer({
         return null;
       }
       return auth;
+    };
+
+    /* ------------------------- v0.11.0: аккаунты ------------------------- */
+
+    const requireAccountStore = () => {
+      if (!accounts) {
+        throw new HttpError(
+          503,
+          'Аккаунты не настроены: сервер запущен без каталога данных (BYOKDOCK_HOME).',
+          'not_configured',
+        );
+      }
+      return accounts;
+    };
+
+    const requireAccountSession = () => {
+      const token = extractBearer(req.headers.authorization);
+      if (!token || !token.startsWith(SESSION_PREFIX)) {
+        throw new AccountError('Требуется вход в аккаунт', 'ACCOUNT_UNAUTHORIZED', 401);
+      }
+      const auth = requireAccountStore().authenticate(token);
+      return { ...auth, token };
+    };
+
+    const requireHubOrSession = () => {
+      const token = extractBearer(req.headers.authorization);
+      if (!token) throw new AccountError('Требуется ключ хаба или сессия аккаунта', 'ACCOUNT_UNAUTHORIZED', 401);
+      if (token.startsWith(SESSION_PREFIX)) {
+        requireAccountStore().authenticate(token);
+        return { kind: 'account', token };
+      }
+      const hub = authenticate();
+      if (!hub) throw new AccountError('Требуется ключ хаба или сессия аккаунта', 'ACCOUNT_UNAUTHORIZED', 401);
+      return { kind: 'hub', auth: hub };
+    };
+
+    const readBodyObject = async (allowEmpty = false) => {
+      const body = await readJsonBody(req, MAX_BODY_BYTES, { allowEmpty });
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new HttpError(400, 'Тело запроса должно быть JSON-объектом', 'invalid_request_error');
+      }
+      return body;
+    };
+
+    const authPayload = (result) => ({
+      account: result.account,
+      token: result.session.token,
+      session: result.session.session,
+    });
+
+    const localDeviceInfo = () => {
+      const store = teamStoreFor();
+      if (!store) return null;
+      const device = store.ensureIdentity();
+      return {
+        store,
+        team: store.getTeam(),
+        device: {
+          deviceId: device.deviceId,
+          name: device.name,
+          publicKey: device.publicKey,
+          platform: device.platform,
+        },
+      };
+    };
+
+    const handleAccountApi = async () => {
+      const store = requireAccountStore();
+      const method = req.method || 'GET';
+
+      if (pathname === '/api/account/register') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const body = await readBodyObject();
+        const result = store.register(body);
+        sendJson(res, 201, authPayload(result));
+        return;
+      }
+
+      if (pathname === '/api/account/login') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const body = await readBodyObject();
+        const local = usageHome ? readUsageContext(usageHome).localDevice : null;
+        const result = store.login({
+          login: body.login,
+          password: body.password,
+          deviceId: local ? local.deviceId : null,
+        });
+        sendJson(res, 200, authPayload(result));
+        return;
+      }
+
+      if (pathname === '/api/account/recover') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const body = await readBodyObject();
+        const local = localDeviceInfo();
+        if (!local) throw new HttpError(503, 'Восстановление недоступно: нет каталога устройства.', 'not_configured');
+        const result = store.recoverDevice({
+          login: body.login,
+          password: body.password,
+          lostDeviceId: body.lostDeviceId,
+          newDevice: local.device,
+          teamStore: local.store,
+        });
+        sendJson(res, 200, {
+          ...authPayload(result),
+          recovered: result.recovered,
+        });
+        return;
+      }
+
+      if (pathname === '/api/account/byok/confirm') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        requireHubOrSession();
+        const body = await readBodyObject();
+        const result = store.confirmByokCode({ requestId: body.requestId, code: body.code });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === '/api/account/byok/requests') {
+        if (method === 'POST') {
+          // Запрос от интеграции (Hermes и др.) — по ключу хаба, без сессии.
+          const auth = authenticate();
+          if (!auth) {
+            sendError(res, 401, 'Неверный или отсутствующий ключ. Используйте: Authorization: Bearer <byokdock_...>', 'authentication_error', { 'WWW-Authenticate': 'Bearer' });
+            return;
+          }
+          const body = await readBodyObject(true);
+          const local = usageHome ? readUsageContext(usageHome).localDevice : null;
+          const deviceId = typeof body.deviceId === 'string' && body.deviceId ? body.deviceId : (local ? local.deviceId : null);
+          if (!deviceId) throw new HttpError(400, 'Не удалось определить устройство для подтверждения', 'invalid_request_error');
+          const result = store.requestByokConnection({
+            deviceId,
+            client: body.client,
+            keyId: body.keyId,
+            keyLabel: body.keyLabel,
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+        if (method === 'GET') {
+          const auth = requireAccountSession();
+          sendJson(res, 200, store.listByokConnections(auth.token));
+          return;
+        }
+        return methodNotAllowed(res, 'GET, POST');
+      }
+
+      const byokActionMatch = /^\/api\/account\/byok\/requests\/([^/]+)\/(code|approve)$/.exec(pathname);
+      if (byokActionMatch) {
+        const requestId = decodeURIComponent(byokActionMatch[1]);
+        const action = byokActionMatch[2];
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const auth = requireAccountSession();
+        if (action === 'code') {
+          sendJson(res, 200, store.issueByokCode(auth.token, requestId));
+          return;
+        }
+        sendJson(res, 200, store.approveByokInProfile(auth.token, requestId));
+        return;
+      }
+
+      const byokRequestMatch = /^\/api\/account\/byok\/requests\/([^/]+)$/.exec(pathname);
+      if (byokRequestMatch) {
+        if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE');
+        const requestId = decodeURIComponent(byokRequestMatch[1]);
+        const auth = requireAccountSession();
+        sendJson(res, 200, store.cancelByokConnection(auth.token, requestId));
+        return;
+      }
+
+      if (pathname === '/api/account/profile') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const auth = requireAccountSession();
+        const body = await readBodyObject();
+        sendJson(res, 200, store.updateProfile(auth.token, { displayName: body.displayName }));
+        return;
+      }
+
+      if (pathname === '/api/account/password') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const auth = requireAccountSession();
+        const body = await readBodyObject();
+        sendJson(res, 200, store.changePassword(auth.token, {
+          currentPassword: body.currentPassword,
+          newPassword: body.newPassword,
+        }));
+        return;
+      }
+
+      if (pathname === '/api/account/logout') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const auth = requireAccountSession();
+        sendJson(res, 200, store.logout(auth.token));
+        return;
+      }
+
+      if (pathname === '/api/account/sessions') {
+        if (method !== 'GET') return methodNotAllowed(res, 'GET');
+        const auth = requireAccountSession();
+        sendJson(res, 200, store.listSessions(auth.token));
+        return;
+      }
+
+      const sessionMatch = /^\/api\/account\/sessions\/([^/]+)$/.exec(pathname);
+      if (sessionMatch) {
+        if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE');
+        const auth = requireAccountSession();
+        const sessionId = decodeURIComponent(sessionMatch[1]);
+        sendJson(res, 200, store.revokeSession(auth.token, sessionId));
+        return;
+      }
+
+      if (pathname === '/api/account/devices/bind') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const auth = requireAccountSession();
+        const local = localDeviceInfo();
+        if (!local) throw new HttpError(503, 'Привязка устройства недоступна: нет каталога устройства.', 'not_configured');
+        const result = store.bindDevice(auth.token, local.device, { team: local.team });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const deviceMatch = /^\/api\/account\/devices\/([^/]+)$/.exec(pathname);
+      if (deviceMatch) {
+        if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE');
+        const auth = requireAccountSession();
+        const deviceId = decodeURIComponent(deviceMatch[1]);
+        sendJson(res, 200, store.revokeBoundDevice(auth.token, deviceId));
+        return;
+      }
+
+      if (pathname === '/api/account/public-analytics') {
+        const auth = requireAccountSession();
+        if (method === 'GET') {
+          sendJson(res, 200, store.getPublicAnalytics(auth.token));
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readBodyObject();
+          sendJson(res, 200, store.setPublicAnalytics(auth.token, { enabled: body.enabled, include: body.include }));
+          return;
+        }
+        return methodNotAllowed(res, 'GET, POST');
+      }
+
+      if (pathname === '/api/account/public-analytics/rotate') {
+        if (method !== 'POST') return methodNotAllowed(res, 'POST');
+        const auth = requireAccountSession();
+        sendJson(res, 200, store.rotatePublicAnalyticsSlug(auth.token));
+        return;
+      }
+
+      if (pathname === '/api/account/relay') {
+        const auth = requireAccountSession();
+        if (!usageHome) throw new HttpError(503, 'Relay недоступен: нет каталога данных.', 'not_configured');
+        if (method === 'GET') {
+          let config;
+          try {
+            config = loadRelayConfig(usageHome);
+          } catch (err) {
+            if (err instanceof RelayConfigError) throw new HttpError(500, err.message, 'server_error');
+            throw err;
+          }
+          sendJson(res, 200, { relay: publicRelayConfig(config) });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readBodyObject();
+          let saved;
+          try {
+            saved = saveRelayConfig(usageHome, {
+              enabled: body.enabled,
+              relayUrl: body.relayUrl,
+              channelId: body.channelId,
+              relayKey: body.relayKey,
+            }, { now });
+          } catch (err) {
+            if (err instanceof RelayConfigError) throw new HttpError(400, err.message, 'invalid_request_error');
+            throw err;
+          }
+          sendJson(res, 200, { relay: publicRelayConfig(saved) });
+          return;
+        }
+        return methodNotAllowed(res, 'GET, POST');
+      }
+
+      if (pathname === '/api/account') {
+        if (method !== 'GET') return methodNotAllowed(res, 'GET');
+        const auth = requireAccountSession();
+        sendJson(res, 200, {
+          account: auth.account,
+          session: auth.session,
+          relay: usageHome ? publicRelayConfig((() => {
+            try {
+              return loadRelayConfig(usageHome);
+            } catch {
+              return null;
+            }
+          })()) : null,
+        });
+        return;
+      }
+
+      sendError(res, 404, 'Не найдено', 'not_found_error');
     };
 
     const handleApi = async (auth) => {
@@ -542,6 +862,24 @@ export function createDockServer({
           verifyHubKey: (key) => (record && verifyHubKey(key, record)) || readExtraAuth().some((extra) => extra && verifyHubKey(key, extra)),
           port: gatewayPortFor(),
         });
+        // v0.11.0: подключение BYOK-ключа в Hermes создаёт запрос на
+        // подтверждение аккаунта (если это устройство привязано к аккаунту).
+        // Код/подтверждение выдаются только в профиле аккаунта.
+        if (accounts && usageHome) {
+          try {
+            const local = readUsageContext(usageHome).localDevice;
+            if (local) {
+              const confirmation = accounts.requestByokConnection({
+                deviceId: local.deviceId,
+                client: 'hermes',
+                keyLabel: 'Hermes Agent',
+              });
+              if (confirmation && confirmation.required) result.accountConfirmation = confirmation;
+            }
+          } catch {
+            // подтверждение аккаунта не должно ломать синхронизацию Hermes
+          }
+        }
         sendJson(res, 200, result);
         return;
       }
@@ -579,6 +917,44 @@ export function createDockServer({
           return;
         }
         sendStatic(res, staticEntry, method);
+        return;
+      }
+
+      // v0.11.0: публичная аналитика профиля (opt-in, без авторизации).
+      if (pathname.startsWith('/api/public/analytics/')) {
+        if (method !== 'GET') {
+          sendError(res, 405, 'Метод не поддерживается', 'method_not_allowed', { Allow: 'GET' });
+          return;
+        }
+        let slug;
+        try {
+          slug = decodeURIComponent(pathname.slice('/api/public/analytics/'.length));
+        } catch {
+          throw new HttpError(400, 'Некорректный адрес публичной аналитики', 'invalid_request_error');
+        }
+        const found = accounts ? accounts.findPublicAnalytics(slug) : null;
+        if (!found) {
+          sendError(res, 404, 'Публичная аналитика не найдена или выключена', 'not_found_error');
+          return;
+        }
+        const snapshot = buildPublicAnalytics({
+          records: ledger.all(),
+          account: found.account,
+          settings: found.settings,
+          nowMs: now(),
+        });
+        if (!snapshot) {
+          sendError(res, 404, 'Публичная аналитика не найдена или выключена', 'not_found_error');
+          return;
+        }
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      // v0.11.0: аккаунты, профили, сессии, привязка устройств, подтверждение
+      // BYOK-ключа, настройки публичной аналитики и relay.
+      if (pathname === '/api/account' || pathname.startsWith('/api/account/')) {
+        await handleAccountApi();
         return;
       }
 
@@ -671,6 +1047,10 @@ export function createDockServer({
         sendJson(res, err.status, payload);
       } else if (err instanceof UsageLimitError) {
         sendError(res, 500, err.message, 'server_error');
+      } else if (err instanceof AccountError) {
+        sendJson(res, err.status || 400, { error: { message: err.message, type: err.code || 'account_error' } });
+      } else if (err instanceof RelayConfigError) {
+        sendError(res, 400, err.message, err.code || 'relay_config_error');
       } else {
         sendError(res, 500, 'Внутренняя ошибка шлюза', 'server_error');
       }

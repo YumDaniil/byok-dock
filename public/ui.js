@@ -3,6 +3,7 @@
   'use strict';
 
   const SESSION_KEY = 'byokdock_hub_key';
+  const ACCOUNT_SESSION_KEY = 'byokdock_account_session';
   const LS_THEME = 'byokdock_theme';
   const LS_ACCENT = 'byokdock_accent';
   const LS_FIRST_RUN = 'byokdock_first_run_hints';
@@ -42,6 +43,11 @@
       eyebrow: 'Расход',
       title: 'Аналитика',
       subtitle: 'Токены по BYOK-ключам, устройствам, команде, моделям, провайдерам и времени',
+    },
+    account: {
+      eyebrow: 'Профиль',
+      title: 'Аккаунт',
+      subtitle: 'Профиль, привязка устройств, подтверждение ключа, публичная аналитика и интернет-режим',
     },
     settings: {
       eyebrow: 'Конфигурация',
@@ -294,6 +300,17 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true },
+    /* v0.11.0: аккаунт, подтверждение ключа, публичная аналитика, relay */
+    accountToken: null,
+    account: null,
+    accountSession: null,
+    accountSessions: [],
+    accountRequests: [],
+    accountRelay: null,
+    accountError: null,
+    accountBusy: false,
+    accountNotice: null,
+    accountWork: null,
   };
 
   class ApiError extends Error {
@@ -535,7 +552,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.10.0';
+    return '0.11.0';
   }
 
   function activePortNumber() {
@@ -952,6 +969,7 @@
     if (!Object.prototype.hasOwnProperty.call(VIEW_META, view)) view = 'overview';
     state.view = view;
     if (view !== 'integrations') state.hubKeyRevealed = false;
+    if (view !== 'account') state.accountNotice = null;
     if (view !== 'settings') {
       state.remoteDraft = null;
       state.logsKind = null;
@@ -1053,6 +1071,11 @@
 
       if (view === 'analytics') {
         await loadAnalytics(token, view, silent);
+        return;
+      }
+
+      if (view === 'account') {
+        await loadAccount(token, view, silent);
         return;
       }
 
@@ -1326,7 +1349,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.10.0 · токены</p>
+        <p class="eyebrow">v0.11.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -1642,6 +1665,603 @@
     }
     state.analyticsBusy = false;
     await loadView('analytics');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* v0.11.0: аккаунт, подтверждение ключа, публичная аналитика, relay  */
+  /* ------------------------------------------------------------------ */
+
+  const ACCOUNT_STATUS_LABELS = {
+    pending: 'ожидает подтверждения',
+    confirmed: 'подтверждено',
+    expired: 'истекло',
+  };
+
+  function accountErrorMessage(err, fallback) {
+    return err && err.message ? err.message : fallback;
+  }
+
+  async function accountApi(path, { method = 'GET', body } = {}) {
+    const token = state.accountToken;
+    if (isApp) {
+      let res;
+      try {
+        res = await bridgeApiRequest(path, { method, body, token });
+      } catch (err) {
+        throw new ApiError(accountErrorMessage(err, 'Мост приложения недоступен.'), 0);
+      }
+      if (res.offline) throw new ApiError(res.error || 'Сервер остановлен. Запустите сервер, чтобы открыть аккаунт.', 0);
+      if (res.status === 0) throw new ApiError('Сервер не отвечает.', 0);
+      if (res.status < 200 || res.status >= 300) {
+        throw new ApiError(payloadMessage(res.payload, res.status, `Ошибка запроса (HTTP ${res.status})`), res.status, res.payload);
+      }
+      return res.payload;
+    }
+    const headers = { Accept: 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const init = { method, headers, cache: 'no-store' };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(path, init);
+    } catch {
+      throw new ApiError('Не удалось связаться со шлюзом. Убедитесь, что byokdock serve запущен на 127.0.0.1.', 0);
+    }
+    const payload = await parseResponse(response);
+    if (!response.ok) {
+      throw new ApiError(payloadMessage(payload, response.status, `Ошибка запроса (HTTP ${response.status})`), response.status, payload);
+    }
+    return payload;
+  }
+
+  function clearAccountSession(message = '') {
+    sessionRemove(ACCOUNT_SESSION_KEY);
+    state.accountToken = null;
+    state.account = null;
+    state.accountSession = null;
+    state.accountSessions = [];
+    state.accountRequests = [];
+    state.accountRelay = null;
+    state.accountNotice = null;
+    state.accountError = message || null;
+  }
+
+  function acceptAccountSession(reply) {
+    if (!reply || typeof reply.token !== 'string') throw new Error('Сервер не вернул токен сессии');
+    sessionSet(ACCOUNT_SESSION_KEY, reply.token);
+    state.accountToken = reply.token;
+    state.account = reply.account || null;
+    state.accountSession = reply.session || null;
+    state.accountError = null;
+  }
+
+  async function loadAccount(token, view, silent) {
+    if (!state.accountToken) {
+      state.account = null;
+      state.accountSessions = [];
+      state.accountRequests = [];
+      state.accountRelay = null;
+      updateChrome();
+      renderAccount();
+      return;
+    }
+    try {
+      const [me, sessions, requests] = await Promise.all([
+        accountApi('/api/account'),
+        accountApi('/api/account/sessions'),
+        accountApi('/api/account/byok/requests'),
+      ]);
+      if (token !== state.loadToken || state.view !== view) return;
+      state.account = me.account || null;
+      state.accountSession = me.session || null;
+      state.accountRelay = me.relay || null;
+      state.accountSessions = Array.isArray(sessions.sessions) ? sessions.sessions : [];
+      state.accountRequests = Array.isArray(requests.connections) ? requests.connections : [];
+      state.accountError = null;
+    } catch (err) {
+      if (token !== state.loadToken || state.view !== view) return;
+      if (err && err.status === 401) {
+        clearAccountSession('Сессия истекла — войдите снова.');
+        updateChrome();
+        renderAccount();
+        return;
+      }
+      state.accountError = accountErrorMessage(err, 'Не удалось загрузить аккаунт.');
+      if (!silent) toast(state.accountError, 'error');
+    }
+    updateChrome();
+    renderAccount();
+  }
+
+  function accountHeadHtml() {
+    return `<div class="section-head">
+      <div>
+        <p class="eyebrow">v0.11.0 · профиль</p>
+        <h2>Аккаунт</h2>
+        <p class="section-sub">Локальный профиль без внешнего сервера: пароль хранится только как scrypt-хеш, сессии — как хеши токенов. Устройства привязаны к аккаунту; публичная аналитика по умолчанию выключена.</p>
+      </div>
+      <div class="section-actions">
+        <button class="btn btn-small" type="button" data-action="account-refresh" ${state.accountBusy ? 'disabled' : ''}>Обновить</button>
+      </div>
+    </div>`;
+  }
+
+  function accountAuthHtml() {
+    const error = state.accountError
+      ? calloutHtml('error', `<strong>Не удалось выполнить действие.</strong><br>${esc(state.accountError)}`, 'error')
+      : '';
+    return `<div class="settings-grid">
+      <div class="settings-col">
+        <div class="card card-pad">
+          <div class="card-head"><h3>Вход в аккаунт</h3><span class="badge">локальный профиль</span></div>
+          <p class="card-text">Аккаунт BYOK Dock хранится в файле данных этого устройства (<code>accounts.json</code>, права 0600). Внешний VPS и оператор персональных данных в v0.11.0 не подключены — тестовые/локальные логины, без реальных ПДн.</p>
+          ${error}
+          <form id="accountLoginForm" class="form" novalidate>
+            <div class="field-block">
+              <label class="field" for="accountLogin"><span>Логин</span></label>
+              <input id="accountLogin" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="owner@example.invalid">
+            </div>
+            <div class="field-block">
+              <label class="field" for="accountLoginPassword"><span>Пароль</span></label>
+              <input id="accountLoginPassword" class="input" type="password" autocomplete="current-password">
+            </div>
+            <div class="drawer-actions"><button class="btn btn-primary" type="submit">Войти</button></div>
+          </form>
+        </div>
+      </div>
+      <div class="settings-col">
+        <div class="card card-pad">
+          <div class="card-head"><h3>Регистрация</h3><span class="badge">без ПДн</span></div>
+          <form id="accountRegisterForm" class="form" novalidate>
+            <div class="field-block">
+              <label class="field" for="accountRegisterLogin"><span>Логин</span></label>
+              <input id="accountRegisterLogin" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="3–64 символа: латиница, цифры, . _ @ + -">
+            </div>
+            <div class="field-block">
+              <label class="field" for="accountRegisterName"><span>Имя профиля <em class="optional">— необязательно</em></span></label>
+              <input id="accountRegisterName" class="input" type="text" maxlength="48" autocomplete="nickname" placeholder="Как показывать в публичной аналитике">
+            </div>
+            <div class="field-block">
+              <label class="field" for="accountRegisterPassword"><span>Пароль</span></label>
+              <input id="accountRegisterPassword" class="input" type="password" autocomplete="new-password" placeholder="Не короче 8 символов">
+            </div>
+            <p class="field-hint">Пароль не хранится и не показывается: только scrypt-хеш с индивидуальной солью. Публичная аналитика после регистрации выключена.</p>
+            <div class="drawer-actions"><button class="btn btn-primary" type="submit">Создать аккаунт</button></div>
+          </form>
+        </div>
+        ${calloutHtml('info', 'Публичная аналитика — только opt-in: по умолчанию выключена и публикует лишь агрегаты (запросы, токены, модели, провайдеры, даты) за 30 дней. Промпты, ответы и ключи не публикуются никогда.', 'info')}
+      </div>
+    </div>`;
+  }
+
+  function accountProfileCardHtml() {
+    const s = state.account || {};
+    const sessions = state.accountSessions || [];
+    const sessionRows = sessions.map((item) => `<tr>
+      <td>${item.current ? '<span class="badge badge--success">текущая</span>' : '<span class="badge">сессия</span>'}<div class="section-sub"><code>${esc(item.id || '')}</code></div></td>
+      <td>${esc(item.deviceId || '—')}</td>
+      <td>${esc(formatShortDate(item.createdAt))}</td>
+      <td>${item.active && !item.current ? `<button class="btn btn-small" type="button" data-action="account-session-revoke" data-session-id="${esc(item.id || '')}">Завершить</button>` : '—'}</td>
+    </tr>`).join('');
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Профиль</h3><span class="badge">${esc(s.login || '')}</span></div>
+      <form id="accountProfileForm" class="form" novalidate>
+        <div class="field-block">
+          <label class="field" for="accountDisplayName"><span>Имя профиля</span></label>
+          <input id="accountDisplayName" class="input" type="text" maxlength="48" value="${esc(s.displayName || '')}">
+        </div>
+        <div class="drawer-actions"><button class="btn" type="submit">Сохранить имя</button></div>
+      </form>
+      <form id="accountPasswordForm" class="form" novalidate>
+        <div class="field-block">
+          <label class="field" for="accountCurrentPassword"><span>Текущий пароль</span></label>
+          <input id="accountCurrentPassword" class="input" type="password" autocomplete="current-password">
+        </div>
+        <div class="field-block">
+          <label class="field" for="accountNewPassword"><span>Новый пароль</span></label>
+          <input id="accountNewPassword" class="input" type="password" autocomplete="new-password" placeholder="Не короче 8 символов">
+        </div>
+        <div class="drawer-actions"><button class="btn" type="submit">Сменить пароль</button></div>
+      </form>
+      <p class="field-hint">При смене пароля остальные сессии завершаются. Токен текущей сессии хранится только в <code>sessionStorage</code> этой вкладки.</p>
+      <div class="error-actions"><button class="btn btn-ghost" type="button" data-action="account-logout">Выйти из аккаунта</button></div>
+      <div class="card-head"><h3>Сессии</h3><span class="badge">${sessions.filter((x) => x.active).length} активно</span></div>
+      ${sessions.length ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Сессия</th><th>Устройство</th><th>Создана</th><th></th></tr></thead>
+        <tbody>${sessionRows}</tbody>
+      </table></div>` : '<p class="card-text">Активных сессий нет.</p>'}
+    </div>`;
+  }
+
+  function accountDevicesCardHtml() {
+    const s = state.account || {};
+    const devices = Array.isArray(s.devices) ? s.devices : [];
+    const active = devices.filter((d) => !d.revokedAt).length;
+    const rows = devices.map((d) => `<tr>
+      <td><strong>${esc(d.name || 'Устройство')}</strong><div class="section-sub"><code>${esc(d.deviceId || '')}</code></div></td>
+      <td>${esc(roleLabel(d.role))}</td>
+      <td>${d.revokedAt ? `<span class="badge">отозвано${d.revokedReason === 'lost' ? ' (потеряно)' : ''}</span>` : '<span class="badge badge--success">активно</span>'}</td>
+      <td>${d.revokedAt ? '—' : `<button class="btn btn-small" type="button" data-action="account-device-revoke" data-device-id="${esc(d.deviceId || '')}">Отозвать</button>`}</td>
+    </tr>`).join('');
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Устройства аккаунта</h3><span class="badge">${active} активно</span></div>
+      <p class="card-text">Привязка сохраняет устройство, его роль и права команды. Потерянное устройство заменяется через аккаунт на новом устройстве: владение и права команды сохраняются, старые сессии отзываются.</p>
+      ${devices.length ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Устройство</th><th>Роль</th><th>Состояние</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>` : '<p class="card-text">Пока ни одно устройство не привязано. Привяжите это устройство, чтобы подтверждать подключение ключа и восстанавливать доступ.</p>'}
+      <div class="error-actions"><button class="btn btn-primary" type="button" data-action="account-bind">Привязать это устройство</button></div>
+      <form id="accountRecoverForm" class="form" novalidate>
+        <p class="field-hint"><strong>Восстановить потерянное устройство</strong> — выполняется на новом устройстве с новым ключом устройства.</p>
+        <div class="field-block">
+          <label class="field" for="accountRecoverLost"><span>ID потерянного устройства</span></label>
+          <input id="accountRecoverLost" class="input" type="text" placeholder="dev_0123456789abcdef" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-block">
+          <label class="field" for="accountRecoverPassword"><span>Пароль аккаунта</span></label>
+          <input id="accountRecoverPassword" class="input" type="password" autocomplete="current-password">
+        </div>
+        <div class="drawer-actions"><button class="btn" type="submit">Восстановить устройство</button></div>
+      </form>
+    </div>`;
+  }
+
+  function accountByokCardHtml() {
+    const requests = state.accountRequests || [];
+    const notice = state.accountNotice && state.accountNotice.kind === 'code' && state.accountNotice.code
+      ? `<div class="callout callout--warning callout--spaced">
+          <span class="callout-icon">${ICONS.key}</span>
+          <div><strong>Одноразовый код подтверждения:</strong> <code>${esc(state.accountNotice.code)}</code><br>Действует до ${esc(formatShortDate(state.accountNotice.expiresAt))}. Показывается один раз — введите его при подключении ключа или подтвердите подключение кнопкой в профиле.</div>
+        </div>`
+      : '';
+    const rows = requests.map((c) => `<tr>
+      <td><strong>${esc(c.client || 'клиент')}</strong>${c.keyLabel ? `<div class="section-sub">${esc(c.keyLabel)}</div>` : ''}<div class="section-sub"><code>${esc(c.id || '')}</code></div></td>
+      <td>${esc(ACCOUNT_STATUS_LABELS[c.status] || c.status || '—')}${c.codeReady ? ' · код выдан' : ''}</td>
+      <td>${esc(c.confirmedVia === 'code' ? 'код' : (c.confirmedVia === 'profile' ? 'подтверждение в профиле' : '—'))}</td>
+      <td>${c.status === 'pending' ? `<button class="btn btn-small" type="button" data-action="account-request-code" data-request-id="${esc(c.id || '')}">Создать код</button>
+        <button class="btn btn-small" type="button" data-action="account-request-approve" data-request-id="${esc(c.id || '')}">Подтвердить в профиле</button>
+        <button class="btn btn-small" type="button" data-action="account-request-cancel" data-request-id="${esc(c.id || '')}">Отменить</button>` : '—'}</td>
+    </tr>`).join('');
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Подтверждение подключения BYOK-ключа</h3><span class="badge">аккаунт</span></div>
+      <p class="card-text">Когда Hermes или другой клиент подключает BYOK-ключ, создаётся запрос. Подтвердите его одноразовым кодом или кнопкой в профиле — подключение привязывается к аккаунту, код показывается один раз и хранится только как хеш.</p>
+      ${notice}
+      ${requests.length ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Запрос</th><th>Статус</th><th>Подтверждено</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>` : '<p class="card-text">Запросов подтверждения пока нет.</p>'}
+      <form id="accountConfirmCodeForm" class="form" novalidate>
+        <div class="field-block">
+          <label class="field" for="accountConfirmRequest"><span>ID запроса</span></label>
+          <input id="accountConfirmRequest" class="input" type="text" placeholder="conn_0123456789abcdef" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-block">
+          <label class="field" for="accountConfirmCode"><span>Одноразовый код</span></label>
+          <input id="accountConfirmCode" class="input" type="text" inputmode="numeric" maxlength="8" placeholder="8 цифр" autocomplete="one-time-code">
+        </div>
+        <div class="drawer-actions"><button class="btn" type="submit">Подтвердить кодом</button></div>
+      </form>
+    </div>`;
+  }
+
+  function accountPublicCardHtml() {
+    const s = state.account || {};
+    const pa = s.publicAnalytics || { enabled: false, include: { models: true, providers: true, days: true }, path: null };
+    const include = pa.include || { models: true, providers: true, days: true };
+    const check = (id, label, checked) => `<label class="field" for="${id}"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}> ${esc(label)}</label>`;
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Публичная аналитика профиля</h3><span class="badge">${pa.enabled ? 'включена' : 'выключена'}</span></div>
+      <p class="card-text">По желанию (opt-in). По умолчанию выключена. Публикуются только агрегаты за 30 дней: запросы, токены, модели, провайдеры и даты. Промпты, ответы, ключи, логин и устройства не публикуются.</p>
+      <form id="accountPublicForm" class="form" novalidate>
+        <div class="field-block">${check('accountPublicEnabled', 'Публиковать агрегированную аналитику профиля', pa.enabled)}</div>
+        <div class="field-block">
+          ${check('accountPublicModels', 'По моделям', include.models !== false)}
+          ${check('accountPublicProviders', 'По провайдерам', include.providers !== false)}
+          ${check('accountPublicDays', 'По дням', include.days !== false)}
+        </div>
+        <div class="drawer-actions"><button class="btn btn-primary" type="submit">Сохранить настройки</button></div>
+      </form>
+      ${pa.path ? `<p class="field-hint">Публичный адрес (без авторизации): <code>${esc(pa.path)}</code></p><div class="error-actions"><button class="btn btn-small" type="button" data-action="account-public-rotate">Сменить публичный адрес</button></div>` : '<p class="field-hint">Публичный адрес появится после включения.</p>'}
+    </div>`;
+  }
+
+  function accountRelayCardHtml() {
+    const relay = state.accountRelay || { enabled: false, relayUrl: null, channelId: null, hasKey: false, warning: '', note: '' };
+    const warning = relay.warning || 'Relay видит метаданные соединения, но не содержимое: трафик шифруется E2E. Если E2E не используется, relay видит незашифрованный трафик. Relay не хранит API-ключи.';
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Интернет-режим (relay)</h3><span class="badge">${relay.enabled ? 'включён' : 'выключен'}</span></div>
+      <p class="card-text">Туннель к домашнему серверу за NAT через минимальный relay (Node, без сторонних runtime-зависимостей). Между устройствами — E2E-канал X25519 + AES-256-GCM; relay не хранит изначальные API-ключи и тела запросов и не ведёт хранилища.</p>
+      ${calloutHtml('warning', esc(warning), 'warning')}
+      <form id="accountRelayForm" class="form" novalidate>
+        <div class="field-block">
+          <label class="field" for="accountRelayEnabled"><input type="checkbox" id="accountRelayEnabled" ${relay.enabled ? 'checked' : ''}> Включить интернет-режим</label>
+        </div>
+        <div class="field-block">
+          <label class="field" for="accountRelayUrl"><span>URL relay</span></label>
+          <input id="accountRelayUrl" class="input" type="text" value="${esc(relay.relayUrl || '')}" placeholder="ws://127.0.0.1:8790/relay или wss://...">
+        </div>
+        <div class="field-block">
+          <label class="field" for="accountRelayChannel"><span>Канал</span></label>
+          <input id="accountRelayChannel" class="input" type="text" value="${esc(relay.channelId || '')}" placeholder="home" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-block">
+          <label class="field" for="accountRelayKey"><span>Ключ relay ${relay.hasKey ? '— сохранён' : ''}</span></label>
+          <input id="accountRelayKey" class="input" type="password" autocomplete="new-password" placeholder="${relay.hasKey ? 'Оставьте пустым, чтобы не менять' : 'Не короче 32 символов'}">
+        </div>
+        <p class="field-hint">Ключ relay не возвращается в интерфейс и хранится только в <code>relay.json</code> (0600). ${esc(relay.note || 'Изменения применяются после перезапуска сервера (byokdock serve).')}</p>
+        <div class="drawer-actions"><button class="btn btn-primary" type="submit">Сохранить настройки relay</button></div>
+      </form>
+      <p class="field-hint">Запуск: <code>byokdock relay serve</code> на сервере relay и <code>byokdock relay agent</code> на устройстве (или включённый режим поднимет агент при <code>byokdock serve</code>). Потоковый SSE через туннель v0.11.0 не передаётся.</p>
+    </div>`;
+  }
+
+  function renderAccount() {
+    const el = $('accountContent');
+    if (!el) return;
+    let html = accountHeadHtml();
+    if (!state.accountToken) {
+      html += accountAuthHtml();
+      el.innerHTML = html;
+      return;
+    }
+    if (!state.account) {
+      if (state.accountError) {
+        html += `<div class="card card-pad">
+          ${calloutHtml('error', `<strong>Не удалось загрузить аккаунт.</strong><br>${esc(state.accountError)}`, 'error')}
+          <div class="error-actions">
+            <button class="btn" type="button" data-action="account-refresh">Повторить</button>
+            <button class="btn btn-ghost" type="button" data-action="account-logout">Выйти</button>
+          </div>
+        </div>`;
+      } else {
+        html += '<div class="card card-pad"><p class="card-text">Загружаем аккаунт…</p></div>';
+      }
+      el.innerHTML = html;
+      return;
+    }
+    html += `<div class="settings-grid">
+      <div class="settings-col">
+        ${accountProfileCardHtml()}
+        ${accountDevicesCardHtml()}
+      </div>
+      <div class="settings-col">
+        ${accountByokCardHtml()}
+        ${accountPublicCardHtml()}
+        ${accountRelayCardHtml()}
+      </div>
+    </div>`;
+    el.innerHTML = html;
+  }
+
+  async function handleAccountLogin(event) {
+    event.preventDefault();
+    const login = (($('accountLogin') || {}).value || '').trim();
+    const password = ($('accountLoginPassword') || {}).value || '';
+    if (!login || !password) {
+      toast('Введите логин и пароль', 'error');
+      return;
+    }
+    state.accountBusy = true;
+    try {
+      const reply = await accountApi('/api/account/login', { method: 'POST', body: { login, password } });
+      acceptAccountSession(reply);
+      state.accountNotice = null;
+      toast('Вход выполнен', 'success');
+      await loadView('account');
+    } catch (err) {
+      state.accountError = accountErrorMessage(err, 'Не удалось войти.');
+      renderAccount();
+      toast(state.accountError, 'error');
+    } finally {
+      state.accountBusy = false;
+    }
+  }
+
+  async function handleAccountRegister(event) {
+    event.preventDefault();
+    const login = (($('accountRegisterLogin') || {}).value || '').trim();
+    const displayName = (($('accountRegisterName') || {}).value || '').trim();
+    const password = ($('accountRegisterPassword') || {}).value || '';
+    if (!login || !password) {
+      toast('Введите логин и пароль', 'error');
+      return;
+    }
+    state.accountBusy = true;
+    try {
+      const reply = await accountApi('/api/account/register', { method: 'POST', body: { login, password, displayName } });
+      acceptAccountSession(reply);
+      state.accountNotice = null;
+      toast('Аккаунт создан. Публичная аналитика выключена по умолчанию.', 'success');
+      await loadView('account');
+    } catch (err) {
+      state.accountError = accountErrorMessage(err, 'Не удалось создать аккаунт.');
+      renderAccount();
+      toast(state.accountError, 'error');
+    } finally {
+      state.accountBusy = false;
+    }
+  }
+
+  async function handleAccountProfile(event) {
+    event.preventDefault();
+    const displayName = (($('accountDisplayName') || {}).value || '').trim();
+    try {
+      const reply = await accountApi('/api/account/profile', { method: 'POST', body: { displayName } });
+      state.account = reply.account;
+      toast('Имя профиля сохранено', 'success');
+      renderAccount();
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось сохранить профиль.'), 'error');
+    }
+  }
+
+  async function handleAccountPassword(event) {
+    event.preventDefault();
+    const currentPassword = ($('accountCurrentPassword') || {}).value || '';
+    const newPassword = ($('accountNewPassword') || {}).value || '';
+    if (!currentPassword || !newPassword) {
+      toast('Введите текущий и новый пароль', 'error');
+      return;
+    }
+    try {
+      const reply = await accountApi('/api/account/password', { method: 'POST', body: { currentPassword, newPassword } });
+      toast(`Пароль изменён. Завершено других сессий: ${reply.revokedSessions || 0}`, 'success');
+      await loadView('account');
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось сменить пароль.'), 'error');
+    }
+  }
+
+  async function handleAccountRecover(event) {
+    event.preventDefault();
+    const lostDeviceId = (($('accountRecoverLost') || {}).value || '').trim();
+    const password = ($('accountRecoverPassword') || {}).value || '';
+    const login = state.account && state.account.login ? state.account.login : '';
+    if (!lostDeviceId || !password) {
+      toast('Укажите ID потерянного устройства и пароль аккаунта', 'error');
+      return;
+    }
+    try {
+      const reply = await accountApi('/api/account/recover', { method: 'POST', body: { login, password, lostDeviceId } });
+      acceptAccountSession(reply);
+      state.accountNotice = null;
+      const recovered = reply.recovered || {};
+      toast(recovered.teamRestored
+        ? 'Устройство восстановлено; владение и права команды сохранены'
+        : 'Устройство восстановлено', 'success');
+      await loadView('account');
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось восстановить устройство.'), 'error');
+    }
+  }
+
+  async function handleAccountConfirmCode(event) {
+    event.preventDefault();
+    const requestId = (($('accountConfirmRequest') || {}).value || '').trim();
+    const code = (($('accountConfirmCode') || {}).value || '').trim();
+    if (!requestId || !/^\d{8}$/.test(code)) {
+      toast('Укажите ID запроса и 8-значный код', 'error');
+      return;
+    }
+    try {
+      await accountApi('/api/account/byok/confirm', { method: 'POST', body: { requestId, code } });
+      state.accountNotice = null;
+      toast('Подключение подтверждено', 'success');
+      await loadView('account');
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось подтвердить код.'), 'error');
+    }
+  }
+
+  async function handleAccountPublic(event) {
+    event.preventDefault();
+    const enabled = Boolean(($('accountPublicEnabled') || {}).checked);
+    const include = {
+      models: Boolean(($('accountPublicModels') || {}).checked),
+      providers: Boolean(($('accountPublicProviders') || {}).checked),
+      days: Boolean(($('accountPublicDays') || {}).checked),
+    };
+    try {
+      const reply = await accountApi('/api/account/public-analytics', { method: 'POST', body: { enabled, include } });
+      if (state.account) state.account.publicAnalytics = reply.publicAnalytics;
+      toast(reply.publicAnalytics && reply.publicAnalytics.enabled ? 'Публичная аналитика включена' : 'Публичная аналитика выключена', 'success');
+      renderAccount();
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось сохранить настройки публичной аналитики.'), 'error');
+    }
+  }
+
+  async function handleAccountRelay(event) {
+    event.preventDefault();
+    const enabled = Boolean(($('accountRelayEnabled') || {}).checked);
+    const relayUrl = (($('accountRelayUrl') || {}).value || '').trim();
+    const channelId = (($('accountRelayChannel') || {}).value || '').trim();
+    const relayKey = ($('accountRelayKey') || {}).value || '';
+    const body = { enabled, relayUrl, channelId };
+    if (relayKey.trim()) body.relayKey = relayKey.trim();
+    try {
+      const reply = await accountApi('/api/account/relay', { method: 'POST', body });
+      state.accountRelay = reply.relay || null;
+      toast('Настройки интернет-режима сохранены', 'success');
+      renderAccount();
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось сохранить настройки relay.'), 'error');
+    }
+  }
+
+  async function accountLogout() {
+    try {
+      await accountApi('/api/account/logout', { method: 'POST' });
+    } catch {
+      // сессия могла уже истечь — локально всё равно выходим
+    }
+    clearAccountSession('');
+    toast('Вы вышли из аккаунта', 'success');
+    renderAccount();
+  }
+
+  async function accountRunAction(action, fn, successMessage) {
+    if (state.accountWork) return;
+    state.accountWork = action;
+    try {
+      const reply = await fn();
+      toast(typeof successMessage === 'function' ? successMessage(reply) : successMessage, 'success');
+      await loadView('account');
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось выполнить действие.'), 'error');
+    } finally {
+      state.accountWork = null;
+    }
+  }
+
+  function accountBindDevice() {
+    return accountRunAction('bind', () => accountApi('/api/account/devices/bind', { method: 'POST', body: {} }), (reply) => `Устройство привязано: ${(reply.device && reply.device.name) || ''}`.trim());
+  }
+
+  function accountRevokeDevice(deviceId) {
+    if (!deviceId) return Promise.resolve();
+    return accountRunAction('device-revoke', () => accountApi(`/api/account/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }), 'Привязка устройства отозвана');
+  }
+
+  function accountRevokeSession(sessionId) {
+    if (!sessionId) return Promise.resolve();
+    return accountRunAction('session-revoke', () => accountApi(`/api/account/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }), 'Сессия завершена');
+  }
+
+  async function accountIssueCode(requestId) {
+    if (!requestId) return;
+    try {
+      const reply = await accountApi(`/api/account/byok/requests/${encodeURIComponent(requestId)}/code`, { method: 'POST' });
+      state.accountNotice = { kind: 'code', code: reply.code, requestId, expiresAt: reply.expiresAt };
+      toast('Код создан и показывается один раз', 'success');
+      await loadView('account');
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось создать код.'), 'error');
+    }
+  }
+
+  function accountApproveRequest(requestId) {
+    if (!requestId) return Promise.resolve();
+    return accountRunAction('approve', () => accountApi(`/api/account/byok/requests/${encodeURIComponent(requestId)}/approve`, { method: 'POST' }), 'Подключение подтверждено в профиле');
+  }
+
+  function accountCancelRequest(requestId) {
+    if (!requestId) return Promise.resolve();
+    return accountRunAction('cancel', () => accountApi(`/api/account/byok/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE' }), 'Запрос подтверждения отменён');
+  }
+
+  async function accountRotatePublic() {
+    try {
+      const reply = await accountApi('/api/account/public-analytics/rotate', { method: 'POST' });
+      if (state.account) state.account.publicAnalytics = reply.publicAnalytics;
+      toast('Публичный адрес изменён', 'success');
+      renderAccount();
+    } catch (err) {
+      toast(accountErrorMessage(err, 'Не удалось сменить публичный адрес.'), 'error');
+    }
   }
 
   function renderViewError(view, message) {
@@ -3646,9 +4266,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.10.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.11.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.10.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.11.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -3860,7 +4480,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.10.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.11.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -4839,7 +5459,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.10.0')}
+          ${localityCardHtml('0.11.0')}
         </div>
       </div>`;
       return;
@@ -4848,7 +5468,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.10.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.11.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -5544,6 +6164,24 @@ hermes config set model.base_url ""</pre>`;
       runDeviceCommand('sync.resolve', { id: conflictId, choice }, { busyKey: 'keys', success: 'Конфликт разрешён' });
     } else if (action === 'copy-created-key') {
       copyText(state.secretOnce && state.secretOnce.secretKey ? state.secretOnce.secretKey : '', 'BYOK-ключ скопирован');
+    } else if (action === 'account-refresh') {
+      loadView('account');
+    } else if (action === 'account-logout') {
+      accountLogout();
+    } else if (action === 'account-bind') {
+      accountBindDevice();
+    } else if (action === 'account-device-revoke') {
+      accountRevokeDevice(actionEl.dataset.deviceId || '');
+    } else if (action === 'account-session-revoke') {
+      accountRevokeSession(actionEl.dataset.sessionId || '');
+    } else if (action === 'account-request-code') {
+      accountIssueCode(actionEl.dataset.requestId || '');
+    } else if (action === 'account-request-approve') {
+      accountApproveRequest(actionEl.dataset.requestId || '');
+    } else if (action === 'account-request-cancel') {
+      accountCancelRequest(actionEl.dataset.requestId || '');
+    } else if (action === 'account-public-rotate') {
+      accountRotatePublic();
     } else if (action === 'modal-cancel') {
       closeModal();
     } else if (action === 'modal-confirm') {
@@ -5585,6 +6223,14 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'voteSettingsForm') handleVoteSettingsSubmit(event);
       else if (form.id === 'voteStartForm') { event.preventDefault(); handleModalConfirm(); }
       else if (form.id === 'analyticsLimitForm') handleAnalyticsLimitSubmit(event);
+      else if (form.id === 'accountLoginForm') handleAccountLogin(event);
+      else if (form.id === 'accountRegisterForm') handleAccountRegister(event);
+      else if (form.id === 'accountProfileForm') handleAccountProfile(event);
+      else if (form.id === 'accountPasswordForm') handleAccountPassword(event);
+      else if (form.id === 'accountRecoverForm') handleAccountRecover(event);
+      else if (form.id === 'accountConfirmCodeForm') handleAccountConfirmCode(event);
+      else if (form.id === 'accountPublicForm') handleAccountPublic(event);
+      else if (form.id === 'accountRelayForm') handleAccountRelay(event);
     });
 
     document.addEventListener('click', (event) => {
@@ -5750,6 +6396,8 @@ hermes config set model.base_url ""</pre>`;
     };
     const stored = sessionGet(SESSION_KEY);
     state.key = stored || null;
+    const storedAccount = sessionGet(ACCOUNT_SESSION_KEY);
+    state.accountToken = storedAccount || null;
     updateSidebarKey();
 
     if (isApp) {

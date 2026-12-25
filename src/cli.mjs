@@ -27,6 +27,14 @@ import {
 import { runDeviceCli } from './device-cli.mjs';
 import { TeamStore } from './team.mjs';
 import { readTeamKeyAuthRecords } from './team-keys.mjs';
+import { AccountStore } from './accounts.mjs';
+import { RelayAgent, RELAY_WARNING, createRelayServer } from './relay.mjs';
+import {
+  ensureRelayKeyFile,
+  loadRelayConfig,
+  publicRelayConfig,
+  readRelayKeyFile,
+} from './relay-config.mjs';
 
 const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совместимый шлюз для ваших API-ключей
 
@@ -45,6 +53,15 @@ const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совмест
   byokdock device <команда>           удалённые устройства и команды (LAN-MVP):
                                       status, name, team, discover, pair, remote,
                                       agent (headless Linux/CLI), runtime --stdio
+  byokdock account status [--json]    аккаунт, устройства, публичная аналитика
+  byokdock account recover --login <login> --lost <deviceId>
+                                      восстановить потерянное устройство через аккаунт
+                                      (на новом устройстве; пароль вводится скрыто)
+  byokdock relay serve [--host 127.0.0.1] [--port 8790] [--key-file <файл>]
+                                      запустить минимальный relay (без хранения данных)
+  byokdock relay agent [--relay-url ws://...] [--channel <канал>]
+                       [--key-file <файл>] [--target http://127.0.0.1:8787]
+                                      подключить это устройство к relay (E2E-туннель)
   byokdock --version
   byokdock --help
 
@@ -609,6 +626,30 @@ async function cmdServe(args) {
   actualPort = address && typeof address === 'object' ? address.port : port;
   if (lan) process.stderr.write(formatLanWarning(actualPort));
 
+  // v0.11.0: интернет-режим (relay) — только если явно включён в relay.json.
+  // Туннель поднимает исходящее WSS/WS-соединение к relay; тела запросов
+  // шифруются E2E, relay не хранит ключи. Ошибки relay не роняют serve.
+  let relayAgent = null;
+  try {
+    const relayConfig = loadRelayConfig(home);
+    if (relayConfig.enabled && relayConfig.relayUrl && relayConfig.channelId && relayConfig.relayKey) {
+      relayAgent = new RelayAgent({
+        relayUrl: relayConfig.relayUrl,
+        channelId: relayConfig.channelId,
+        key: relayConfig.relayKey,
+        target: { host: '127.0.0.1', port: actualPort },
+        reconnect: true,
+        log: (line) => process.stderr.write(`${line}\n`),
+      });
+      relayAgent.start();
+      process.stderr.write(
+        `Интернет-режим (relay): ${relayConfig.relayUrl}, канал ${relayConfig.channelId}.\n${RELAY_WARNING}\n`,
+      );
+    }
+  } catch (err) {
+    process.stderr.write(`Предупреждение: интернет-режим не запущен (${err && err.message ? err.message : 'ошибка relay.json'})\n`);
+  }
+
   // Обработчики сигналов ставим до строки готовности, чтобы приложение,
   // увидевшее «слушает», могло сразу безопасно остановить процесс.
   const stopped = new Promise((resolve) => {
@@ -618,6 +659,13 @@ async function cmdServe(args) {
       stopping = true;
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);
+      if (relayAgent) {
+        try {
+          relayAgent.close();
+        } catch {
+          // ignore
+        }
+      }
       server.close(() => resolve());
       if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     };
@@ -626,6 +674,175 @@ async function cmdServe(args) {
   });
   process.stdout.write(`BYOK Dock ${VERSION} слушает http://${host}:${actualPort}\n`);
   await stopped;
+}
+
+async function cmdAccount(args) {
+  const [sub, ...rest] = args;
+  const home = getHome();
+  if (sub === 'status') {
+    const { flags, positional } = parseFlags(rest, [], { booleans: ['json'] });
+    if (positional.length > 0) throw new Error('Использование: byokdock account status [--json]');
+    const summary = new AccountStore({ home }).summary();
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+      return 0;
+    }
+    if (summary.accounts.length === 0) {
+      process.stdout.write('Аккаунтов нет. Создайте аккаунт в веб-UI в разделе «Аккаунт».\n');
+      return 0;
+    }
+    for (const account of summary.accounts) {
+      process.stdout.write(`Аккаунт ${account.login}${account.displayName ? ` (${account.displayName})` : ''} · устройств: ${account.devices.length} · сессий: ${summary.activeSessions}\n`);
+      for (const device of account.devices) {
+        const state = device.revokedAt ? 'отозвано' : 'активно';
+        process.stdout.write(`  устройство ${device.deviceId} · ${device.name} · роль ${device.role} · ${state}\n`);
+      }
+      process.stdout.write(`  публичная аналитика: ${account.publicAnalytics.enabled ? `вкл (${account.publicAnalytics.path})` : 'выкл (по умолчанию)'}\n`);
+    }
+    return 0;
+  }
+  if (sub === 'recover') {
+    const { flags, positional } = parseFlags(rest, ['login', 'lost'], { booleans: ['json', 'password-stdin'] });
+    if (positional.length > 0) throw new Error('Использование: byokdock account recover --login <login> --lost <deviceId>');
+    if (!flags.login || !flags.lost) throw new Error('Использование: byokdock account recover --login <login> --lost <deviceId>');
+    let password;
+    if (flags['password-stdin']) {
+      password = process.stdin.isTTY ? await readHidden('Пароль аккаунта: ') : await readStdinLine();
+    } else if (isTestHome(home, process.env) && process.env.BYOKDOCK_TEST_ACCOUNT_PASSWORD) {
+      password = process.env.BYOKDOCK_TEST_ACCOUNT_PASSWORD;
+    } else {
+      password = await readHidden('Пароль аккаунта: ');
+    }
+    if (!password) throw new Error('Пароль аккаунта не может быть пустым');
+    const store = new AccountStore({ home });
+    const teamStore = new TeamStore({ home });
+    const device = teamStore.ensureIdentity();
+    const result = store.recoverDevice({
+      login: flags.login,
+      password,
+      lostDeviceId: flags.lost,
+      newDevice: {
+        deviceId: device.deviceId,
+        name: device.name,
+        publicKey: device.publicKey,
+        platform: device.platform,
+      },
+      teamStore,
+    });
+    if (flags.json) {
+      // Токен сессии не печатаем: CLI-восстановление только фиксирует результат.
+      process.stdout.write(`${JSON.stringify({ recovered: result.recovered, account: { login: result.account.login, displayName: result.account.displayName } }, null, 2)}\n`);
+      return 0;
+    }
+    process.stdout.write(`Устройство восстановлено: ${result.recovered.lostDeviceId} → ${result.recovered.newDeviceId}\n`);
+    process.stdout.write(`Роль: ${result.recovered.role}; права: ${result.recovered.permissions.join(', ') || 'нет'}\n`);
+    process.stdout.write(`Команда восстановлена: ${result.recovered.teamRestored ? 'да' : 'нет'}\n`);
+    process.stdout.write('Отзовите старые сессии в профиле аккаунта, если устройство действительно потеряно.\n');
+    return 0;
+  }
+  throw new Error('Использование: byokdock account status [--json] | byokdock account recover --login <login> --lost <deviceId>');
+}
+
+function parseRelayTarget(raw) {
+  const value = typeof raw === 'string' && raw.trim() ? raw.trim() : 'http://127.0.0.1:8787';
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error('--target должен быть http://host:port');
+  }
+  if (parsed.protocol !== 'http:') throw new Error('--target должен быть http://host:port');
+  const targetPort = Number(parsed.port || 80);
+  if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) throw new Error('--target: некорректный порт');
+  return { host: parsed.hostname || '127.0.0.1', port: targetPort };
+}
+
+async function waitForSignal() {
+  return new Promise((resolve) => {
+    const stop = () => {
+      process.removeListener('SIGINT', stop);
+      process.removeListener('SIGTERM', stop);
+      resolve();
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
+}
+
+async function cmdRelay(args) {
+  const [sub, ...rest] = args;
+  const home = getHome();
+
+  if (sub === 'serve') {
+    const { flags, positional } = parseFlags(rest, ['host', 'port', 'key-file']);
+    if (positional.length > 0) throw new Error('Использование: byokdock relay serve [--host 127.0.0.1] [--port 8790] [--key-file <файл>]');
+    const host = flags.host || '127.0.0.1';
+    const port = Object.hasOwn(flags, 'port') ? parsePortFlag(flags.port, 0, 65535) : 8790;
+    const keyFile = flags['key-file'] || path.join(home, 'relay-key.txt');
+    const { key, created } = ensureRelayKeyFile(keyFile);
+    const relay = createRelayServer({ host, port, key });
+    const info = await relay.listen();
+    process.stdout.write(`Relay BYOK Dock слушает ${info.url}\n`);
+    if (created) process.stdout.write(`Ключ relay создан: ${keyFile} (права 0600; значение не печатается).\n`);
+    else process.stdout.write(`Ключ relay: ${keyFile}\n`);
+    process.stdout.write(`${RELAY_WARNING}\n`);
+    process.stdout.write('Остановить: Ctrl+C. Режим только для доверенной сети/за TLS-прокси (wss://).\n');
+    await waitForSignal();
+    await relay.close();
+    return 0;
+  }
+
+  if (sub === 'agent') {
+    const { flags, positional } = parseFlags(rest, ['relay-url', 'channel', 'key-file', 'target']);
+    if (positional.length > 0) throw new Error('Использование: byokdock relay agent [--relay-url ws://...] [--channel <канал>] [--key-file <файл>] [--target http://127.0.0.1:8787]');
+    let config = null;
+    try {
+      config = loadRelayConfig(home);
+    } catch {
+      config = null;
+    }
+    const relayUrl = flags['relay-url'] || (config && config.relayUrl) || null;
+    const channelId = flags.channel || (config && config.channelId) || null;
+    let key = (config && config.relayKey) || null;
+    if (flags['key-file']) key = readRelayKeyFile(flags['key-file']);
+    if (!relayUrl || !channelId || !key) {
+      throw new Error('Нужны --relay-url, --channel и ключ (--key-file или relay.json). Пример: byokdock relay agent --relay-url ws://127.0.0.1:8790/relay --channel home --key-file ~/.config/byokdock/relay-key.txt');
+    }
+    const target = parseRelayTarget(flags.target);
+    const agent = new RelayAgent({
+      relayUrl,
+      channelId,
+      key,
+      target,
+      reconnect: true,
+      log: (line) => process.stderr.write(`${line}\n`),
+    });
+    await agent.connect().catch((err) => {
+      throw new Error(`Не удалось подключиться к relay: ${err && err.message ? err.message : 'ошибка сети'}`);
+    });
+    process.stdout.write(`Агент relay подключён: ${relayUrl}, канал ${channelId} → локальный ${target.host}:${target.port}\n`);
+    process.stdout.write(`${RELAY_WARNING}\n`);
+    await waitForSignal();
+    agent.close();
+    return 0;
+  }
+
+  if (sub === 'status') {
+    const { flags, positional } = parseFlags(rest, [], { booleans: ['json'] });
+    if (positional.length > 0) throw new Error('Использование: byokdock relay status [--json]');
+    const config = loadRelayConfig(home);
+    const view = publicRelayConfig(config);
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify(view, null, 2)}\n`);
+      return 0;
+    }
+    process.stdout.write(`Интернет-режим: ${view.enabled ? 'включён' : 'выключен'}\n`);
+    process.stdout.write(`Relay URL: ${view.relayUrl || 'не задан'}; канал: ${view.channelId || 'не задан'}; ключ: ${view.hasKey ? 'задан' : 'не задан'}\n`);
+    process.stdout.write(`${view.warning}\n`);
+    return 0;
+  }
+
+  throw new Error('Использование: byokdock relay serve|agent|status ...');
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -681,6 +898,12 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (command === 'device') {
     return runDeviceCli(rest, { readHidden });
+  }
+  if (command === 'account') {
+    return cmdAccount(rest);
+  }
+  if (command === 'relay') {
+    return cmdRelay(rest);
   }
   throw new Error(`Неизвестная команда «${command}». Запустите: byokdock --help`);
 }
