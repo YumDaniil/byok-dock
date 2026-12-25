@@ -10,6 +10,7 @@ import {
   configPath,
   vaultPath,
   writeFileAtomic,
+  VERSION,
 } from './config.mjs';
 import { generateSelfSignedCert, certPinFromPem } from './device-cert.mjs';
 import {
@@ -223,7 +224,7 @@ export class DeviceAgent extends EventEmitter {
   constructor({
     home,
     store = null,
-    version = '0.9.0',
+    version = VERSION,
     lanPort = 8788,
     host = '0.0.0.0',
     discoveryPort = DISCOVERY_PORT,

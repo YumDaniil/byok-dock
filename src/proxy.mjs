@@ -5,6 +5,15 @@ import {
   createModelCatalog,
   parsePrefixedModel,
 } from './models.mjs';
+import {
+  createSseUsageParser,
+  estimatePromptTokens,
+  estimateTokensFromText,
+  extractCompletionFromResponse,
+  extractUsageFromResponse,
+  generateRequestId,
+} from './usage-ledger.mjs';
+import { evaluateUsageLimit } from './usage-limits.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 120_000;
@@ -132,10 +141,34 @@ function waitForDrainOrClose(res) {
   });
 }
 
+function limitHeaders(decision) {
+  if (!decision || decision.action !== 'warn') return {};
+  return {
+    'X-BYOKDock-Limit-Warning': 'soft',
+    'X-BYOKDock-Limit-Used': String(decision.used),
+    'X-BYOKDock-Limit-Limit': String(decision.tokenLimit),
+    'X-BYOKDock-Limit-Reset': decision.resetAt || '',
+  };
+}
+
+function estimateFields(body, completionText) {
+  const prompt = estimatePromptTokens(body);
+  const completion = estimateTokensFromText(completionText || '');
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: prompt + completion,
+    estimated: true,
+  };
+}
+
 /**
  * OpenAI-совместимый прокси: /v1/models и /v1/chat/completions,
  * а также /p/<alias>/v1/... (force-alias). Ключи провайдеров приходят
  * только из расшифрованного vault (runtime.keys или аргумент keys).
+ *
+ * v0.10.0: каждый /v1/chat/completions пишет запись в usage-ledger
+ * (без промптов/ответов) и проверяет лимит токенов BYOK-ключа до upstream.
  */
 export function createProxy({
   runtime = null,
@@ -145,6 +178,9 @@ export function createProxy({
   upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
   modelsTimeoutMs = DEFAULT_MODELS_TIMEOUT_MS,
   catalog = null,
+  ledger = null,
+  limits = null,
+  now = () => Date.now(),
 } = {}) {
   const getConfig = runtime ? () => runtime.config : () => config;
   const getKeys = runtime ? () => runtime.keys : () => keys;
@@ -280,35 +316,131 @@ export function createProxy({
 
   async function handleChat(req, res, logCtx = {}, options = {}) {
     const forceAlias = typeof options.forceAlias === 'string' && options.forceAlias ? options.forceAlias : null;
-    const body = await readJsonBody(req, MAX_BODY_BYTES);
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new HttpError(400, 'Тело запроса должно быть JSON-объектом', 'invalid_request_error');
+    const auth = options.auth && typeof options.auth === 'object' ? options.auth : {};
+    const requestId = generateRequestId();
+    const startedMs = now();
+    const meta = {
+      requestId,
+      keyId: auth.keyId || 'unknown',
+      keyType: auth.keyType || 'unknown',
+      keyLabel: auth.keyLabel || null,
+      keyMask: auth.keyMask || null,
+      deviceId: auth.deviceId || null,
+      deviceName: auth.deviceName || null,
+      teamId: auth.teamId || null,
+      alias: null,
+      provider: null,
+      model: null,
+    };
+    let recorded = false;
+    const recordOnce = (fields = {}) => {
+      if (recorded || !ledger) return;
+      recorded = true;
+      try {
+        ledger.record({
+          at: startedMs,
+          ...meta,
+          ...fields,
+          durationMs: Math.max(0, now() - startedMs),
+        });
+      } catch {
+        // ledger не должен ломать ответ шлюза
+      }
+    };
+
+    let body;
+    let route;
+    try {
+      body = await readJsonBody(req, MAX_BODY_BYTES);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new HttpError(400, 'Тело запроса должно быть JSON-объектом', 'invalid_request_error');
+      }
+      if (typeof body.model !== 'string' || !body.model.trim()) {
+        throw new HttpError(400, 'Поле "model" обязательно. Формат: alias/model или [alias] Название', 'invalid_request_error');
+      }
+      try {
+        route = await resolveChatRoute(body.model, forceAlias);
+      } catch (err) {
+        if (err instanceof HttpError && (err.status === 400 || err.status === 404)) {
+          recordOnce({ status: 'invalid' });
+        } else {
+          recordOnce({ status: 'error' });
+        }
+        throw err;
+      }
+    } catch (err) {
+      recordOnce({ status: 'invalid' });
+      throw err;
     }
-    if (typeof body.model !== 'string' || !body.model.trim()) {
-      throw new HttpError(400, 'Поле "model" обязательно. Формат: alias/model или [alias] Название', 'invalid_request_error');
-    }
-    const route = await resolveChatRoute(body.model, forceAlias);
     logCtx.alias = route.alias;
     logCtx.model = route.model;
+    meta.alias = route.alias;
+    meta.provider = route.alias;
+    meta.model = route.model;
 
     const provider = findProvider(route.alias);
     if (!provider) {
+      recordOnce({ status: 'error' });
       throw new HttpError(404, `Провайдер «${route.alias}» не найден. Формат модели: alias/model`, 'not_found_error');
     }
     const keys = currentKeys();
     const key = Object.hasOwn(keys, route.alias) ? keys[route.alias] : null;
     if (typeof key !== 'string' || key.length === 0) {
+      recordOnce({ status: 'error' });
       throw new HttpError(502, `Для провайдера «${route.alias}» нет ключа в хранилище`, 'upstream_error');
     }
 
+    const isStream = body.stream === true;
     const upstreamPayload = { ...body, model: route.model };
+    if (isStream) {
+      // Финальный usage-chunk у OpenAI-совместимых провайдеров приходит только
+      // при stream_options.include_usage; клиентский объект настроек сохраняем.
+      const existingOptions = body.stream_options && typeof body.stream_options === 'object' && !Array.isArray(body.stream_options)
+        ? body.stream_options
+        : {};
+      upstreamPayload.stream_options = { ...existingOptions, include_usage: true };
+    }
     let payloadText;
     try {
       payloadText = JSON.stringify(upstreamPayload);
     } catch {
+      recordOnce({ status: 'invalid' });
       throw new HttpError(400, 'Не удалось сериализовать тело запроса', 'invalid_request_error');
     }
-    const isStream = body.stream === true;
+
+    // Лимит токенов BYOK-ключа проверяется ДО запроса к провайдеру.
+    // Уже начатый запрос не обрывается: учёт идёт после завершения.
+    let softDecision = null;
+    if (limits) {
+      let decision;
+      try {
+        decision = evaluateUsageLimit({ limitsStore: limits, ledger, keyId: meta.keyId, atMs: startedMs });
+      } catch {
+        recordOnce({ status: 'error' });
+        throw new HttpError(500, 'Файл лимитов повреждён: запросы остановлены до исправления', 'server_error');
+      }
+      if (decision && decision.action === 'block') {
+        recordOnce({ status: 'limit_exceeded' });
+        throw new HttpError(
+          429,
+          `Лимит токенов исчерпан: использовано ${decision.used} из ${decision.tokenLimit} за период «${decision.period === 'month' ? 'месяц' : 'день'}». Сброс: ${decision.resetAt}.`,
+          'rate_limit_error',
+          {
+            'Retry-After': String(decision.retryAfterSec),
+            'X-BYOKDock-Limit': 'hard',
+            'X-BYOKDock-Limit-Used': String(decision.used),
+            'X-BYOKDock-Limit-Limit': String(decision.tokenLimit),
+            'X-BYOKDock-Limit-Reset': decision.resetAt,
+          },
+        );
+      }
+      if (decision && decision.action === 'warn') softDecision = decision;
+    }
+
+    const commonHeaders = {
+      'X-BYOKDock-Request-Id': requestId,
+      ...limitHeaders(softDecision),
+    };
 
     const controller = new AbortController();
     let timedOut = false;
@@ -353,12 +485,20 @@ export function createProxy({
           signal: controller.signal,
         });
       } catch {
-        if (clientGone || res.destroyed) return;
-        if (timedOut) throw timeoutError();
+        if (clientGone || res.destroyed) {
+          recordOnce({ status: 'aborted' });
+          return;
+        }
+        if (timedOut) {
+          recordOnce({ status: 'timeout' });
+          throw timeoutError();
+        }
+        recordOnce({ status: 'error' });
         throw networkError();
       }
 
       if (clientGone || res.destroyed) {
+        recordOnce({ status: 'aborted' });
         try {
           await upstream.body?.cancel?.();
         } catch {
@@ -372,13 +512,21 @@ export function createProxy({
         try {
           text = await upstream.text();
         } catch {
-          if (clientGone || res.destroyed) return;
-          if (timedOut) throw timeoutError();
+          if (clientGone || res.destroyed) {
+            recordOnce({ status: 'aborted' });
+            return;
+          }
+          if (timedOut) {
+            recordOnce({ status: 'timeout' });
+            throw timeoutError();
+          }
+          recordOnce({ status: 'upstream_error' });
           throw brokenError();
         }
         const safeText = redact(text, key);
 
         if (!upstream.ok) {
+          recordOnce({ status: 'error' });
           // 4xx JSON-ошибку провайдера (например, 429) отдаём с его статусом,
           // ключ уже вырезан. 5xx и не-JSON ошибки — 502 без подробностей.
           const parsed = tryParseJson(safeText);
@@ -388,6 +536,7 @@ export function createProxy({
               'Content-Type': 'application/json; charset=utf-8',
               'Content-Length': buf.length,
               'Cache-Control': 'no-store',
+              ...commonHeaders,
             });
             res.end(buf);
             return;
@@ -396,9 +545,17 @@ export function createProxy({
         }
 
         if (upstream.status === 204 || upstream.status === 304) {
-          res.writeHead(upstream.status);
+          recordOnce({ status: 'ok', ...estimateFields(body, '') });
+          res.writeHead(upstream.status, commonHeaders);
           res.end();
           return;
+        }
+        const parsedResponse = tryParseJson(text);
+        const usage = extractUsageFromResponse(parsedResponse);
+        if (usage) {
+          recordOnce({ ...usage, estimated: false, status: 'ok' });
+        } else {
+          recordOnce({ ...estimateFields(body, extractCompletionFromResponse(parsedResponse)), status: 'ok' });
         }
         const contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
         const buf = Buffer.from(safeText, 'utf8');
@@ -406,6 +563,7 @@ export function createProxy({
           'Content-Type': contentType,
           'Content-Length': buf.length,
           'Cache-Control': 'no-store',
+          ...commonHeaders,
         });
         res.end(buf);
         return;
@@ -417,10 +575,18 @@ export function createProxy({
         try {
           text = await upstream.text();
         } catch {
-          if (clientGone || res.destroyed) return;
-          if (timedOut) throw timeoutError();
+          if (clientGone || res.destroyed) {
+            recordOnce({ status: 'aborted' });
+            return;
+          }
+          if (timedOut) {
+            recordOnce({ status: 'timeout' });
+            throw timeoutError();
+          }
+          recordOnce({ status: 'upstream_error' });
           throw brokenError();
         }
+        recordOnce({ status: 'error' });
         const parsed = tryParseJson(redact(text, key));
         if (upstream.status < 500 && parsed !== undefined && parsed !== null && typeof parsed === 'object') {
           if (res.headersSent) return;
@@ -429,6 +595,7 @@ export function createProxy({
             'Content-Type': 'application/json; charset=utf-8',
             'Content-Length': buf.length,
             'Cache-Control': 'no-store',
+            ...commonHeaders,
           });
           res.end(buf);
           return;
@@ -441,29 +608,49 @@ export function createProxy({
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
+        ...commonHeaders,
       });
       if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
       if (!upstream.body) {
+        recordOnce({ ...estimateFields(body, ''), status: 'ok' });
         res.end();
         return;
       }
+
+      const parser = createSseUsageParser();
+      let streamStatus = 'ok';
       try {
         for await (const chunk of upstream.body) {
-          if (res.destroyed) break;
+          if (res.destroyed) {
+            streamStatus = 'aborted';
+            break;
+          }
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           if (!buf.length) continue;
+          parser.feed(buf);
           if (!res.write(buf)) {
             await waitForDrainOrClose(res);
           }
         }
+        if (timedOut) streamStatus = 'timeout';
+        else if (clientGone || res.destroyed) streamStatus = 'aborted';
       } catch {
-        // таймаут/обрыв upstream или отмена клиента — закрываем поток
+        streamStatus = timedOut ? 'timeout' : ((clientGone || res.destroyed) ? 'aborted' : 'upstream_error');
+      }
+      const parsedSse = parser.end();
+      if (parsedSse.usage) {
+        recordOnce({ ...parsedSse.usage, estimated: false, status: streamStatus });
+      } else {
+        recordOnce({ ...estimateFields(body, parsedSse.completionText), status: streamStatus });
       }
       if (!res.writableEnded) res.end();
     } finally {
       clearTimeout(timer);
       res.removeListener('close', onClose);
+      // Если исключение вылетело до recordOnce (например, ошибка сети/таймаут
+      // после fetch), фиксируем запрос как ошибку.
+      if (!recorded) recordOnce({ status: 'error' });
     }
   }
 

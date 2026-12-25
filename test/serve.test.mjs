@@ -229,7 +229,7 @@ test('serve --password-stdin: пароль из stdin, --port работает, 
     assert.equal(info.port, wantedPort);
     const health = await requestJson(`${info.url}/health`);
     assert.equal(health.status, 200);
-    assert.deepEqual(health.json, { ok: true, version: '0.9.0' });
+    assert.deepEqual(health.json, { ok: true, version: '0.10.0' });
 
     const out = serve.stdout();
     const err = serve.stderr();

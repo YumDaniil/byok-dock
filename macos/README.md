@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.9.0)
+# BYOK Dock для macOS (v0.10.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.9.0` (build 9; встроенный сервер и CLI — `0.9.0`)
+- Версия приложения: `0.10.0` (build 10; встроенный сервер и CLI — `0.10.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.9.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.10.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -55,7 +55,7 @@ macos/
 scripts/
   stage-runtime.sh          # официальный Node tar + app files → macos/Resources
   build-macos.sh            # staging → xcodegen → xcodebuild → codesign → проверки → /Applications
-  verify-macos-bundle.sh    # 58 проверок бандла (plutil/codesign/otool/ресурсы)
+  verify-macos-bundle.sh    # 63 проверки бандла (plutil/codesign/otool/ресурсы)
   test-macos-ui.sh          # структурные проверки + NativeThemeSelfTest + AppBridgeSelfTest
   test-macos-integrations.sh # структурные проверки + IntegrationSelfTest (временный HOME)
   test-macos-remote.sh      # структурные проверки SSH-режима + RemoteSelfTest (фейковый ssh)
@@ -590,3 +590,35 @@ TeamSelfTest — 42 PASS, структурные — 30 PASS), `scripts/test-mac
 на 2–3 устройствах и системные уведомления macOS не проверялись/не
 реализованы (только in-app оверлей). Подробности: `docs/v0.9.0.md`,
 `docs/security.md`.
+
+
+## Usage-ledger, лимиты и аналитика v0.10.0
+
+Веб-UI получил раздел **«Аналитика»** (пункт в сайдбаре и `view-analytics`):
+периоды «Сегодня / 7 / 30 / 90 дней», карточки токенов/запросов/доли
+`estimated`, график по времени, таблицы по ключам, устройствам, команде,
+моделям и провайдерам, таблица лимитов с использовано/остатком/сбросом и
+форма настройки лимита (период, лимит, soft/hard, включён). Пустой период и
+«Нет прав на аналитику» показываются текстом. Маски и сырые ключи в DOM не
+выводятся.
+
+Новых команд Swift/JS-моста не добавлено: UI ходит в `GET /api/usage`,
+`GET|POST /api/usage/limits`, `DELETE /api/usage/limits/<keyId>` через
+существующий `api.request` моста `byokdock` (в браузере — `fetch`), а права
+проверяются на Node-сервере. `AppBridge.validateAPIPath` уже разрешает любой
+`/api/*`; `api.request` возвращает JSON без секретов. Встроенный Node-runtime
+бандла получает `usageHome` из `$BYOKDOCK_HOME` (`--password-stdin`), поэтому
+ledger (`usage/*.jsonl`) и `usage-limits.json` лежат рядом с `config.json` и
+`vault.enc`, но отдельно от vault. В `project.yml` добавлено
+`EXTRACT_APP_INTENTS_METADATA: NO` (у приложения нет AppIntents; убирает
+служебное предупреждение `appintentsmetadataprocessor`, сборка — 0 warnings).
+
+Проверено без запуска GUI: `npm test` — 128/128, `npm run check` — без ошибок,
+`scripts/test-macos-ui.sh` — 323 PASS (структура UI/моста + NativeTheme 129 +
+AppBridgeSelfTest 208), `scripts/test-macos-devices.sh` — DeviceSelfTest 155,
+TeamSelfTest 68, структурные 30, `scripts/test-macos-remote.sh` — 192 PASS,
+`scripts/test-macos-integrations.sh` — 349 + 22 PASS, `xcodebuild Release` —
+успешно, 0 предупреждений, `verify-macos-bundle.sh` — 63 PASS для
+`macos/build/BYOK Dock.app` (0.10.0, build 10). Установка в `/Applications`,
+GUI-прогон и снимок `versions/v0.10.0` — за координатором. Подробности:
+`docs/v0.10.0.md`, `docs/security.md`.

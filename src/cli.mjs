@@ -590,6 +590,8 @@ async function cmdServe(args) {
     // team-keys.json при каждом запросе и принимаются наравне с ключом хаба.
     getAuthRecord: () => loadConfig(home),
     getExtraAuthRecords: () => readTeamKeyAuthRecords(home),
+    // v0.10.0: usage-ledger и лимиты — отдельно от vault, в $BYOKDOCK_HOME/usage/.
+    usageHome: home,
     canDeleteProviderDirectly: () => {
       try {
         const team = new TeamStore({ home }).getTeam();

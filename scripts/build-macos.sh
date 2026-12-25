@@ -1,5 +1,5 @@
 #!/bin/bash
-# Сборка и упаковка BYOK Dock.app (v0.9.0) без запуска приложения.
+# Сборка и упаковка BYOK Dock.app (v0.10.0) без запуска приложения.
 #   1) staging официального Node + файлов сервера (scripts/stage-runtime.sh)
 #   2) xcodegen generate
 #   3) xcodebuild Release (arm64, без подписи Xcode)
@@ -20,7 +20,7 @@ PROJECT="$MACOS_DIR/BYOKDock.xcodeproj"
 SCHEME="BYOKDock"
 DERIVED="$BUILD_DIR/DerivedData"
 LOG="$BUILD_DIR/xcodebuild.log"
-VERSION="0.9.0"
+VERSION="0.10.0"
 XCODEGEN="${XCODEGEN:-/opt/homebrew/bin/xcodegen}"
 SKIP_INSTALL="${BYOKDOCK_SKIP_INSTALL:-0}"
 

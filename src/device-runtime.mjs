@@ -1,5 +1,5 @@
 import readline from 'node:readline';
-import { getHome } from './config.mjs';
+import { getHome, VERSION } from './config.mjs';
 import { DeviceController } from './device-controller.mjs';
 import { ChannelError } from './device-channel.mjs';
 
@@ -111,6 +111,7 @@ export function startDeviceRuntime({ input = process.stdin, output = process.std
   const serverController = new StdioServerController(emitEvent);
 
   const controller = new DeviceController({
+    version: VERSION,
     home,
     serverController,
     agentOptions: {},

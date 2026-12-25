@@ -189,6 +189,23 @@ export async function startMockProvider({
 
       if (body?.stream === true) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        if (model.includes('stream-usage')) {
+          const chunks = [
+            'data: {"id":"chatcmpl-mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hel"}}]}\n\n',
+            'data: {"id":"chatcmpl-mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"lo"}}]}\n\n',
+            'data: {"id":"chatcmpl-mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+            'data: {"id":"chatcmpl-mock","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}\n\n',
+            'data: [DONE]\n\n',
+          ];
+          for (let i = 0; i < chunks.length; i += 1) {
+            if (i > 0) await sleep(streamDelayMs);
+            if (res.destroyed) return;
+            res.write(chunks[i]);
+          }
+          res.end();
+          state.streamFinished = true;
+          return;
+        }
         for (let i = 0; i < MOCK_SSE_CHUNKS.length; i += 1) {
           if (i > 0) await sleep(streamDelayMs);
           if (res.destroyed) return;
@@ -196,6 +213,19 @@ export async function startMockProvider({
         }
         res.end();
         state.streamFinished = true;
+        return;
+      }
+
+      if (model.includes('no-usage')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-nousage',
+            object: 'chat.completion',
+            model,
+            choices: [{ index: 0, message: { role: 'assistant', content: 'Ответ без usage' }, finish_reason: 'stop' }],
+          }),
+        );
         return;
       }
 

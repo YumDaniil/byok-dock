@@ -10,7 +10,7 @@
 провайдерами, моделями, Hermes и 18 интеграциями можно из локального веб-интерфейса на
 `http://127.0.0.1:8787/`.
 
-- Версия: **0.9.0** (macOS-приложение и встроенный сервер)
+- Версия: **0.10.0** (macOS-приложение и встроенный сервер)
 - Node.js: **22+**, ESM, **без сторонних runtime-зависимостей**
 - Лицензия: **MIT**
 - Сервер слушает **только `127.0.0.1`** (LAN-доступ — только явным флагом `--lan`)
@@ -77,7 +77,7 @@ byokdock provider list
 
 ```bash
 byokdock serve
-# BYOK Dock 0.9.0 слушает http://127.0.0.1:8787
+# BYOK Dock 0.10.0 слушает http://127.0.0.1:8787
 ```
 
 Другой порт: `byokdock serve --port 9000`. По умолчанию сервер слушает
@@ -92,7 +92,7 @@ byokdock serve
 
 ```bash
 curl http://127.0.0.1:8787/health
-# {"ok":true,"version":"0.9.0"}
+# {"ok":true,"version":"0.10.0"}
 
 export BYOKDOCK_KEY='byokdock_ВАШ_КЛЮЧ'   # ключ, показанный при init
 
@@ -154,7 +154,7 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
 
 | Метод и путь | Авторизация | Назначение |
 |---|---|---|
-| `GET /health` | нет | `{ "ok": true, "version": "0.9.0" }` |
+| `GET /health` | нет | `{ "ok": true, "version": "0.10.0" }` |
 | `GET /v1/models` | `Bearer byokdock_...` | модели из `--models` или `GET <baseUrl>/models` |
 | `POST /v1/chat/completions` | `Bearer byokdock_...` | обычный ответ и SSE (`"stream": true`) |
 
@@ -244,6 +244,7 @@ v0.8.0 нет.
   общается с приложением JSON-строками по pipe (stdin/stdout), не по сети.
 - **CLI:** `byokdock device status|name|team|discover|pair|remote ...`,
   `byokdock device agent ...`, `byokdock device runtime --stdio`.
+  (Лимиты и аналитика v0.10.0 добавляют только HTTP API `/api/usage*` — см. ниже.)
 - **Файлы:** `src/team.mjs`, `src/device-identity.mjs`, `src/device-cert.mjs`,
   `src/device-channel.mjs`, `src/lan-discovery.mjs`, `src/device-pairing.mjs`,
   `src/device-client.mjs`, `src/device-agent.mjs`, `src/device-controller.mjs`,
@@ -303,6 +304,47 @@ LAN-каналу (TLS 1.3 + pin + Ed25519), без интернета. По ум
 передаёт только `DeviceAgentController` в stdin runtime). В UI — карточки
 «BYOK-ключи», «Голосование за удаление», «Синхронизация vault» в «Устройства и
 команда». Подробности и ограничения: [docs/v0.9.0.md](docs/v0.9.0.md).
+
+## Лимиты токенов и аналитика (v0.10.0)
+
+**Usage-ledger** на шлюзе: каждый `POST /v1/chat/completions` (обычный и SSE)
+добавляет запись в `$BYOKDOCK_HOME/usage/usage-YYYY-MM-DD.jsonl` (JSONL, `0600`,
+каталог `0700`, ротация по 4 МБ, хранение 90 дней): время, `requestId`,
+id/маска BYOK-ключа, команда/устройство (если известны), alias/модель/провайдер,
+`prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated`, статус.
+Провайдерский `usage` берётся из ответа; для SSE шлюз запрашивает
+`stream_options.include_usage` и читает финальный usage-chunk. Если `usage`
+нет — токены оцениваются приближённо и помечаются `estimated: true`.
+**Промпты и ответы не сохраняются; сырые ключи в ledger не пишутся.**
+Атрибуция без аккаунтов: ключ хаба и личный BYOK-ключ → устройство; командный
+(общий) ключ → только уровень ключа.
+
+**Лимиты на BYOK-ключ** (`$BYOKDOCK_HOME/usage-limits.json`, `0600`): период
+`day`/`month` (календарный, локальное время; сброс на границе), `tokenLimit`,
+поведение `soft`/`hard`, `enabled`. По умолчанию лимитов нет. Проверка — до
+запроса к провайдеру: `hard` → HTTP 429 `rate_limit_error` (upstream не
+вызывается, стрим не начинается), `soft` → запрос проходит с заголовками
+`X-BYOKDock-Limit-Warning: soft` / `X-BYOKDock-Limit-Used/Limit/Reset`.
+Учёт — после запроса (включая `estimated`); уже начатый запрос не обрывается.
+Повреждённый файл лимитов останавливает запросы (fail closed).
+
+**API** (ключ хаба или BYOK-ключ; права — владелец / основное устройство /
+`keys.view` / `keys.manage`):
+
+| Метод и путь | Назначение |
+|---|---|
+| `GET /api/usage?preset=today\|7d\|30d\|90d` | отчёт: суммы, серии по времени, по ключам/устройствам/команде/моделям/провайдерам, лимиты с остатком |
+| `GET /api/usage?from=ISO&to=ISO` | произвольный период (до 366 дней) |
+| `GET /api/usage/limits` (алиас `/api/limits`) | лимиты с `used`/`remaining`/`resetAt`, список ключей, `canManageLimits` |
+| `POST /api/usage/limits` | создать/изменить лимит `{ keyId, period, tokenLimit, behavior, enabled }` |
+| `DELETE /api/usage/limits/<keyId>` | удалить лимит |
+
+**Раздел «Аналитика»** в веб-UI: период «Сегодня / 7 / 30 / 90 дней», карточки
+токенов/запросов/доли `estimated`, график по времени, таблицы по ключам,
+устройствам, моделям, провайдерам и команде, таблица лимитов с остатком и
+формой настройки; пустой период и сообщение «Нет прав на аналитику».
+JS-мост `byokdock` использует существующий `api.request`; новых команд Swift
+не требуется. Подробности: [docs/v0.10.0.md](docs/v0.10.0.md).
 
 ## Веб-интерфейс (v0.8.0)
 
@@ -527,10 +569,18 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
   удаление ключей — только через прошедшее голосование (прямой `DELETE` в
   команде → 409 `vote_required`); голоса идемпотентны, права проверяются на
   агенте. Подробности: `docs/v0.9.0.md`, `docs/security.md`.
+- **Usage-ledger и лимиты v0.10.0:** `usage/usage-*.jsonl` (`0600`) и
+  `usage-limits.json` (`0600`) лежат отдельно от vault; в ledger только
+  метаданные, id/маска ключа и числа токенов — без промптов, ответов и сырых
+  ключей; `keyMask` не возвращается в API/UI. Права на `/api/usage*`
+  проверяются на сервере (владелец / основное устройство / `keys.view` /
+  `keys.manage`); жёсткий лимит отклоняет запрос до upstream; повреждённый
+  файл лимитов останавливает запросы. Подробности: `docs/v0.10.0.md`,
+  `docs/security.md`.
 - При неверном пароле, подмене или повреждении vault расшифровка отклоняется, а
   файл не перезаписывается.
-- **Не выставляйте порт в интернет.** v0.1 — локальный инструмент без TLS,
-  лимитов и защиты от внешних атак.
+- **Не выставляйте порт в интернет.** v0.1 — локальный инструмент без TLS
+  и защиты от внешних атак.
 
 Подробнее: [docs/security.md](docs/security.md).
 
@@ -538,8 +588,9 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
 
 - Только локальный desktop/ноутбук (от ~900 px); телефонного адаптива и
   мобильных приложений нет.
-- Один ключ хаба; нет ротации по расписанию, fallback, лимитов, квот, биллинга,
-  статистики расходов. `key reset` выпускает новый ключ вручную.
+- Один ключ хаба; нет ротации по расписанию, fallback и биллинга. Лимиты
+  токенов и аналитика расходов появились в v0.10.0 (на BYOK-ключ, без оплаты);
+  `key reset` выпускает новый ключ вручную.
 - Нет нативных адаптеров Anthropic/Gemini, эмбеддингов, изображений, аудио и
   Responses API — только OpenAI-совместимый транспорт `chat/completions`.
 - Нет Docker, systemd/launchd, автозапуска, аккаунтов, синхронизации, хостинга и
@@ -585,9 +636,9 @@ npm run check   # node --check всех .mjs и public/ui.js
 синтетические.
 
 macOS-приложение проверяется отдельно, без запуска GUI и без Keychain:
-`bash scripts/build-macos.sh` (сборка, подпись, 59 проверок бандла),
+`bash scripts/build-macos.sh` (сборка, подпись, 63 проверки бандла),
 `bash scripts/test-macos-ui.sh` (структурные проверки локального UI/моста —
-итого 310 PASS, `NativeThemeSelfTest` — 129 проверок, `AppBridgeSelfTest` —
+итого 323 PASS, `NativeThemeSelfTest` — 129 проверок, `AppBridgeSelfTest` —
 208 проверок моста,
 локальной схемы, офлайн-состояний и `integrations.*`),
 `bash scripts/test-macos-integrations.sh` (`IntegrationSelfTest` — 349 проверок
@@ -599,9 +650,9 @@ macOS-приложение проверяется отдельно, без за�
 ролей/прав/владельца/ключей/голосования/синхронизации через реальный
 Node-runtime на временном HOME) и
 `bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"`.
-Версия macOS-приложения — `0.9.0` (build 9); серверная часть — `0.9.0`
-(`package.json` и `src/config.mjs`), 114 Node-тестов (95 v0.1–v0.8 + 19 новых
-v0.9: `v09-keys`, `v09-votes`, `v09-sync`, `v09-devices`, `v09-server`), плюс
+Версия macOS-приложения — `0.10.0` (build 10); серверная часть — `0.10.0`
+(`package.json` и `src/config.mjs`), 128 Node-тестов (95 v0.1–v0.8 + 19 v0.9
++ 14 новых v0.10: `v010-usage` — 9, `v010-limits` — 5), плюс
 `bash scripts/test-macos-devices.sh` (`DeviceSelfTest` и `TeamSelfTest` на
 временном HOME).
 

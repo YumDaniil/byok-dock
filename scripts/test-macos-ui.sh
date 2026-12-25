@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.9.0:
+# Self-тесты оболочки v0.10.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,7 +34,7 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.9.0 (локальный UI + мост + интеграции + устройства)"
+echo "Структурные проверки оболочки v0.10.0 (локальный UI + мост + интеграции + устройства + аналитика)"
 
 # --- Файлы оболочки ---
 for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
@@ -171,7 +171,7 @@ contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
 contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
 not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
 contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
-contains "index.html: версия 0.9.0" "$UI_DIR/index.html" 'v0.9.0'
+contains "index.html: версия 0.10.0" "$UI_DIR/index.html" 'v0.10.0'
 contains "ui.css: .vote-overlay" "$UICSS" '.vote-overlay {'
 contains "ui.css: .vote-panel" "$UICSS" '.vote-panel {'
 contains "ui.css: .vote-actions" "$UICSS" '.vote-actions {'
@@ -276,7 +276,7 @@ contains "NativeTheme: окно 1000x720" "$THEME" 'windowMinWidth: CGFloat = 10
 INDEX="$UI_DIR/index.html"
 UIJS="$UI_DIR/ui.js"
 UICSS="$UI_DIR/ui.css"
-for needle in 'app-top-safe' 'sidebarKeyState' 'sidebarKeyText' 'logoutBtn' 'sessionStorage' 'data-action="nav" data-view="overview"' 'data-action="nav" data-view="providers"' 'data-action="nav" data-view="models"' 'data-action="nav" data-view="integrations"' 'data-action="nav" data-view="settings"' 'Интеграции' 'integrationsContent'; do
+for needle in 'app-top-safe' 'sidebarKeyState' 'sidebarKeyText' 'logoutBtn' 'sessionStorage' 'data-action="nav" data-view="overview"' 'data-action="nav" data-view="providers"' 'data-action="nav" data-view="models"' 'data-action="nav" data-view="integrations"' 'data-action="nav" data-view="analytics"' 'data-action="nav" data-view="settings"' 'Интеграции' 'Аналитика' 'integrationsContent' 'analyticsContent'; do
   contains "index.html: $needle" "$INDEX" "$needle"
 done
 not_contains_file "index.html: нет старой вкладки Hermes" "$INDEX" 'data-view="hermes"'
@@ -326,6 +326,17 @@ contains "ui.js: bridge integrations.preview" "$UIJS" "bridgeCall('integrations.
 contains "ui.js: bridge integrations.apply" "$UIJS" "bridgeCall('integrations.apply'"
 contains "ui.js: bridge integrations.restore" "$UIJS" "bridgeCall('integrations.restore'"
 contains "ui.js: Hermes sync сохранён" "$UIJS" '/api/hermes/sync'
+# v0.10.0: аналитика токенов и лимиты
+contains "ui.js: loadAnalytics" "$UIJS" 'function loadAnalytics'
+contains "ui.js: renderAnalytics" "$UIJS" 'function renderAnalytics'
+contains "ui.js: лимиты BYOK-ключей" "$UIJS" 'function renderAnalyticsLimitCard'
+contains "ui.js: /api/usage" "$UIJS" '/api/usage?preset='
+contains "ui.js: /api/usage/limits" "$UIJS" '/api/usage/limits'
+contains "ui.js: период аналитики" "$UIJS" 'data-action="analytics-range"'
+contains "ui.js: пустой период" "$UIJS" 'За этот период запросов не было'
+contains "ui.js: нет прав на аналитику" "$UIJS" 'Нет прав на аналитику'
+contains "ui.js: лимит/остаток" "$UIJS" 'Остаток'
+contains "ui.css: аналитика" "$UICSS" '.analytics-stack'
 not_contains_file "ui.js: Claude Code не добавлен" "$UIJS" 'Claude Code'
 not_contains_file "ui.js: Codex CLI не добавлен" "$UIJS" 'Codex CLI'
 not_contains_file "ui.js: нет полноэкранного showLogin" "$UIJS" 'function showLogin'
@@ -344,12 +355,12 @@ contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
 contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
 
 # --- Версии ---
-check "Info.plist: версия 0.9.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.9.0'"
-check "Info.plist: build 9" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '9'"
-check "project.yml: MARKETING_VERSION 0.9.0" bash -c "grep -q 'MARKETING_VERSION: \"0.9.0\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 9" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"9\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.9.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.9.0' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.9.0" bash -c "grep -q '^VERSION=\"0.9.0\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.10.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.10.0'"
+check "Info.plist: build 10" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '10'"
+check "project.yml: MARKETING_VERSION 0.10.0" bash -c "grep -q 'MARKETING_VERSION: \"0.10.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 10" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"10\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.10.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.10.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.10.0" bash -c "grep -q '^VERSION=\"0.10.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'

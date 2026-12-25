@@ -130,7 +130,7 @@ test('e2e: init — права 0700/0600, ключ хаба один раз, в 
   const cfgText = fs.readFileSync(configPath(home), 'utf8');
   const vaultText = fs.readFileSync(vaultPath(home), 'utf8');
   const cfg = JSON.parse(cfgText);
-  assert.equal(cfg.version, '0.9.0');
+  assert.equal(cfg.version, '0.10.0');
   assert.equal(typeof cfg.keyHash, 'string');
   assert.ok(cfg.keyHash.length > 0);
   assert.equal(typeof cfg.keySalt, 'string');
@@ -150,7 +150,7 @@ test('e2e: init — права 0700/0600, ключ хаба один раз, в 
 
   const version = await runCli(['--version'], { env: envBase });
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), '0.9.0');
+  assert.equal(version.stdout.trim(), '0.10.0');
   const help = await runCli(['--help'], { env: envBase });
   assert.equal(help.code, 0);
   assert.match(help.stdout, /byokdock serve/);
@@ -231,7 +231,7 @@ test('e2e: serve — health, models, chat, SSE, key reset, логи без се�
 
   const health = await requestJson(`${base}/health`);
   assert.equal(health.status, 200);
-  assert.deepEqual(health.json, { ok: true, version: '0.9.0' });
+  assert.deepEqual(health.json, { ok: true, version: '0.10.0' });
 
   const noAuth = await requestJson(`${base}/v1/models`);
   assert.equal(noAuth.status, 401);

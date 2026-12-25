@@ -8,6 +8,19 @@ import { extractBearer, verifyHubKey } from './auth.mjs';
 import { createProxy, HttpError, readJsonBody, MAX_BODY_BYTES } from './proxy.mjs';
 import { createRuntime, RuntimeError } from './runtime.mjs';
 import { decorateModelGroups } from './models.mjs';
+import { HUB_KEY_ID, UsageLedger, maskByokKey } from './usage-ledger.mjs';
+import { LimitsStore, UsageLimitError, limitsSnapshot } from './usage-limits.mjs';
+import {
+  UsageReportError,
+  buildUsageReport,
+  parseUsageRange,
+} from './usage-report.mjs';
+import {
+  availableKeys,
+  buildKeyMeta,
+  readUsageContext,
+  resolveUsageAccess,
+} from './usage-access.mjs';
 import {
   HermesSyncError,
   hermesStatus,
@@ -113,6 +126,10 @@ export function createDockServer({
   gatewayPort = DEFAULT_PORT,
   getExtraAuthRecords = null,
   canDeleteProviderDirectly = null,
+  usageHome = null,
+  usageLedger = null,
+  limitsStore = null,
+  now = () => Date.now(),
 } = {}) {
   const rt = runtime || createRuntime({
     config: config || { providers: {} },
@@ -120,7 +137,19 @@ export function createDockServer({
     fetchImpl,
     modelsTimeoutMs,
   });
-  const proxy = createProxy({ runtime: rt, fetchImpl, upstreamTimeoutMs, modelsTimeoutMs });
+  // Usage-ledger и лимиты живут отдельно от vault: $BYOKDOCK_HOME/usage/ и
+  // $BYOKDOCK_HOME/usage-limits.json. Без usageHome — только в памяти процесса.
+  const ledger = usageLedger || new UsageLedger({ home: usageHome, now });
+  const limits = limitsStore || new LimitsStore({ home: usageHome, now });
+  const proxy = createProxy({
+    runtime: rt,
+    fetchImpl,
+    upstreamTimeoutMs,
+    modelsTimeoutMs,
+    ledger,
+    limits,
+    now,
+  });
   const readAuth = typeof getAuthRecord === 'function' ? getAuthRecord : () => authRecord;
   const readExtraAuth = () => {
     if (typeof getExtraAuthRecords !== 'function') return [];
@@ -184,20 +213,72 @@ export function createDockServer({
       record = null;
     }
 
-    /** Проверить Bearer-ключ хаба (или командный/личный BYOK-ключ); вернуть ключ или null. */
+    let contextCache = null;
+    const usageContext = () => {
+      if (contextCache === null) {
+        try {
+          contextCache = usageHome ? readUsageContext(usageHome) : { team: null, localDevice: null, keys: [] };
+        } catch {
+          contextCache = { team: null, localDevice: null, keys: [] };
+        }
+      }
+      return contextCache;
+    };
+
+    /**
+     * Проверить Bearer-ключ хаба (или командный/личный BYOK-ключ).
+     * Возвращает объект с атрибуцией (keyId/keyType/маска/устройство/команда)
+     * или null. Сырой токен нигде, кроме памяти запроса, не сохраняется.
+     */
     const authenticate = () => {
       const token = extractBearer(req.headers.authorization);
       if (!token) return null;
-      if (record && verifyHubKey(token, record)) return token;
+      const ctx = usageContext();
+      const teamId = ctx.team && typeof ctx.team.id === 'string' ? ctx.team.id : null;
+      const deviceNameById = new Map();
+      if (ctx.localDevice) deviceNameById.set(ctx.localDevice.deviceId, ctx.localDevice.name);
+      if (ctx.team && Array.isArray(ctx.team.members)) {
+        for (const member of ctx.team.members) {
+          if (member && typeof member.deviceId === 'string' && typeof member.name === 'string') {
+            deviceNameById.set(member.deviceId, member.name);
+          }
+        }
+      }
+      if (record && verifyHubKey(token, record)) {
+        const local = ctx.localDevice;
+        return {
+          token,
+          keyId: HUB_KEY_ID,
+          keyType: 'hub',
+          keyLabel: 'Ключ хаба',
+          keyMask: maskByokKey(token),
+          deviceId: local ? local.deviceId : null,
+          deviceName: local ? local.name : null,
+          teamId,
+        };
+      }
       for (const extra of readExtraAuth()) {
-        if (extra && verifyHubKey(token, extra)) return token;
+        if (extra && verifyHubKey(token, extra)) {
+          const keyType = extra.type === 'personal' || extra.type === 'team' ? extra.type : 'unknown';
+          const deviceId = keyType === 'personal' && typeof extra.deviceId === 'string' ? extra.deviceId : null;
+          return {
+            token,
+            keyId: typeof extra.keyId === 'string' ? extra.keyId : 'unknown',
+            keyType,
+            keyLabel: typeof extra.label === 'string' ? extra.label : null,
+            keyMask: maskByokKey(token),
+            deviceId,
+            deviceName: deviceId ? (deviceNameById.get(deviceId) || null) : null,
+            teamId,
+          };
+        }
       }
       return null;
     };
 
     const requireAuth = () => {
-      const token = authenticate();
-      if (!token) {
+      const auth = authenticate();
+      if (!auth) {
         sendError(
           res,
           401,
@@ -207,10 +288,143 @@ export function createDockServer({
         );
         return null;
       }
-      return token;
+      return auth;
     };
 
-    const handleApi = async (token) => {
+    const handleApi = async (auth) => {
+      /* ---------------- v0.10.0: аналитика и лимиты ---------------- */
+      const forbidden = (manage) => {
+        sendError(
+          res,
+          403,
+          manage
+            ? 'Недостаточно прав для изменения лимитов: нужно право keys.manage (владелец или основное устройство).'
+            : 'Недостаточно прав для просмотра аналитики: нужно право keys.view (владелец, основное устройство или keys.manage).',
+          'forbidden',
+        );
+      };
+      const limitMetaState = () => {
+        const records = ledger.all();
+        const meta = buildKeyMeta({ home: usageHome, records });
+        const snapshot = limitsSnapshot({ limitsStore: limits, ledger, atMs: now(), keyMeta: meta });
+        const keys = availableKeys({ home: usageHome, ledgerRecords: records, limitsStore: limits });
+        return { meta, snapshot, keys };
+      };
+
+      if (pathname === '/api/usage') {
+        if (method !== 'GET') return methodNotAllowed(res, 'GET');
+        const access = resolveUsageAccess({ home: usageHome, auth, manage: false });
+        if (!access.allowed) {
+          forbidden(false);
+          return;
+        }
+        let range;
+        try {
+          range = parseUsageRange(searchParams, now());
+        } catch (err) {
+          if (err instanceof UsageReportError) {
+            throw new HttpError(err.status, err.message, 'invalid_request_error');
+          }
+          throw err;
+        }
+        const manageAccess = resolveUsageAccess({ home: usageHome, auth, manage: true });
+        const records = ledger.between(range.fromMs, range.toMs);
+        const meta = buildKeyMeta({ home: usageHome, records: ledger.all() });
+        const report = buildUsageReport({
+          records,
+          keyMeta: meta,
+          limits: limitsSnapshot({ limitsStore: limits, ledger, atMs: now(), keyMeta: meta }),
+          availableKeys: availableKeys({ home: usageHome, ledgerRecords: ledger.all(), limitsStore: limits }),
+          range,
+          bucket: range.bucket,
+          nowMs: now(),
+          teamName: access.teamName || null,
+          canManageLimits: manageAccess.allowed,
+        });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      const isLimitsList = pathname === '/api/usage/limits' || pathname === '/api/limits';
+      if (isLimitsList) {
+        const access = resolveUsageAccess({ home: usageHome, auth, manage: false });
+        if (!access.allowed) {
+          forbidden(false);
+          return;
+        }
+        if (method === 'GET') {
+          const manageAccess = resolveUsageAccess({ home: usageHome, auth, manage: true });
+          const state = limitMetaState();
+          sendJson(res, 200, {
+            generatedAt: new Date(now()).toISOString(),
+            limits: state.snapshot,
+            keys: state.keys,
+            capabilities: { canManageLimits: manageAccess.allowed },
+          });
+          return;
+        }
+        if (method === 'POST' || method === 'PUT') {
+          const manageAccess = resolveUsageAccess({ home: usageHome, auth, manage: true });
+          if (!manageAccess.allowed) {
+            forbidden(true);
+            return;
+          }
+          const body = await readJsonBody(req, MAX_BODY_BYTES);
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new HttpError(400, 'Тело запроса должно быть JSON-объектом', 'invalid_request_error');
+          }
+          let saved;
+          try {
+            saved = limits.set(body, { actor: auth.keyId });
+          } catch (err) {
+            if (err instanceof UsageLimitError) throw new HttpError(400, err.message, 'invalid_request_error');
+            throw err;
+          }
+          const state = limitMetaState();
+          sendJson(res, 200, {
+            limit: saved,
+            limits: state.snapshot,
+            keys: state.keys,
+            capabilities: { canManageLimits: true },
+          });
+          return;
+        }
+        return methodNotAllowed(res, 'GET, POST, PUT');
+      }
+
+      const limitsKeyMatch = /^\/api\/usage\/limits\/([^/]+)$/.exec(pathname)
+        || /^\/api\/limits\/([^/]+)$/.exec(pathname);
+      if (limitsKeyMatch) {
+        if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE');
+        const manageAccess = resolveUsageAccess({ home: usageHome, auth, manage: true });
+        if (!manageAccess.allowed) {
+          forbidden(true);
+          return;
+        }
+        let keyId;
+        try {
+          keyId = decodeURIComponent(limitsKeyMatch[1]);
+        } catch {
+          throw new HttpError(400, 'Некорректный keyId в пути', 'invalid_request_error');
+        }
+        let existed;
+        try {
+          existed = limits.remove(keyId);
+        } catch (err) {
+          if (err instanceof UsageLimitError) throw new HttpError(400, err.message, 'invalid_request_error');
+          throw err;
+        }
+        const state = limitMetaState();
+        sendJson(res, 200, {
+          removed: keyId,
+          existed,
+          limits: state.snapshot,
+          keys: state.keys,
+          capabilities: { canManageLimits: true },
+        });
+        return;
+      }
+
       if (pathname === '/api/summary') {
         if (method !== 'GET') return methodNotAllowed(res, 'GET');
         const providers = rt.listProviders();
@@ -324,7 +538,7 @@ export function createDockServer({
           providers,
           hermesHome: hermesHomeFor(),
           prune: body.prune === true,
-          hubKey: token,
+          hubKey: auth.token,
           verifyHubKey: (key) => (record && verifyHubKey(key, record)) || readExtraAuth().some((extra) => extra && verifyHubKey(key, extra)),
           port: gatewayPortFor(),
         });
@@ -369,14 +583,15 @@ export function createDockServer({
       }
 
       if (pathname === '/api' || pathname.startsWith('/api/')) {
-        const token = requireAuth();
-        if (!token) return;
-        await handleApi(token);
+        const auth = requireAuth();
+        if (!auth) return;
+        await handleApi(auth);
         return;
       }
 
       if (pathname === '/v1' || pathname.startsWith('/v1/')) {
-        if (!requireAuth()) return;
+        const auth = requireAuth();
+        if (!auth) return;
 
         if (pathname === '/v1/models') {
           if (method !== 'GET') {
@@ -393,7 +608,7 @@ export function createDockServer({
             sendError(res, 405, 'Метод не поддерживается', 'method_not_allowed', { Allow: 'POST' });
             return;
           }
-          await proxy.handleChat(req, res, logCtx);
+          await proxy.handleChat(req, res, logCtx, { auth });
           return;
         }
 
@@ -402,7 +617,8 @@ export function createDockServer({
       }
 
       if (pathname.startsWith('/p/')) {
-        if (!requireAuth()) return;
+        const auth = requireAuth();
+        if (!auth) return;
         const segments = pathname.split('/');
         const rawAlias = segments[2] || '';
         let alias;
@@ -430,7 +646,7 @@ export function createDockServer({
             sendError(res, 405, 'Метод не поддерживается', 'method_not_allowed', { Allow: 'POST' });
             return;
           }
-          await proxy.handleChat(req, res, logCtx, { forceAlias: alias });
+          await proxy.handleChat(req, res, logCtx, { forceAlias: alias, auth });
           return;
         }
         sendError(res, 404, 'Не найдено', 'not_found_error');
@@ -453,6 +669,8 @@ export function createDockServer({
         const payload = { error: { message: err.message, type: err.type } };
         if (err.fragment) payload.fragment = err.fragment;
         sendJson(res, err.status, payload);
+      } else if (err instanceof UsageLimitError) {
+        sendError(res, 500, err.message, 'server_error');
       } else {
         sendError(res, 500, 'Внутренняя ошибка шлюза', 'server_error');
       }

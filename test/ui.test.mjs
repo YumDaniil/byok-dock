@@ -166,17 +166,19 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.9.0');
+  assert.equal(summary.json.version, '0.10.0');
 });
 
-test('ui: HTML содержит основные экраны и элементы управления (v0.9.0, 18 интеграций + устройства)', () => {
+test('ui: HTML содержит основные экраны и элементы управления (v0.10.0, 18 интеграций + устройства + аналитика)', () => {
   const html = files.html;
-  for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Интеграции', 'Настройки', 'Забыть ключ вкладки', 'app-top-safe']) {
+  for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Интеграции', 'Аналитика', 'Настройки', 'Забыть ключ вкладки', 'app-top-safe']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
-  for (const id of ['app', 'sidebarKeyState', 'sidebarKeyText', 'logoutBtn', 'providerForm', 'providerAlias', 'providerBaseUrl', 'providerModels', 'providerKey', 'providerDrawer', 'modalBackdrop', 'overviewContent', 'providersContent', 'modelsContent', 'integrationsContent', 'settingsContent']) {
+  for (const id of ['app', 'sidebarKeyState', 'sidebarKeyText', 'logoutBtn', 'providerForm', 'providerAlias', 'providerBaseUrl', 'providerModels', 'providerKey', 'providerDrawer', 'modalBackdrop', 'overviewContent', 'providersContent', 'modelsContent', 'integrationsContent', 'analyticsContent', 'settingsContent']) {
     assert.ok(html.includes(`id="${id}"`), `в HTML нет id: ${id}`);
   }
+  assert.ok(html.includes('data-action="nav" data-view="analytics"'), 'в HTML нет nav-кнопки аналитики');
+  assert.ok(html.includes('id="view-analytics"'));
   assert.match(html, /type="password"[^>]*id="providerKey"|id="providerKey"[^>]*type="password"/);
   // Полноэкранного логина больше нет: разделы видны сразу.
   assert.ok(!html.includes('loginScreen'));
@@ -277,9 +279,38 @@ test('ui: HTML содержит основные экраны и элемент�
     'Требовать личный ключ при вступлении',
     'Участники тоже голосуют',
     'Удаление ключа',
+    /* v0.10.0: аналитика токенов и лимиты */
+    'function loadAnalytics',
+    'function renderAnalytics',
+    'function renderAnalyticsLimitCard',
+    'function handleAnalyticsLimitSubmit',
+    "api(`/api/usage?preset=${encodeURIComponent(state.analyticsRange || '7d')}`)",
+    '/api/usage/limits',
+    "data-action=\"analytics-range\"",
+    "data-action=\"analytics-limit-remove\"",
+    'За этот период запросов не было',
+    'Нет прав на аналитику',
+    'Остаток',
+    'Лимиты токенов',
+    'По ключам',
+    'По устройствам',
+    'По моделям',
+    'По провайдерам',
+    'По команде',
+    'По времени',
+    'Оценка (estimated)',
+    'Лимит токенов',
+    'Жёсткий — 429 до запроса',
+    'Мягкий — только предупреждение',
+    'Промпты и ответы не сохраняются',
   ]) {
     assert.ok(files.js.includes(text), `в ui.js нет: ${text}`);
   }
+  // Аналитика экранирует подписи/идентификаторы и не выводит маски/секреты ключей.
+  assert.match(files.js, /esc\(limit\.keyLabel \|\| limit\.keyId\)/);
+  assert.match(files.js, /esc\(item\.keyLabel \|\| item\.keyId\)/);
+  assert.ok(!files.js.includes('limit.keyMask') && !files.js.includes('item.keyMask'), 'аналитика не выводит маски ключей');
+  assert.ok(files.js.includes("ANALYTICS_KEY_TYPE_LABELS"));
   // Оверлей голосования — в index.html, кнопки Да/Нет/Пропустить строятся в ui.js.
   assert.ok(files.html.includes('id="voteOverlay"'));
   assert.ok(files.js.includes('data-choice="yes"') && files.js.includes('data-choice="no"') && files.js.includes('data-choice="skip"'));

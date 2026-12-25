@@ -38,6 +38,11 @@
       title: 'Интеграции',
       subtitle: '18 сервисов: 11 с автонастройкой и 7 с готовыми карточками копирования',
     },
+    analytics: {
+      eyebrow: 'Расход',
+      title: 'Аналитика',
+      subtitle: 'Токены по BYOK-ключам, устройствам, команде, моделям, провайдерам и времени',
+    },
     settings: {
       eyebrow: 'Конфигурация',
       title: 'Настройки',
@@ -282,6 +287,13 @@
     voteBusy: false,
     syncBusy: false,
     secretOnce: null,
+    /* v0.10.0: аналитика токенов и лимиты BYOK-ключей */
+    analytics: null,
+    analyticsRange: '7d',
+    analyticsError: null,
+    analyticsForbidden: false,
+    analyticsBusy: false,
+    analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true },
   };
 
   class ApiError extends Error {
@@ -523,7 +535,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.9.0';
+    return '0.10.0';
   }
 
   function activePortNumber() {
@@ -1039,6 +1051,11 @@
         return;
       }
 
+      if (view === 'analytics') {
+        await loadAnalytics(token, view, silent);
+        return;
+      }
+
       if (view === 'integrations') {
         await loadIntegrations(token, view, silent);
         return;
@@ -1212,6 +1229,421 @@
     renderIntegrations();
   }
 
+  /* ------------------------------------------------------------------ */
+  /* v0.10.0: Аналитика токенов и лимиты BYOK-ключей                    */
+  /* ------------------------------------------------------------------ */
+
+  const ANALYTICS_PRESETS = [
+    ['today', 'Сегодня'],
+    ['7d', '7 дней'],
+    ['30d', '30 дней'],
+    ['90d', '90 дней'],
+  ];
+  const ANALYTICS_KEY_TYPE_LABELS = {
+    hub: 'Ключ хаба',
+    team: 'Командный ключ',
+    personal: 'Личный ключ',
+    unknown: 'Ключ',
+  };
+
+  async function loadAnalytics(token, view, silent) {
+    const canApi = (!isApp || appActiveReady()) && Boolean(state.key);
+    state.analyticsError = null;
+    state.analyticsForbidden = false;
+    if (!canApi) {
+      state.analytics = null;
+      if (isApp && !appActiveReady()) renderOffline(view);
+      else if (!state.key) renderKeyGate(view);
+      updateChrome();
+      return;
+    }
+    state.analyticsBusy = true;
+    try {
+      const data = await api(`/api/usage?preset=${encodeURIComponent(state.analyticsRange || '7d')}`);
+      if (token !== state.loadToken || state.view !== view) return;
+      state.analytics = data && typeof data === 'object' ? data : null;
+      state.lastError = null;
+      const keys = state.analytics && Array.isArray(state.analytics.keys) ? state.analytics.keys : [];
+      if (keys.length && !keys.some((item) => item.keyId === state.analyticsLimit.keyId)) {
+        state.analyticsLimit = { ...state.analyticsLimit, keyId: keys[0].keyId };
+      }
+    } catch (err) {
+      if (token !== state.loadToken || state.view !== view) return;
+      if (err && err.status === 401) return;
+      if (isApp && err && err.status === 0) await refreshStatusSilent();
+      state.analytics = null;
+      state.analyticsForbidden = Boolean(err && err.status === 403);
+      state.analyticsError = err && err.message ? err.message : 'Не удалось загрузить аналитику.';
+      if (!silent && !state.analyticsForbidden) toast(state.analyticsError, 'error');
+    } finally {
+      if (token === state.loadToken) state.analyticsBusy = false;
+    }
+    if (token !== state.loadToken || state.view !== view) return;
+    updateChrome();
+    if (isApp && !appActiveReady()) renderOffline(view);
+    else if (!state.key) renderKeyGate(view);
+    else renderAnalytics();
+  }
+
+  function formatTokenCount(value) {
+    const n = Number(value);
+    const safe = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+    try {
+      return new Intl.NumberFormat('ru-RU').format(safe);
+    } catch {
+      return String(safe);
+    }
+  }
+
+  function formatShortDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    try {
+      return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return d.toISOString().slice(0, 16).replace('T', ' ');
+    }
+  }
+
+  function analyticsTableHtml(title, subtitle, headHtml, rowsHtml) {
+    return `<div class="card table-card analytics-table-card">
+      <div class="list-head">
+        <div>
+          <h3>${esc(title)}</h3>
+          <p class="section-sub">${esc(subtitle)}</p>
+        </div>
+      </div>
+      <div class="table-wrap"><table class="data-table">
+        <thead>${headHtml}</thead>
+        <tbody>${rowsHtml}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  function analyticsHeadHtml() {
+    const buttons = ANALYTICS_PRESETS.map(([value, label]) => (
+      `<button type="button" class="btn btn-small ${state.analyticsRange === value ? 'is-active' : ''}" data-action="analytics-range" data-range="${value}" aria-pressed="${state.analyticsRange === value}">${esc(label)}</button>`
+    )).join('');
+    return `<div class="section-head">
+      <div>
+        <p class="eyebrow">v0.10.0 · токены</p>
+        <h2>Аналитика</h2>
+        <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
+      </div>
+      <div class="section-actions">
+        <div class="segmented analytics-range" role="group" aria-label="Период аналитики">${buttons}</div>
+        <button class="btn btn-small" type="button" data-action="analytics-refresh" ${state.analyticsBusy ? 'disabled' : ''}>Обновить</button>
+      </div>
+    </div>`;
+  }
+
+  function renderAnalyticsLimitCard(report) {
+    const limits = Array.isArray(report.limits) ? report.limits : [];
+    const keys = Array.isArray(report.keys) ? report.keys : [];
+    const canManage = Boolean(report.capabilities && report.capabilities.canManageLimits);
+    const draft = state.analyticsLimit || { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true };
+    let selectedKeyId = draft.keyId;
+    if (!keys.some((item) => item.keyId === selectedKeyId)) {
+      selectedKeyId = keys.length ? keys[0].keyId : selectedKeyId;
+    }
+    const limitRows = limits.map((limit) => {
+      const pct = limit.tokenLimit > 0 ? Math.min(100, Math.round((limit.used / limit.tokenLimit) * 100)) : 0;
+      let statusBadge = '<span class="badge">выключен</span>';
+      if (limit.enabled) {
+        statusBadge = limit.exceeded
+          ? '<span class="badge badge--prune">исчерпан</span>'
+          : '<span class="badge badge--success">в пределах</span>';
+      }
+      const periodText = limit.period === 'month' ? 'месяц' : 'день';
+      const behaviorText = limit.behavior === 'soft' ? 'мягкий' : 'жёсткий';
+      const removeBtn = canManage
+        ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="analytics-limit-remove" data-key-id="${esc(limit.keyId)}">Убрать</button>`
+        : '';
+      return `<tr>
+        <td><strong>${esc(limit.keyLabel || limit.keyId)}</strong><div class="section-sub">${esc(ANALYTICS_KEY_TYPE_LABELS[limit.keyType] || 'Ключ')} · <code>${esc(limit.keyId)}</code></div></td>
+        <td>${esc(periodText)} · ${esc(behaviorText)}</td>
+        <td>${formatTokenCount(limit.tokenLimit)}</td>
+        <td>${formatTokenCount(limit.used)}</td>
+        <td>${formatTokenCount(limit.remaining)}<div class="section-sub">${pct}%</div></td>
+        <td>${statusBadge}<div class="section-sub">сброс ${esc(formatShortDate(limit.resetAt))}</div></td>
+        <td>${removeBtn}</td>
+      </tr>`;
+    }).join('');
+    const tableHtml = limitRows
+      ? `<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Ключ</th><th>Период · поведение</th><th>Лимит</th><th>Использовано</th><th>Остаток</th><th>Статус</th><th aria-label="Действия"></th></tr></thead>
+          <tbody>${limitRows}</tbody>
+        </table></div>`
+      : `<p class="card-text">Лимитов пока нет — по умолчанию расход BYOK-ключей не ограничен.</p>`;
+
+    let formHtml = '';
+    if (canManage) {
+      const keyOptions = keys.map((item) => {
+        const suffix = ANALYTICS_KEY_TYPE_LABELS[item.type] || 'Ключ';
+        const extra = item.revoked ? ' · отозван' : '';
+        return `<option value="${esc(item.keyId)}" ${item.keyId === selectedKeyId ? 'selected' : ''}>${esc(item.label || item.keyId)} · ${esc(suffix)}${esc(extra)}</option>`;
+      }).join('');
+      const period = draft.period === 'month' ? 'month' : 'day';
+      const behavior = draft.behavior === 'soft' ? 'soft' : 'hard';
+      formHtml = `<form id="analyticsLimitForm" class="form analytics-limit-form" novalidate>
+        <div class="field-block">
+          <label class="field" for="analyticsLimitKey"><span>Ключ</span></label>
+          <select id="analyticsLimitKey" class="input" name="keyId">${keyOptions}</select>
+        </div>
+        <div class="field-block">
+          <label class="field" for="analyticsLimitPeriod"><span>Период (сброс по календарю)</span></label>
+          <select id="analyticsLimitPeriod" class="input" name="period">
+            <option value="day" ${period === 'day' ? 'selected' : ''}>День</option>
+            <option value="month" ${period === 'month' ? 'selected' : ''}>Месяц</option>
+          </select>
+        </div>
+        <div class="field-block">
+          <label class="field" for="analyticsLimitValue"><span>Лимит токенов</span></label>
+          <input id="analyticsLimitValue" class="input" name="tokenLimit" type="number" min="1" step="1" inputmode="numeric" placeholder="например, 1000000" value="${esc(draft.tokenLimit)}" required>
+        </div>
+        <div class="field-block">
+          <label class="field" for="analyticsLimitBehavior"><span>Поведение при превышении</span></label>
+          <select id="analyticsLimitBehavior" class="input" name="behavior">
+            <option value="hard" ${behavior === 'hard' ? 'selected' : ''}>Жёсткий — 429 до запроса</option>
+            <option value="soft" ${behavior === 'soft' ? 'selected' : ''}>Мягкий — только предупреждение</option>
+          </select>
+        </div>
+        <div class="field-block analytics-limit-enabled">
+          <label class="field" for="analyticsLimitEnabled"><span>Включён</span></label>
+          <input id="analyticsLimitEnabled" name="enabled" type="checkbox" ${draft.enabled !== false ? 'checked' : ''}>
+          <p class="field-hint">Выключенный лимит сохраняется, но не действует.</p>
+        </div>
+        <p id="analyticsLimitError" class="form-error" role="alert" hidden></p>
+        <div class="drawer-actions analytics-limit-actions">
+          <button class="btn btn-primary btn-small" type="submit" ${state.analyticsBusy ? 'disabled' : ''}>Сохранить лимит</button>
+        </div>
+      </form>`;
+    } else {
+      formHtml = `${calloutHtml('info', '<strong>Только просмотр.</strong> Для изменения лимитов нужно право <code>keys.manage</code> (владелец или основное устройство).', 'info')}`;
+    }
+
+    return `<div class="card card-pad analytics-limit-card">
+      <div class="card-head">
+        <div>
+          <h3>Лимиты токенов</h3>
+          <p class="section-sub">Проверка выполняется до запроса к провайдеру; уже начатый запрос не обрывается. Estimated-токены учитываются.</p>
+        </div>
+        <span class="badge">usage-limits.json</span>
+      </div>
+      ${tableHtml}
+      ${formHtml}
+    </div>`;
+  }
+
+  function renderAnalytics() {
+    const el = $('analyticsContent');
+    if (!el) return;
+    if (state.analyticsForbidden) {
+      el.innerHTML = `${analyticsHeadHtml()}
+        <div class="card card-pad">
+          ${calloutHtml('warning', '<strong>Нет прав на аналитику.</strong> Нужно право <code>keys.view</code> или <code>keys.manage</code> — его выдаёт владелец или основное устройство команды.', 'warning')}
+        </div>`;
+      return;
+    }
+    if (!state.analytics) {
+      if (state.analyticsError) {
+        el.innerHTML = `${analyticsHeadHtml()}
+          <div class="card card-pad">
+            ${calloutHtml('error', `<strong>Не удалось загрузить аналитику.</strong><br>${esc(state.analyticsError)}`, 'error')}
+            <div class="error-actions"><button class="btn" type="button" data-action="analytics-refresh">Повторить</button></div>
+          </div>`;
+        return;
+      }
+      el.innerHTML = `${analyticsHeadHtml()}
+        <div class="card card-pad"><p class="card-text">Загружаем аналитику…</p></div>`;
+      return;
+    }
+    const report = state.analytics;
+    const totals = report.totals || {};
+    const rangeInfo = report.range || {};
+    const parts = [];
+    const rangeLabel = (ANALYTICS_PRESETS.find(([value]) => value === rangeInfo.preset) || [null, rangeInfo.preset || 'период'])[1];
+    const estimatedShare = totals.total_tokens > 0 ? Math.round((totals.estimated_tokens / totals.total_tokens) * 100) : 0;
+    parts.push(`<div class="stats-grid">
+      <div class="card stat-card">
+        <div class="stat-label">Всего токенов</div>
+        <div class="stat-value">${formatTokenCount(totals.total_tokens)}</div>
+        <div class="stat-hint">prompt ${formatTokenCount(totals.prompt_tokens)} · completion ${formatTokenCount(totals.completion_tokens)}</div>
+      </div>
+      <div class="card stat-card">
+        <div class="stat-label">Запросов</div>
+        <div class="stat-value">${formatTokenCount(totals.requests)}</div>
+        <div class="stat-hint">${totals.errors > 0 ? `ошибок и отказов: ${formatTokenCount(totals.errors)}` : 'без ошибок'}</div>
+      </div>
+      <div class="card stat-card">
+        <div class="stat-label">Оценка (estimated)</div>
+        <div class="stat-value">${estimatedShare}%</div>
+        <div class="stat-hint">${formatTokenCount(totals.estimated_tokens)} токенов без usage провайдера</div>
+      </div>
+      <div class="card stat-card">
+        <div class="stat-label">Период</div>
+        <div class="stat-value stat-value--text">${esc(rangeLabel)}</div>
+        <div class="stat-hint">${esc(formatShortDate(rangeInfo.from))} — ${esc(formatShortDate(rangeInfo.to))}</div>
+      </div>
+    </div>`);
+
+    if (!totals.requests) {
+      parts.push(emptyStateHtml({
+        icon: 'models',
+        title: 'За этот период запросов не было',
+        text: 'Запустите модель через /v1/chat/completions — расход появится в аналитике. Лимиты можно настроить ниже.',
+      }));
+    } else {
+      const series = Array.isArray(report.series) ? report.series : [];
+      const maxTokens = Math.max(1, ...series.map((bucket) => Number(bucket.total_tokens) || 0));
+      const bars = series.map((bucket) => {
+        const value = Math.max(0, Number(bucket.total_tokens) || 0);
+        const requests = Number(bucket.requests) || 0;
+        return `<div class="analytics-bar-row">
+          <span class="analytics-bar-label">${esc(bucket.label || '')}</span>
+          <progress class="analytics-bar" max="${maxTokens}" value="${value}" title="${esc(`${bucket.label || ''}: ${formatTokenCount(value)} токенов, запросов ${requests}`)}"></progress>
+          <span class="analytics-bar-value">${formatTokenCount(value)}</span>
+        </div>`;
+      }).join('');
+      parts.push(`<div class="card card-pad analytics-series-card">
+        <div class="card-head">
+          <div>
+            <h3>По времени</h3>
+            <p class="section-sub">${esc(rangeInfo.bucket === 'hour' ? 'По часам' : 'По дням')} · всего ${formatTokenCount(totals.total_tokens)} токенов</p>
+          </div>
+          <span class="badge">${esc(rangeLabel)}</span>
+        </div>
+        <div class="analytics-bars">${bars}</div>
+      </div>`);
+
+      const byKey = Array.isArray(report.byKey) ? report.byKey : [];
+      if (byKey.length) {
+        const rows = byKey.map((item) => `<tr>
+          <td><strong>${esc(item.keyLabel || item.keyId)}</strong><div class="section-sub"><code>${esc(item.keyId)}</code></div></td>
+          <td>${esc(ANALYTICS_KEY_TYPE_LABELS[item.keyType] || 'Ключ')}</td>
+          <td>${esc(item.deviceName || '—')}</td>
+          <td>${formatTokenCount(item.total_tokens)}</td>
+          <td>${formatTokenCount(item.requests)}</td>
+          <td>${formatTokenCount(item.estimated_tokens)}</td>
+        </tr>`).join('');
+        parts.push(`<div class="analytics-grid">
+          ${analyticsTableHtml('По ключам', 'Атрибуция без аккаунтов: BYOK-ключ; общий ключ — только уровень ключа', '<tr><th>Ключ</th><th>Тип</th><th>Устройство</th><th>Токены</th><th>Запросы</th><th>Оценка</th></tr>', rows)}
+        </div>`);
+      }
+
+      const byDevice = Array.isArray(report.byDevice) ? report.byDevice : [];
+      if (byDevice.length) {
+        const rows = byDevice.map((item) => `<tr>
+          <td><strong>${esc(item.deviceName || (item.sharedKey ? 'Общий ключ (без устройства)' : 'Устройство неизвестно'))}</strong>${item.deviceId ? `<div class="section-sub"><code>${esc(item.deviceId)}</code></div>` : ''}</td>
+          <td>${formatTokenCount(item.total_tokens)}</td>
+          <td>${formatTokenCount(item.requests)}</td>
+          <td>${formatTokenCount(item.estimated_tokens)}</td>
+        </tr>`).join('');
+        parts.push(`<div class="analytics-grid">
+          ${analyticsTableHtml('По устройствам', 'Личный ключ и ключ хаба дают устройство; общий командный ключ — без устройства', '<tr><th>Устройство</th><th>Токены</th><th>Запросы</th><th>Оценка</th></tr>', rows)}
+        </div>`);
+      }
+
+      const byModel = Array.isArray(report.byModel) ? report.byModel : [];
+      if (byModel.length) {
+        const rows = byModel.map((item) => `<tr>
+          <td><strong>${esc(item.model || '—')}</strong><div class="section-sub"><code>${esc(item.provider || '')}</code></div></td>
+          <td>${formatTokenCount(item.total_tokens)}</td>
+          <td>${formatTokenCount(item.requests)}</td>
+          <td>${formatTokenCount(item.estimated_tokens)}</td>
+        </tr>`).join('');
+        parts.push(analyticsTableHtml('По моделям', 'Модель и провайдер (alias)', '<tr><th>Модель · провайдер</th><th>Токены</th><th>Запросы</th><th>Оценка</th></tr>', rows));
+      }
+
+      const byProvider = Array.isArray(report.byProvider) ? report.byProvider : [];
+      if (byProvider.length) {
+        const rows = byProvider.map((item) => `<tr>
+          <td><strong>${esc(item.provider || '—')}</strong></td>
+          <td>${formatTokenCount(item.total_tokens)}</td>
+          <td>${formatTokenCount(item.requests)}</td>
+          <td>${formatTokenCount(item.estimated_tokens)}</td>
+        </tr>`).join('');
+        parts.push(analyticsTableHtml('По провайдерам', 'Подключения BYOK Dock (alias)', '<tr><th>Провайдер</th><th>Токены</th><th>Запросы</th><th>Оценка</th></tr>', rows));
+      }
+
+      const byTeam = Array.isArray(report.byTeam) ? report.byTeam : [];
+      if (byTeam.length && byTeam.some((item) => item.teamId)) {
+        const rows = byTeam.filter((item) => item.teamId).map((item) => `<tr>
+          <td><strong>${esc(item.teamName || 'Команда')}</strong><div class="section-sub"><code>${esc(item.teamId)}</code></div></td>
+          <td>${formatTokenCount(item.total_tokens)}</td>
+          <td>${formatTokenCount(item.requests)}</td>
+          <td>${formatTokenCount(item.estimated_tokens)}</td>
+        </tr>`).join('');
+        parts.push(analyticsTableHtml('По команде', 'Все устройства и ключи локальной команды', '<tr><th>Команда</th><th>Токены</th><th>Запросы</th><th>Оценка</th></tr>', rows));
+      }
+    }
+
+    parts.push(renderAnalyticsLimitCard(report));
+    parts.push(calloutHtml('info', 'Ledger хранит только время, id/метку ключа, устройство, модель, провайдер и токены. Промпты, ответы и сырые ключи не записываются.', 'info'));
+    el.innerHTML = `${analyticsHeadHtml()}<div class="analytics-stack">${parts.join('')}</div>`;
+  }
+
+  async function handleAnalyticsLimitSubmit(event) {
+    event.preventDefault();
+    showFormError('analyticsLimitError', '');
+    const keyEl = $('analyticsLimitKey');
+    const periodEl = $('analyticsLimitPeriod');
+    const valueEl = $('analyticsLimitValue');
+    const behaviorEl = $('analyticsLimitBehavior');
+    const enabledEl = $('analyticsLimitEnabled');
+    const keyId = keyEl ? keyEl.value : 'hub';
+    const period = periodEl && periodEl.value === 'month' ? 'month' : 'day';
+    const behavior = behaviorEl && behaviorEl.value === 'soft' ? 'soft' : 'hard';
+    const rawValue = valueEl ? String(valueEl.value || '').trim() : '';
+    if (!/^\d+$/.test(rawValue) || Number(rawValue) < 1) {
+      showFormError('analyticsLimitError', 'Лимит токенов: целое число от 1.');
+      if (valueEl) valueEl.focus();
+      return;
+    }
+    const tokenLimit = Number(rawValue);
+    if (!Number.isSafeInteger(tokenLimit)) {
+      showFormError('analyticsLimitError', 'Слишком большое число.');
+      return;
+    }
+    state.analyticsLimit = {
+      keyId,
+      period,
+      tokenLimit: rawValue,
+      behavior,
+      enabled: enabledEl ? Boolean(enabledEl.checked) : true,
+    };
+    state.analyticsBusy = true;
+    renderAnalytics();
+    try {
+      await api('/api/usage/limits', {
+        method: 'POST',
+        body: { keyId, period, tokenLimit, behavior, enabled: enabledEl ? Boolean(enabledEl.checked) : true },
+      });
+      toast('Лимит сохранён', 'success');
+    } catch (err) {
+      state.analyticsBusy = false;
+      renderAnalytics();
+      showFormError('analyticsLimitError', err && err.message ? err.message : 'Не удалось сохранить лимит.');
+      return;
+    }
+    state.analyticsBusy = false;
+    await loadView('analytics');
+  }
+
+  async function removeAnalyticsLimit(keyId) {
+    if (!keyId) return;
+    state.analyticsBusy = true;
+    renderAnalytics();
+    try {
+      await api(`/api/usage/limits/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
+      toast('Лимит удалён', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось удалить лимит', 'error');
+    }
+    state.analyticsBusy = false;
+    await loadView('analytics');
+  }
+
   function renderViewError(view, message) {
     const el = $(`${view}Content`);
     if (!el) return;
@@ -1270,6 +1702,7 @@
       providers: ['Провайдеры', 'API-ключи провайдеров, base URL и модели.'],
       models: ['Модели', 'Каталог моделей подключённых провайдеров.'],
       integrations: ['Интеграции', 'Подключение сервисов к локальному шлюзу.'],
+      analytics: ['Аналитика', 'Расход токенов по BYOK-ключам, устройствам и моделям.'],
     }[view] || ['Данные', ''];
     return `<div class="section-head">
       <div>
@@ -3213,9 +3646,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.9.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.10.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.9.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.10.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -3427,7 +3860,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.9.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.10.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -4406,7 +4839,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.9.0')}
+          ${localityCardHtml('0.10.0')}
         </div>
       </div>`;
       return;
@@ -4415,7 +4848,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.9.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.10.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -4909,6 +5342,19 @@ hermes config set model.base_url ""</pre>`;
     } else if (action === 'refresh') {
       if (isApp) refreshAppStatus({ force: true });
       if (state.key || isApp) loadView(state.view);
+    } else if (action === 'analytics-range') {
+      const range = actionEl.dataset.range || '7d';
+      if (!ANALYTICS_PRESETS.some(([value]) => value === range)) return;
+      state.analyticsRange = range;
+      state.analytics = null;
+      state.analyticsError = null;
+      state.analyticsForbidden = false;
+      renderAnalytics();
+      loadView('analytics');
+    } else if (action === 'analytics-refresh') {
+      loadView('analytics');
+    } else if (action === 'analytics-limit-remove') {
+      removeAnalyticsLimit(actionEl.dataset.keyId || '');
     } else if (action === 'mode-set') {
       setModeFromUI(actionEl.dataset.mode);
     } else if (action === 'server-start' || action === 'server-retry') {
@@ -5138,6 +5584,7 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'keysPersonalForForm') handleKeysPersonalForSubmit(event);
       else if (form.id === 'voteSettingsForm') handleVoteSettingsSubmit(event);
       else if (form.id === 'voteStartForm') { event.preventDefault(); handleModalConfirm(); }
+      else if (form.id === 'analyticsLimitForm') handleAnalyticsLimitSubmit(event);
     });
 
     document.addEventListener('click', (event) => {

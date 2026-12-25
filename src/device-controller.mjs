@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { VERSION } from './config.mjs';
 import { DeviceAgent } from './device-agent.mjs';
 import { browseDevices, DISCOVERY_PORT } from './lan-discovery.mjs';
 import { pairWithDevice, PairingError } from './device-pairing.mjs';
@@ -14,7 +15,7 @@ import { TeamError, TeamStore, TEAM_LABELS } from './team.mjs';
 export class DeviceController extends EventEmitter {
   constructor({
     home,
-    version = '0.9.0',
+    version = VERSION,
     store = null,
     agentOptions = {},
     serverController = null,

@@ -1,5 +1,62 @@
 # Changelog
 
+## v0.10.0
+
+**Usage-ledger, лимиты токенов на BYOK-ключ и раздел «Аналитика».**
+Каждый `POST /v1/chat/completions` (обычный и SSE) пишет запись в
+`$BYOKDOCK_HOME/usage/usage-YYYY-MM-DD.jsonl` (`0600`, каталог `0700`, ротация
+по 4 МБ, retention 90 дней): время, `requestId`, id/маска BYOK-ключа,
+устройство/команда (если известны), alias/модель/провайдер, `prompt_tokens`,
+`completion_tokens`, `total_tokens`, `estimated`, статус, длительность.
+`usage` берётся из ответа провайдера; для SSE шлюз добавляет
+`stream_options.include_usage: true` и читает финальный usage-chunk; если
+`usage` нет — токены оцениваются приближённо и помечаются `estimated`.
+**Промпты и ответы не сохраняются, сырые ключи в ledger не пишутся.**
+
+**Лимиты на BYOK-ключ** (`usage-limits.json`, `0600`, отдельно от vault):
+период `day`/`month` (календарный, локальное время, автоматический сброс на
+границе), `tokenLimit`, поведение `soft`/`hard`, `enabled`; по умолчанию
+лимитов нет. Проверка до запроса: `hard` → HTTP 429 `rate_limit_error` до
+upstream (обычный и стрим), `soft` → запрос проходит с заголовками
+`X-BYOKDock-Limit-Warning: soft` / `X-BYOKDock-Limit-Used/Limit/Reset`;
+учёт после запроса, `estimated` учитывается; уже начатый запрос не
+обрывается. Повреждённый файл лимитов — fail closed (500). Права: просмотр —
+владелец / `main` / `keys.view` / `keys.manage`; изменение — владелец / `main`
+/ `keys.manage`; без команды — любой принятый ключ.
+
+**API:** `GET /api/usage` (`preset=today|7d|30d|90d` или `from`/`to`, отчёт:
+`totals`, `series`, `byKey`, `byDevice`, `byTeam`, `byModel`, `byProvider`,
+`byStatus`, `limits`, `keys`, `capabilities`), `GET|POST /api/usage/limits`
+(алиас `/api/limits`), `DELETE /api/usage/limits/<keyId>`; всё с auth хаба и
+проверкой прав; в ответах нет секретов, хешей и `keyMask`. Атрибуция без
+аккаунтов: ключ хаба/личный ключ → устройство, общий командный ключ → только
+уровень ключа. **UI:** раздел «Аналитика» (периоды, карточки, график по
+времени, таблицы по ключам/устройствам/команде/моделям/провайдерам, лимиты
+с остатком/сбросом/формой, пустой период, «Нет прав на аналитику»); JS-мост
+`byokdock` использует существующий `api.request` — новых команд Swift нет.
+Версия API-ответа `/health` — `0.10.0`.
+
+Новые файлы: `src/usage-ledger.mjs`, `src/usage-limits.mjs`,
+`src/usage-access.mjs`, `src/usage-report.mjs`, `test/v010-usage.test.mjs`,
+`test/v010-limits.test.mjs`, `docs/v0.10.0.md`. Изменены `src/proxy.mjs`
+(запись ledger, лимиты, SSE usage), `src/server.mjs` (атрибуция ключа,
+`/api/usage*`, права), `src/cli.mjs` (`usageHome`), `src/team-keys.mjs`
+(метаданные в auth-записях), `src/device-*.mjs` (версия из `config.mjs`),
+`public/index.html`, `public/ui.js`, `public/ui.css`, `test/helpers.mjs`
+(mock `no-usage`, `stream-usage`), тесты, скрипты сборки/проверок, README,
+`docs/security.md`, `macos/README.md`, `macos/project.yml` (`0.10.0`, build 10,
+`EXTRACT_APP_INTENTS_METADATA: NO`), `macos/Info.plist`,
+`AppBridge.swift`, `TeamSelfTest.swift`.
+
+Тесты: `npm test` — 128/128 (114 прежних + 14 новых v0.10); `npm run check` —
+без ошибок; `test-macos-ui.sh` — 323 PASS (`NativeThemeSelfTest` 129,
+`AppBridgeSelfTest` 208); `test-macos-devices.sh` — `DeviceSelfTest` 155,
+`TeamSelfTest` 68; `test-macos-remote.sh` — 192 PASS;
+`test-macos-integrations.sh` — 349 + 22 PASS; `xcodebuild Release` — успешно,
+0 предупреждений; `verify-macos-bundle.sh` — 63 PASS для
+`macos/build/BYOK Dock.app` (0.10.0, build 10). Установка в `/Applications`,
+GUI-прогон, commit/push и снимок `versions/v0.10.0` — за координатором.
+
 ## v0.9.0
 
 **Синхронизация vault, командные/личные BYOK-ключи и голосование за удаление.**

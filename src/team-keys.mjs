@@ -103,7 +103,14 @@ export function readTeamKeyAuthRecords(home) {
       try {
         const record = normalizeStoredRecord(raw);
         if (record.revokedAt) continue;
-        out.push({ keyId: record.id, type: record.type, ...record.hash });
+        out.push({
+          keyId: record.id,
+          type: record.type,
+          label: record.label,
+          deviceId: record.deviceId,
+          createdBy: record.createdBy,
+          ...record.hash,
+        });
       } catch {
         // повреждённая запись пропускается, остальные ключи продолжают работать
       }
