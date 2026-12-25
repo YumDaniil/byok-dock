@@ -1,5 +1,85 @@
 # Changelog
 
+## v0.8.0
+
+**Устройства и команда (LAN-MVP).** Удалённые устройства BYOK Dock в
+локальной сети: роли `owner`/`main`/`remote`/`member`, права `server.control`,
+`team.manage`, `keys.view/edit/manage/sync`, `vote.participate`,
+`devices.manage`; владелец выдаёт/забирает любые права, может повысить
+участника выше основного, передаёт владение только основному; «связка» и
+«команда» — только подпись; одно `remote`, много `main`/`member`; участник по
+умолчанию без прав (не видит/не меняет изначальные ключи, не управляет
+сервером, не голосует). Синхронизация состава `team.sync` только от владельца,
+pin сохраняется; отзыв удаляет pin и сбрасывает команду у удалённого.
+
+**LAN-обнаружение** (UDP multicast/broadcast `239.255.42.99:8789`, без
+внешних зависимостей; пакет ≤ 512 байт — только id, имя, версия, порт
+агента, статус; строгая валидация) + ручной адрес. **Спаривание:** одноразовый
+6-значный код (TTL 120 с, 5 попыток), QR `byokdock://pair?...` (PNG через
+CoreImage в macOS-приложении), подтверждение на удалённом (событие/UI),
+scrypt+HMAC+подписи Ed25519, обмен ключами и pin сертификата; повтор кода,
+неверный код, отклонение, истечение, таймаут отклоняются; повторное спаривание
+после смены сертификата обновляет pin и сохраняет роль/права.
+
+**Защищённый канал** только между спаренными устройствами: TLS 1.3 (Node
+`tls`) с самоподписанным P-256 сертификатом, pin = SHA-256(SPKI), взаимная
+аутентификация подписью Ed25519; отдельный LAN-порт агента (8788, не 8787),
+только loopback/частные адреса; кадры JSON ≤ 1 МиБ. RPC: `status`,
+`server.status/start/stop/restart`, `proxy.http`, `team.sync`; права
+проверяются на агенте (`TEAM_FORBIDDEN`/`FORBIDDEN`). Прокси — только UI/API
+(`/`, `/health`, `/index.html`, `/ui.css`, `/ui.js`, `/api/*`) на
+`127.0.0.1` удалённого; `/v1` и опасные пути запрещены; ключи/vault по сети не
+передаются.
+
+**Агент устройства:** `byokdock device agent --allow [--password-stdin]` для
+Linux/CLI (пароль vault только в памяти, `serve` — дочерний процесс на
+loopback) и `byokdock device runtime --stdio` для macOS-приложения (JSON по
+pipe; события `server.control` → локальный `ServerController`, пароль в Node
+не попадает; `pairing.pending` → подтверждение в UI). CLI: `byokdock device
+status|name|team|discover|pair|remote`. Из основного: список устройств, роли, права,
+запуск/стоп/перезапуск удалённого сервера, «Открыть интерфейс» (локальный
+прокси + браузер), отзыв, передача владения.
+
+**UI:** «Настройки → Устройства и команда» (это устройство, имя, ID, роль,
+отпечаток; создание/переименование связки/команды; разрешить управление +
+код/QR/подтверждение; поиск устройств/ручной адрес/спаривание; участники,
+роли, права, передача владения, отзыв; удалённый сервер; предупреждение
+LAN-only) и карточка в «Обзоре». SSH-вкладка сохранена. Браузер/LAN нативный
+мост не получают.
+
+**Мост `byokdock`:** `device.status`, `device.name.set`,
+`device.control.set`, `device.control.code`, `device.discover`, `device.pair`,
+`device.pair.confirm/reject`, `team.create/rename`, `team.role.set`,
+`team.permission.set`, `team.owner.transfer`, `device.revoke`,
+`remote.status|start|stop|restart|open` — белый список и строгая валидация полей
+(`BridgeDeviceParser`), только локальный UI; `remote.open` открывает только
+`http://127.0.0.1:<порт>/`.
+
+Новые файлы: `src/team.mjs`, `src/device-identity.mjs`, `src/device-cert.mjs`,
+`src/device-channel.mjs`, `src/lan-discovery.mjs`, `src/device-pairing.mjs`,
+`src/device-http-path.mjs`, `src/device-client.mjs`, `src/device-agent.mjs`,
+`src/device-controller.mjs`, `src/device-runtime.mjs`, `src/device-cli.mjs`,
+`macos/Sources/BYOKDock/DeviceAgentController.swift`,
+`macos/Tests/DeviceSelfTest.swift`, `macos/Tests/TeamSelfTest.swift`,
+`scripts/test-macos-devices.sh`, `test/team.test.mjs`, `test/device.test.mjs`,
+`docs/v0.8.0.md`. Изменены `src/cli.mjs`, `src/config.mjs`, `package.json`,
+`public/index.html`, `public/ui.js`, `public/ui.css`, `AppBridge.swift`
+(`deviceCommand`, версия), `AppState.swift`, `AppDelegate.swift`,
+`AppBridgeSelfTest.swift`, скрипты сборки/проверок, `test/ui.test.mjs` и
+ожидания версии в `test/*.test.mjs`, README, CHANGELOG, `macos/README.md`,
+`docs/security.md`. Версия — **0.8.0** (build 8).
+
+Проверки: `npm test` — **95/95 pass** (78 прежних + 8 team + 9 device),
+`test/ui.test.mjs` — pass, `bash scripts/test-macos-devices.sh` —
+`DeviceSelfTest` 110 PASS и `TeamSelfTest` 42 PASS (структурные 30 PASS),
+`bash scripts/test-macos-ui.sh` — 281 PASS, `bash scripts/test-macos-remote.sh`
+— 192 PASS, `bash scripts/test-macos-integrations.sh` — 22 PASS,
+`xcodebuild Release` — 0 warnings, `verify-macos-bundle.sh` на
+`macos/build/BYOK Dock.app` — **58 PASS** (0.8.0, build 8). Установка в
+`/Applications` и живое GUI не выполнялись; реальная пара устройств в LAN и
+Linux-агент не проверялись. Полный отчёт и ограничения:
+[docs/v0.8.0.md](docs/v0.8.0.md).
+
 ## v0.7.0
 
 **Раздел «Интеграции»: 18 сервисов.** Вкладка «Hermes» заменена на

@@ -166,10 +166,10 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.3.0');
+  assert.equal(summary.json.version, '0.8.0');
 });
 
-test('ui: HTML содержит основные экраны и элементы управления (v0.7.0, 18 интеграций)', () => {
+test('ui: HTML содержит основные экраны и элементы управления (v0.8.0, 18 интеграций + устройства)', () => {
   const html = files.html;
   for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Интеграции', 'Настройки', 'Забыть ключ вкладки', 'app-top-safe']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
@@ -213,6 +213,42 @@ test('ui: HTML содержит основные экраны и элемент�
     "bridgeCall('integrations.preview'",
     "bridgeCall('integrations.apply'",
     "bridgeCall('integrations.restore'",
+    'Устройства и команда',
+    'Это устройство',
+    'Разрешить управление',
+    'Найти устройства',
+    'Спарить',
+    'Передать владение',
+    'Отозвать',
+    'Открыть интерфейс',
+    'Только локальная сеть',
+    'function deviceSectionHtml',
+    'function deviceControlCardHtml',
+    'function deviceTeamCardHtml',
+    'function deviceRemoteServerCardHtml',
+    'function deviceOverviewCardHtml',
+    'function handleDevicePairSubmit',
+    'data-action="device-control-toggle"',
+    'data-action="device-discover"',
+    'data-action="team-role-set"',
+    'data-action="team-transfer"',
+    'data-action="device-revoke"',
+    'data-action="remote-open"',
+    "bridgeCall('device.status'",
+    "bridgeCall('device.name.set'",
+    "runDeviceCommand('device.control.set'",
+    "bridgeCall('device.discover'",
+    "bridgeCall('device.pair'",
+    "runDeviceCommand(accept ? 'device.pair.confirm'",
+    "bridgeCall('team.create'",
+    "bridgeCall('team.rename'",
+    "runDeviceCommand('team.role.set'",
+    "runDeviceCommand('team.permission.set'",
+    "runDeviceCommand('team.owner.transfer'",
+    "runDeviceCommand('device.revoke'",
+    '`remote.${verb}`',
+    'Ожидаем подтверждения',
+    'LAN-MVP',
   ]) {
     assert.ok(files.js.includes(text), `в ui.js нет: ${text}`);
   }

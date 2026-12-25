@@ -204,6 +204,10 @@ struct AppBridgeSelfTest {
                 recorder.calls.append("logs:\(kind)")
                 recorder.logKind = kind
                 return ["ok": true, "lines": "line 1\nline 2"]
+            },
+            deviceCommand: { request in
+                recorder.calls.append("device.\(request.command)")
+                return ["ok": true, "device": ["name": "Test"], "team": NSNull()]
             }
         )
     }

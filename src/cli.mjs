@@ -24,6 +24,7 @@ import {
   resolveHermesHome,
   syncHermes,
 } from './hermes-sync.mjs';
+import { runDeviceCli } from './device-cli.mjs';
 
 const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совместимый шлюз для ваших API-ключей
 
@@ -39,6 +40,9 @@ const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совмест
                                       --password-stdin — прочитать пароль одной строкой из stdin)
   byokdock hermes-sync [--prune] [--port 8787]
                                       добавить/обновить провайдеров в Hermes
+  byokdock device <команда>           удалённые устройства и команды (LAN-MVP):
+                                      status, name, team, discover, pair, remote,
+                                      agent (headless Linux/CLI), runtime --stdio
   byokdock --version
   byokdock --help
 
@@ -651,6 +655,9 @@ export async function main(argv = process.argv.slice(2)) {
   if (command === 'hermes-sync') {
     await cmdHermesSync(rest);
     return 0;
+  }
+  if (command === 'device') {
+    return runDeviceCli(rest, { readHidden });
   }
   throw new Error(`Неизвестная команда «${command}». Запустите: byokdock --help`);
 }

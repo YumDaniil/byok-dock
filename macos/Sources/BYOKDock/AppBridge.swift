@@ -247,6 +247,7 @@ struct AppBridgeBackend {
     var integrationsStatus: (_ id: String) async throws -> [String: Any]
     var openBrowser: () async -> [String: Any]
     var logs: (_ kind: String) async -> [String: Any]
+    var deviceCommand: (BridgeDeviceRequest) async -> [String: Any]
 }
 
 /// JS-мост `byokdock` между локальным веб-UI (`byokdock://app`) и Swift.
@@ -420,6 +421,10 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 return await backend.logs(kind)
             default:
+                if BridgeDeviceParser.allowedCommands.contains(command) {
+                    let request = try BridgeDeviceParser.parse(payload)
+                    return await backend.deviceCommand(request)
+                }
                 return failure("Неизвестная команда моста: \(command.prefix(40))")
             }
         } catch let error as BridgeCommandError {
@@ -438,7 +443,7 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
 
 enum BridgeSnapshots {
     static func appVersion() -> String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.8.0"
     }
 
     static func appBuild() -> String {
@@ -791,6 +796,38 @@ extension AppBridgeBackend {
                 let joined = tail.joined(separator: "\n")
                 let bounded = joined.count > 60_000 ? String(joined.suffix(60_000)) : joined
                 return ["ok": true, "lines": bounded]
+            },
+            deviceCommand: { request in
+                let reply = await state.deviceAgent.send(
+                    request.command,
+                    params: request.params,
+                    timeout: BridgeDeviceParser.timeout(for: request.command)
+                )
+                if reply["ok"] as? Bool == false { return reply }
+                var out = reply
+                if let control = out["control"] as? [String: Any],
+                   let pairing = control["pairing"] as? [String: Any],
+                   let payload = pairing["qrPayload"] as? String,
+                   let qr = BridgeQR.dataURL(for: payload) {
+                    var updatedPairing = pairing
+                    updatedPairing["qrDataUrl"] = qr
+                    var updatedControl = control
+                    updatedControl["pairing"] = updatedPairing
+                    out["control"] = updatedControl
+                }
+                if request.command == "remote.open" {
+                    guard let urlString = out["url"] as? String,
+                          let url = URL(string: urlString),
+                          url.scheme == "http",
+                          url.host == "127.0.0.1",
+                          let port = url.port,
+                          ServerConfig.validate(port: port) else {
+                        return BridgeSnapshots.error("Прокси удалённого устройства вернул недопустимый адрес.")
+                    }
+                    NSWorkspace.shared.open(url)
+                    out["opened"] = true
+                }
+                return out
             }
         )
     }

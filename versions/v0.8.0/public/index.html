@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-accent="neutral">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>BYOK Dock — локальный пульт ключей</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23121417'/%3E%3Ccircle cx='12' cy='15' r='3.4' fill='none' stroke='%23f4f4f5' stroke-width='2'/%3E%3Cpath d='M15.4 15H25v3.2h-2.4V21h-2.6v-2.8h-4.6' fill='none' stroke='%23f4f4f5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="ui.css">
+  <script src="ui.js" defer></script>
+</head>
+<body>
+
+  <!-- Верхняя зона под нативные traffic lights (CSS --app-top-safe; 0 в браузере) -->
+  <div class="app-top-safe" aria-hidden="true"></div>
+
+  <!-- Приложение: разделы видны сразу, без полноэкранного входа -->
+  <div id="app" class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" focusable="false">
+            <rect x="2.5" y="2.5" width="27" height="27" rx="8" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="12" cy="15" r="3.4" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M15.4 15H25v3.2h-2.4V21h-2.6v-2.8h-4.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">BYOK Dock</span>
+          <span class="brand-tag">local key dock</span>
+        </span>
+      </div>
+
+      <nav class="nav" aria-label="Разделы BYOK Dock">
+        <button class="nav-item" type="button" data-action="nav" data-view="overview" aria-current="page">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>
+          <span>Обзор</span>
+        </button>
+        <button class="nav-item" type="button" data-action="nav" data-view="providers">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8.5" cy="12" r="3.2"/><path d="M11.7 12H21v3h-2.2v2.4h-2.6V15h-4.5"/></svg>
+          <span>Провайдеры</span>
+        </button>
+        <button class="nav-item" type="button" data-action="nav" data-view="models">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16M4 12h16M4 17.5h10"/><circle cx="18.5" cy="17.5" r="1.8"/></svg>
+          <span>Модели</span>
+        </button>
+        <button class="nav-item" type="button" data-action="nav" data-view="integrations">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>
+          <span>Интеграции</span>
+        </button>
+        <button class="nav-item" type="button" data-action="nav" data-view="settings">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h2M10 12h10M4 17h7M15 17h5"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="13" cy="17" r="2"/></svg>
+          <span>Настройки</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="gateway-card" id="sidebarGateway" aria-live="polite">
+          <span class="status-dot" id="sidebarDot"></span>
+          <div class="gateway-text">
+            <strong id="sidebarStatus">Проверяем шлюз</strong>
+            <span id="sidebarVersion">v0.8.0 · 127.0.0.1</span>
+          </div>
+        </div>
+        <div class="sidebar-key" id="sidebarKeyState">
+          <span class="status-dot" id="sidebarKeyDot"></span>
+          <span id="sidebarKeyText">Ключ не введён</span>
+        </div>
+        <p class="sidebar-note">Ключ хаба хранится только в <code>sessionStorage</code> этой вкладки.</p>
+        <button class="btn btn-ghost sidebar-logout" id="logoutBtn" type="button" data-action="logout" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/></svg>
+          <span>Забыть ключ вкладки</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <p class="eyebrow" id="pageEyebrow">Пульт управления</p>
+          <h1 id="pageTitle">Обзор</h1>
+          <p class="page-subtitle" id="pageSubtitle">Состояние шлюза и подключённых провайдеров</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="status-chip" id="topStatus" aria-live="polite">
+            <span class="status-dot" id="topDot"></span>
+            <span id="topStatusText">Проверяем…</span>
+          </span>
+          <button class="icon-btn" type="button" data-action="refresh" title="Обновить данные" aria-label="Обновить данные">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="globalHint" class="hint-bar" hidden></div>
+
+      <section class="view" id="view-overview" data-view="overview" aria-labelledby="pageTitle">
+        <div id="overviewContent"></div>
+      </section>
+      <section class="view" id="view-providers" data-view="providers" hidden>
+        <div id="providersContent"></div>
+      </section>
+      <section class="view" id="view-models" data-view="models" hidden>
+        <div id="modelsContent"></div>
+      </section>
+      <section class="view" id="view-integrations" data-view="integrations" hidden>
+        <div id="integrationsContent"></div>
+      </section>
+      <section class="view" id="view-settings" data-view="settings" hidden>
+        <div id="settingsContent"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Drawer добавления провайдера -->
+  <div class="backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+  <aside class="drawer" id="providerDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <p class="eyebrow">Провайдер</p>
+        <h2 id="drawerTitle">Добавить API key</h2>
+      </div>
+      <button class="icon-btn" type="button" data-action="close-drawer" aria-label="Закрыть">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <form id="providerForm" class="form drawer-body" novalidate>
+      <div class="field-block">
+        <label class="field" for="providerAlias"><span>Alias</span></label>
+        <input id="providerAlias" class="input" name="alias" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="commandcode" required>
+        <p class="field-hint">Строчные латинские буквы, цифры, «-» и «_», до 32 символов. Несколько alias могут указывать на одного провайдера.</p>
+      </div>
+      <div class="field-block">
+        <label class="field" for="providerBaseUrl"><span>Base URL</span></label>
+        <input id="providerBaseUrl" class="input" name="baseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="http(s)://api.example.com/v1" required>
+        <p class="field-hint">Префикс, к которому шлюз добавляет <code>/chat/completions</code> и <code>/models</code>.</p>
+      </div>
+      <div class="field-block">
+        <label class="field" for="providerModels"><span>Models <em class="optional">— через запятую или пусто</em></span></label>
+        <input id="providerModels" class="input" name="models" type="text" autocomplete="off" spellcheck="false" placeholder="deepseek-chat, deepseek-reasoner">
+        <p class="field-hint">Если оставить пустым, шлюз запросит список model у провайдера.</p>
+      </div>
+      <div class="field-block">
+        <label class="field" for="providerKey"><span>API key</span></label>
+        <input id="providerKey" class="input" name="apiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="sk-..." required>
+        <p class="field-hint">Ключ шифруется на этом компьютере и после сохранения показывается только маской.</p>
+      </div>
+      <p id="providerFormError" class="form-error" role="alert" hidden></p>
+      <div class="drawer-actions">
+        <button class="btn btn-ghost" type="button" data-action="close-drawer">Отмена</button>
+        <button class="btn btn-primary" id="providerSubmit" type="submit">Добавить провайдера</button>
+      </div>
+    </form>
+  </aside>
+
+  <!-- Модалка подтверждения -->
+  <div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <h2 id="modalTitle">Подтвердите действие</h2>
+      <div id="modalBody" class="modal-body"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" data-action="modal-cancel">Отмена</button>
+        <button class="btn btn-primary" id="modalConfirm" type="button" data-action="modal-confirm">Подтвердить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+</body>
+</html>

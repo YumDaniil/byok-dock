@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AppState.shared.isFullQuit = true
                 AppState.shared.server.terminateNow()
                 AppState.shared.remote.terminateNow()
+                AppState.shared.deviceAgent.terminateNow()
             }
         }
         notificationObservers.append(workspaceToken)
@@ -77,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         AppState.shared.server.terminateNow()
         AppState.shared.remote.terminateNow()
+        AppState.shared.deviceAgent.terminateNow()
     }
 
     // MARK: Single instance

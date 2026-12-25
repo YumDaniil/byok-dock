@@ -25,6 +25,7 @@ final class AppState: NSObject {
     let settings: AppSettings
     let server: ServerController
     let remote: RemoteServerController
+    let deviceAgent: DeviceAgentController
     let themeSync: ThemeSync
     let mainWindowDelegate = MainWindowDelegate()
 
@@ -38,8 +39,10 @@ final class AppState: NSObject {
         settings = AppSettings()
         server = ServerController(settings: settings)
         remote = RemoteServerController()
+        deviceAgent = DeviceAgentController()
         themeSync = ThemeSync.shared
         super.init()
+        deviceAgent.attach(state: self)
 
         themeSync.$theme
             .receive(on: RunLoop.main)
@@ -165,6 +168,7 @@ final class AppState: NSObject {
             await server.stop()
             await remote.disconnect()
             remote.terminateNow()
+            deviceAgent.terminateNow()
             isFullQuit = true
             NSApp.terminate(nil)
         }

@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.7.0)
+# BYOK Dock для macOS (v0.8.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.7.0` (build 7; встроенный сервер не менялся — `0.3.0`)
+- Версия приложения: `0.8.0` (build 8; встроенный сервер и CLI — `0.8.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.7.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.8.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -31,7 +31,8 @@ macos/
     RootView.swift          # только WebContentView + WindowAccessor
     WebView.swift           # WKWebView: byokdock://app, мост, тема, drag-зона, навигация
     LocalUISchemeHandler.swift # WKURLSchemeHandler: белый список public, MIME, CSP, 404
-    AppBridge.swift         # JS-мост byokdock: команды, валидация, снимки, прокси API
+    AppBridge.swift         # JS-мост byokdock: команды, валидация, снимки, прокси API, deviceCommand
+    DeviceAgentController.swift # устройства v0.8.0: BridgeDeviceParser (19 команд), QR (CoreImage), stdio-runtime агента, server.control
     NativeTheme.swift       # токены темы/акцентов (ui.css), геометрия, JS-мост-спецификация
     ThemeSync.swift         # синхронизация темы/акцента с окном (WKScriptMessageHandler)
     MenuBarController.swift # минимальное меню: открыть, статус, выйти полностью
@@ -47,15 +48,18 @@ macos/
     RemoteSelfTest.swift    # Swift self-тесты SSH-режима с фейковым ssh
     AppBridgeSelfTest.swift # Swift self-тесты моста, локальной схемы, офлайн-состояний, integrations.*
     IntegrationSelfTest.swift # Swift self-тесты 10 auto-писателей на временном HOME
+    DeviceSelfTest.swift    # Swift self-тесты парсера/QR/маршрутизации команд устройств
+    TeamSelfTest.swift      # Swift self-тесты ролей/прав через Node-runtime на временном HOME
   Resources/
     AppIcon.icns            # иконка (генерируется scripts/make-macos-icon.swift)
 scripts/
   stage-runtime.sh          # официальный Node tar + app files → macos/Resources
   build-macos.sh            # staging → xcodegen → xcodebuild → codesign → проверки → /Applications
-  verify-macos-bundle.sh    # 44 проверки бандла (plutil/codesign/otool/ресурсы)
+  verify-macos-bundle.sh    # 58 проверок бандла (plutil/codesign/otool/ресурсы)
   test-macos-ui.sh          # структурные проверки + NativeThemeSelfTest + AppBridgeSelfTest
   test-macos-integrations.sh # структурные проверки + IntegrationSelfTest (временный HOME)
   test-macos-remote.sh      # структурные проверки SSH-режима + RemoteSelfTest (фейковый ssh)
+  test-macos-devices.sh     # структурные проверки устройств + DeviceSelfTest + TeamSelfTest (temp HOME)
   make-macos-icon.swift     # генератор иконки 1024×1024
 ```
 
@@ -502,9 +506,10 @@ GUI не запускался, `.app` не открывался, Keychain и р�
   `codesign --verify --strict Contents/Resources/node`; при необходимости
   пересобрать staging (`stage-runtime.sh` подпишет Node ad-hoc только если
   официальная подпись недействительна).
-- Blocker’ов сборки/подписи/ATS не возникло: 44 проверки бандла пройдены для
-  `macos/build/BYOK Dock.app` (v0.7.0); установка в `/Applications` не
-  выполнялась (координатор).
+- Blocker’ов сборки/подписи/ATS не возникло: 58 проверок бандла пройдены для
+  `macos/build/BYOK Dock.app` (v0.8.0, build 8; `xcodebuild Release` — 0
+  Swift-предупреждений); установка в `/Applications` не выполнялась
+  (координатор).
 
 ## Интеграции v0.7.0
 
@@ -520,5 +525,32 @@ allowlist id, symlink за пределы HOME запрещён. Мост доп
 `byokdock://app` или `file`-origin `index.html` из public бандла); браузер/LAN
 их не имеют. Ключ не логируется и не возвращается в ответах. Подробности:
 `docs/v0.7.0.md`, `docs/security.md`. Проверки: `scripts/test-macos-integrations.sh`
-(349 проверок на временном HOME), `scripts/test-macos-ui.sh` (248 PASS),
-`xcodebuild Release` без Swift-предупреждений, `verify-macos-bundle.sh` (44 PASS).
+(349 проверок на временном HOME), `scripts/test-macos-ui.sh` (281 PASS),
+`scripts/test-macos-devices.sh` (DeviceSelfTest — 110 PASS, TeamSelfTest —
+42 PASS, структурные — 30 PASS), `xcodebuild Release` без
+Swift-предупреждений, `verify-macos-bundle.sh` (58 PASS для v0.8.0).
+
+## Устройства и команда v0.8.0 (LAN-MVP)
+
+В приложении появился раздел «Настройки → Устройства и команда» и карточка
+статуса в «Обзоре». Удалённое устройство BYOK Dock (macOS/Linux, headless-агент
+`byokdock device agent --allow`) спаривается по одноразовому 6-значному коду
+(120 с, 5 попыток), QR (`byokdock://pair?...`, PNG генерируется CoreImage) и
+подтверждению на удалённом. Канал — TLS 1.3 с самоподписанным сертификатом
+устройства, pin = SHA-256(SPKI), взаимная подпись Ed25519; отдельный LAN-порт
+агента (по умолчанию 8788, не 8787), только loopback/частные адреса. В открытом
+пакете discovery (UDP 8789) нет секретов. Мост `byokdock` дополнен командами
+`device.*`, `team.*`, `remote.*` с белым списком и строгой валидацией
+(`BridgeDeviceParser`); они доступны только локальному UI приложения, браузер и
+LAN мост не получают. `DeviceAgentController` запускает Node-runtime
+`byokdock device runtime --stdio` (JSON по pipe) и обрабатывает события
+`server.control` через локальный `ServerController` (пароль vault в Node не
+попадает) и `pairing.pending` (подтверждение в UI). `remote.open` открывает
+только `http://127.0.0.1:<порт>/`.
+
+Локально проверено: `scripts/test-macos-devices.sh` (DeviceSelfTest — 110 PASS,
+TeamSelfTest — 42 PASS, структурные — 30 PASS), `scripts/test-macos-ui.sh`
+(281 PASS), `scripts/test-macos-remote.sh` (192 PASS),
+`scripts/test-macos-integrations.sh` (22 PASS). Реальная пара устройств в LAN,
+живое GUI и Linux-агент не проверялись; установка в `/Applications` — на
+координаторе. Подробности и ограничения: `docs/v0.8.0.md`, `docs/security.md`.

@@ -88,7 +88,7 @@ test('auth: HTTP 401 без ключа/с неверным ключом, 200 с 
   try {
     const health = await requestJson(`${gateway.url}/health`);
     assert.equal(health.status, 200);
-    assert.deepEqual(health.json, { ok: true, version: '0.3.0' });
+    assert.deepEqual(health.json, { ok: true, version: '0.8.0' });
 
     for (const headers of [{}, { Authorization: 'Bearer wrong' }, { Authorization: 'Basic abc' }]) {
       const res = await requestJson(`${gateway.url}/v1/models`, { headers });

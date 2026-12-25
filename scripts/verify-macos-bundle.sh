@@ -5,7 +5,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$ROOT/macos/build/BYOK Dock.app}"
-EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.7.0}"
+EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.8.0}"
 EXPECTED_BUNDLE_ID="ru.byokdock.app"
 EXPECTED_DISPLAY_NAME="BYOK Dock"
 EXPECTED_NODE_VERSION="v${BYOKDOCK_NODE_VERSION:-26.13.0}"
@@ -104,6 +104,18 @@ for rel in \
   "app/src/runtime.mjs" \
   "app/src/vault.mjs" \
   "app/src/hermes-sync.mjs" \
+  "app/src/team.mjs" \
+  "app/src/device-identity.mjs" \
+  "app/src/device-cert.mjs" \
+  "app/src/device-channel.mjs" \
+  "app/src/lan-discovery.mjs" \
+  "app/src/device-pairing.mjs" \
+  "app/src/device-client.mjs" \
+  "app/src/device-agent.mjs" \
+  "app/src/device-controller.mjs" \
+  "app/src/device-runtime.mjs" \
+  "app/src/device-cli.mjs" \
+  "app/src/device-http-path.mjs" \
   "app/public/index.html" \
   "app/public/ui.css" \
   "app/public/ui.js" \
@@ -141,6 +153,8 @@ if [ -x "$NODE" ]; then
   if [ "$NODE_VER" = "$EXPECTED_NODE_VERSION" ]; then pass "встроенный Node запускается без Homebrew окружения: $NODE_VER"; else fail "встроенный Node: '$NODE_VER' (ожидалось $EXPECTED_NODE_VERSION)"; fi
   if env -i HOME="$HOME" PATH=/usr/bin:/bin "$NODE" --check "$RES/app/bin/byokdock.mjs" >/dev/null 2>&1; then pass "node --check app/bin/byokdock.mjs"; else fail "node --check app/bin/byokdock.mjs"; fi
   if env -i HOME="$HOME" PATH=/usr/bin:/bin "$NODE" --check "$RES/app/src/server.mjs" >/dev/null 2>&1; then pass "node --check app/src/server.mjs"; else fail "node --check app/src/server.mjs"; fi
+  if env -i HOME="$HOME" PATH=/usr/bin:/bin "$NODE" --check "$RES/app/src/device-agent.mjs" >/dev/null 2>&1; then pass "node --check app/src/device-agent.mjs"; else fail "node --check app/src/device-agent.mjs"; fi
+  if env -i HOME="$HOME" PATH=/usr/bin:/bin "$NODE" --check "$RES/app/src/device-runtime.mjs" >/dev/null 2>&1; then pass "node --check app/src/device-runtime.mjs"; else fail "node --check app/src/device-runtime.mjs"; fi
 fi
 
 SIZE="$(du -sh "$APP" | awk '{print $1}')"

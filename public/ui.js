@@ -41,7 +41,7 @@
     settings: {
       eyebrow: 'Конфигурация',
       title: 'Настройки',
-      subtitle: 'Оформление, сервер, SSH и локальная безопасность',
+      subtitle: 'Оформление, сервер, SSH, устройства и локальная безопасность',
     },
   };
 
@@ -191,6 +191,26 @@
     },
   ];
 
+  /* Устройства и команда v0.8.0: подписи ролей и прав (как в Node team.mjs). */
+  const DEVICE_ROLE_LABELS = {
+    owner: 'Устройство владельца',
+    main: 'Основное устройство',
+    remote: 'Удалённое устройство',
+    member: 'Устройство участника',
+  };
+  const DEVICE_PERMISSION_LABELS = {
+    'server.control': 'Управление сервером',
+    'team.manage': 'Управление составом',
+    'keys.view': 'Просмотр ключей',
+    'keys.edit': 'Изменение ключей',
+    'keys.manage': 'Управление ключами',
+    'keys.sync': 'Синхронизация vault',
+    'vote.participate': 'Голосование',
+    'devices.manage': 'Управление устройствами',
+  };
+  const DEVICE_PERMISSIONS = Object.keys(DEVICE_PERMISSION_LABELS);
+  const DEVICE_STATUS_LABELS = { ready: 'готов', disabled: 'управление выкл.', starting: 'запуск…' };
+
   const state = {
     key: null,
     view: 'overview',
@@ -241,6 +261,19 @@
     integrationRestoreResults: {},
     integrationDisplayState: {},
     integrationModelChoice: {},
+    /* v0.8.0: устройства и команда (LAN) */
+    deviceStatus: null,
+    deviceStatusError: null,
+    deviceBusy: {},
+    deviceDiscover: null,
+    deviceDiscoverError: null,
+    deviceDiscoverBusy: false,
+    remoteDeviceStatus: null,
+    deviceNameDraft: null,
+    teamDraft: null,
+    pairDraft: null,
+    devicePairError: null,
+    deviceTimer: null,
   };
 
   class ApiError extends Error {
@@ -482,7 +515,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.7.0';
+    return '0.8.0';
   }
 
   function activePortNumber() {
@@ -979,6 +1012,7 @@
       if (view === 'settings') {
         if (isApp) {
           await loadAppSettings(token, view, silent);
+          refreshDeviceStatus();
           return;
         }
         renderSettings();
@@ -1013,6 +1047,7 @@
           renderOffline(view);
         }
         updateChrome();
+        refreshDeviceStatus();
         return;
       }
 
@@ -1023,6 +1058,7 @@
           state.providers = [];
           state.providersLoaded = false;
           renderOverview();
+          refreshDeviceStatus();
         } else {
           renderKeyGate(view);
         }
@@ -1044,6 +1080,7 @@
         state.lastError = null;
         updateChrome();
         renderOverview();
+        refreshDeviceStatus();
       } else if (view === 'providers') {
         const [providersRes, summary] = await Promise.all([api('/api/providers'), api('/api/summary')]);
         if (token !== state.loadToken || state.view !== view) return;
@@ -1596,7 +1633,7 @@
     const el = $('overviewContent');
     if (!el) return;
     if (isApp) {
-      const parts = [serverPanelHtml()];
+      const parts = [serverPanelHtml(), deviceOverviewCardHtml()];
       if (!appActiveReady()) {
         el.innerHTML = `<div class="overview-stack">${parts.join('')}</div>`;
         return;
@@ -3155,9 +3192,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.7.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.8.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.7.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.8.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -3218,6 +3255,598 @@ hermes config set model.base_url ""</pre>`;
     </div>`;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Устройства и команда (v0.8.0, LAN-MVP)                             */
+  /* ------------------------------------------------------------------ */
+
+  function deviceRemoteMember(ds) {
+    const team = ds && ds.team ? ds.team : null;
+    if (!team || !team.remoteDeviceId) return null;
+    return team.members.find((m) => m.deviceId === team.remoteDeviceId) || null;
+  }
+
+  async function refreshRemoteDeviceStatus() {
+    const ds = state.deviceStatus;
+    const remote = deviceRemoteMember(ds);
+    if (!isApp || !ds || !ds.device || !remote || remote.revoked) {
+      state.remoteDeviceStatus = null;
+      return null;
+    }
+    if (remote.isLocal) {
+      state.remoteDeviceStatus = { online: true, local: true, server: ds.server || {} };
+      return state.remoteDeviceStatus;
+    }
+    try {
+      const reply = await bridgeCall('remote.status');
+      state.remoteDeviceStatus = reply && typeof reply === 'object' ? reply : { online: false };
+    } catch (err) {
+      state.remoteDeviceStatus = { online: false, message: err && err.message ? err.message : 'Удалённое устройство недоступно' };
+    }
+    return state.remoteDeviceStatus;
+  }
+
+  async function refreshDeviceStatus({ force = false } = {}) {
+    if (!isApp) return null;
+    const before = JSON.stringify([state.deviceStatus, state.remoteDeviceStatus, state.deviceStatusError]);
+    let next = null;
+    let error = null;
+    try {
+      next = await bridgeCall('device.status');
+    } catch (err) {
+      error = err && err.message ? err.message : 'Модуль устройств недоступен.';
+    }
+    if (next) {
+      state.deviceStatus = next;
+      state.deviceStatusError = null;
+      await refreshRemoteDeviceStatus();
+    } else {
+      state.deviceStatusError = error;
+      state.remoteDeviceStatus = null;
+    }
+    const after = JSON.stringify([state.deviceStatus, state.remoteDeviceStatus, state.deviceStatusError]);
+    if (force || before !== after) {
+      const active = document.activeElement;
+      const typing = active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+      if (state.view === 'settings') {
+        if (force || !typing) renderSettings();
+      } else if (state.view === 'overview') {
+        renderOverview();
+      }
+    }
+    return state.deviceStatus;
+  }
+
+  function startDevicePolling() {
+    if (!isApp || state.deviceTimer) return;
+    state.deviceTimer = setInterval(() => {
+      if (state.view === 'settings' || state.view === 'overview') refreshDeviceStatus();
+    }, 5000);
+  }
+
+  function deviceNameValue(ds) {
+    if (state.deviceNameDraft !== null) return state.deviceNameDraft;
+    return ds && ds.device ? ds.device.name : '';
+  }
+
+  function teamDraftValue() {
+    if (!state.teamDraft) state.teamDraft = { label: 'связка', name: '' };
+    return state.teamDraft;
+  }
+
+  function pairDraftValue() {
+    if (!state.pairDraft) state.pairDraft = { host: '', port: '8788', code: '', role: 'remote' };
+    return state.pairDraft;
+  }
+
+  function roleLabel(role) {
+    return DEVICE_ROLE_LABELS[role] || role || '—';
+  }
+
+  function permissionChipsHtml(permissions) {
+    const list = Array.isArray(permissions) ? permissions : [];
+    if (!list.length) return '<span class="muted">нет прав</span>';
+    return list.map((permission) => `<span class="badge badge--unchanged">${esc(DEVICE_PERMISSION_LABELS[permission] || permission)}</span>`).join(' ');
+  }
+
+  function deviceThisCardHtml(ds) {
+    const device = ds.device;
+    const team = ds.team;
+    const nameValue = deviceNameValue(ds);
+    const draft = teamDraftValue();
+    const roleText = team ? (device.roleLabel || roleLabel(device.role)) : 'вне команды';
+    const teamForm = team
+      ? `<form id="teamRenameForm" class="inline-form device-team-form" novalidate>
+          <div class="field-block">
+            <label class="field" for="teamRenameLabel"><span>Режим (подпись)</span></label>
+            <select id="teamRenameLabel" class="select">
+              <option value="связка" ${team.label === 'связка' ? 'selected' : ''}>связка</option>
+              <option value="команда" ${team.label === 'команда' ? 'selected' : ''}>команда</option>
+            </select>
+          </div>
+          <div class="field-block">
+            <label class="field" for="teamRenameInput"><span>Название</span></label>
+            <input id="teamRenameInput" class="input" type="text" maxlength="48" autocomplete="off" value="${esc(team.name)}">
+          </div>
+          <button class="btn btn-small" type="submit">Переименовать</button>
+        </form>`
+      : `<form id="teamCreateForm" class="form-stack device-team-form" novalidate>
+          <div class="device-form-row">
+            <div class="field-block">
+              <label class="field" for="teamLabelSelect"><span>Режим (только подпись)</span></label>
+              <select id="teamLabelSelect" class="select">
+                <option value="связка" ${draft.label === 'связка' ? 'selected' : ''}>связка — один человек, несколько устройств</option>
+                <option value="команда" ${draft.label === 'команда' ? 'selected' : ''}>команда — несколько человек и устройств</option>
+              </select>
+            </div>
+            <div class="field-block">
+              <label class="field" for="teamNameInput"><span>Название</span></label>
+              <input id="teamNameInput" class="input" type="text" maxlength="48" autocomplete="off" placeholder="Дом" value="${esc(draft.name || '')}">
+            </div>
+            <button class="btn btn-primary btn-small" type="submit">Создать команду</button>
+          </div>
+          <p class="field-hint">«Связка» и «команда» функционально одинаковы; это только подпись. Создатель становится владельцем и может передать владение другому основному устройству.</p>
+        </form>`;
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Это устройство</h3><span class="badge">${esc(device.platformLabel || device.platform || '—')}</span></div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Имя устройства</strong><p>Показывается в списке устройств в локальной сети и в команде.</p></div>
+        <div class="setting-control">
+          <form id="deviceNameForm" class="inline-form" novalidate>
+            <div class="field-block">
+              <label class="field" for="deviceNameInput"><span>Имя</span></label>
+              <input id="deviceNameInput" class="input" type="text" maxlength="48" autocomplete="off" value="${esc(nameValue)}">
+            </div>
+            <button class="btn btn-small" type="submit">Сохранить</button>
+          </form>
+        </div>
+      </div>
+      <dl class="meta-list">
+        <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
+        <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
+        <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.8.0')}</dd></div>
+      </dl>
+      ${team
+        ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
+        : `<p class="card-text">Команда ещё не создана. Создайте связку/команду, затем включите управление на удалённом устройстве и спарьте его.</p>${teamForm}`}
+    </div>`;
+  }
+
+  function deviceControlCardHtml(ds) {
+    const control = ds.control || {};
+    const pairing = control.pairing || null;
+    const pending = control.pending || null;
+    const busy = Boolean(state.deviceBusy.control);
+    const allowed = control.allowed === true;
+    let inner;
+    if (!allowed) {
+      inner = `<p class="card-text">Приём LAN-соединений выключен (по умолчанию). Включите управление, чтобы показать одноразовый код и разрешить спаривание с основного устройства.</p>
+        <div class="auth-actions">
+          <button class="btn btn-primary btn-small" type="button" data-action="device-control-toggle" ${busy ? 'disabled' : ''}>Разрешить управление</button>
+        </div>`;
+    } else {
+      const qr = pairing && pairing.qrDataUrl ? `<div class="qr-box"><img src="${esc(pairing.qrDataUrl)}" alt="QR-код для спаривания" width="184" height="184"></div>` : '';
+      const pairingBlock = pairing
+        ? `<div class="pairing-box">
+            <div class="pair-code" aria-label="Код спаривания">${esc(pairing.code)}</div>
+            ${qr}
+            <div class="pairing-meta">
+              <p class="field-hint">Одноразовый код, действует до <strong>${esc(pairing.expiresAt || '—')}</strong>. Введите его на основном устройстве или отсканируйте QR.</p>
+              <p class="field-hint">Ссылка для QR: <code>${esc(pairing.qrPayload || '')}</code></p>
+              <div class="auth-actions">
+                <button class="btn btn-small" type="button" data-action="device-copy-qr">Скопировать ссылку</button>
+                <button class="btn btn-small" type="button" data-action="device-control-new-code" ${busy ? 'disabled' : ''}>Новый код</button>
+              </div>
+            </div>
+          </div>`
+        : `<div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>Код истёк или уже использован. Создайте новый код, чтобы разрешить следующее спаривание.</div></div>
+          <div class="auth-actions"><button class="btn btn-small" type="button" data-action="device-control-new-code" ${busy ? 'disabled' : ''}>Новый код</button></div>`;
+      inner = `<p class="card-text">Приём LAN-соединений включён: порт агента <code>${esc(control.lanPort ?? '—')}</code>, TLS 1.3, только спаренные устройства. Ключи и vault остаются на этом устройстве.</p>
+        ${pairingBlock}
+        ${pending ? `<div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>
+          <strong>Запрос спаривания:</strong> «${esc(pending.name || 'Устройство')}» (<code>${esc(pending.deviceId || '')}</code>) просит роль «${esc(roleLabel(pending.role))}» в команде «${esc(pending.teamName || '')}».
+          <div class="auth-actions">
+            <button class="btn btn-primary btn-small" type="button" data-action="device-pair-confirm" data-request-id="${esc(pending.requestId || '')}" ${busy ? 'disabled' : ''}>Подтвердить</button>
+            <button class="btn btn-danger-ghost btn-small" type="button" data-action="device-pair-reject" data-request-id="${esc(pending.requestId || '')}" ${busy ? 'disabled' : ''}>Отклонить</button>
+          </div>
+        </div></div>` : ''}
+        <div class="auth-actions">
+          <button class="btn btn-small" type="button" data-action="device-control-new-code" ${busy ? 'disabled' : ''}>Новый код</button>
+          <button class="btn btn-danger-ghost btn-small" type="button" data-action="device-control-toggle" ${busy ? 'disabled' : ''}>Выключить управление</button>
+        </div>`;
+    }
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Управление с других устройств (LAN)</h3><span class="badge ${allowed ? 'badge--success' : ''}">${allowed ? 'включено' : 'выключено'}</span></div>
+      ${inner}
+      <p class="field-hint">Агент слушает отдельный LAN-порт (не 8787). Сервер 8787 в LAN по-прежнему закрыт, если вы не включили LAN-режим в карточке локального сервера.</p>
+    </div>`;
+  }
+
+  function deviceDiscoverCardHtml(ds) {
+    const draft = pairDraftValue();
+    const busyPair = Boolean(state.deviceBusy.pair);
+    const discovered = Array.isArray(state.deviceDiscover) ? state.deviceDiscover : null;
+    let listHtml = '';
+    if (state.deviceDiscoverError) {
+      listHtml = `<div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(state.deviceDiscoverError)}</div></div>`;
+    } else if (discovered) {
+      if (!discovered.length) {
+        listHtml = `<p class="field-hint">Устройства BYOK Dock в локальной сети не найдены. Проверьте, что на удалённом включено «Разрешить управление», или укажите адрес вручную.</p>`;
+      } else {
+        listHtml = `<div class="discovered-list">${discovered.map((item) => `<div class="discovered-row">
+          <div class="discovered-info">
+            <strong>${esc(item.name || 'Устройство')}</strong>
+            <span class="muted"><code>${esc(item.deviceId || '')}</code> · ${esc(item.address || '')}:${esc(item.port || '')} · v${esc(item.version || '')}</span>
+          </div>
+          <span class="badge ${item.status === 'ready' ? 'badge--success' : ''}">${esc(DEVICE_STATUS_LABELS[item.status] || item.status || '—')}</span>
+          <button class="btn btn-small" type="button" data-action="device-discovered-pick" data-host="${esc(item.address || '')}" data-port="${esc(item.port || '')}">Выбрать</button>
+        </div>`).join('')}</div>`;
+      }
+    }
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Найти устройства в сети</h3><span class="badge">UDP discovery</span></div>
+      <p class="card-text">Поиск BYOK Dock-устройств в локальной сети (UDP multicast/broadcast, без секретов: id, имя, версия, порт, статус). Ручной адрес — запасной вариант.</p>
+      <div class="auth-actions">
+        <button class="btn btn-small" type="button" data-action="device-discover" ${state.deviceDiscoverBusy ? 'disabled' : ''}>${state.deviceDiscoverBusy ? 'Ищем…' : 'Найти устройства'}</button>
+      </div>
+      ${listHtml}
+      <form id="devicePairForm" class="form-stack device-pair-form" novalidate>
+        <div class="device-form-row">
+          <div class="field-block">
+            <label class="field" for="pairHostInput"><span>Адрес устройства</span></label>
+            <input id="pairHostInput" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" value="${esc(draft.host || '')}">
+          </div>
+          <div class="field-block">
+            <label class="field" for="pairPortInput"><span>Порт агента</span></label>
+            <input id="pairPortInput" class="input" type="number" inputmode="numeric" min="1" max="65535" step="1" value="${esc(draft.port || '8788')}">
+          </div>
+          <div class="field-block">
+            <label class="field" for="pairCodeInput"><span>Код (6 цифр)</span></label>
+            <input id="pairCodeInput" class="input" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="123456" value="${esc(draft.code || '')}">
+          </div>
+          <div class="field-block">
+            <label class="field" for="pairRoleSelect"><span>Роль</span></label>
+            <select id="pairRoleSelect" class="select">
+              <option value="remote" ${draft.role === 'remote' ? 'selected' : ''}>Удалённое устройство</option>
+              <option value="main" ${draft.role === 'main' ? 'selected' : ''}>Основное устройство</option>
+              <option value="member" ${draft.role === 'member' ? 'selected' : ''}>Участник</option>
+            </select>
+          </div>
+          <button class="btn btn-primary btn-small" type="submit" ${busyPair ? 'disabled' : ''}>${busyPair ? 'Ожидаем подтверждения…' : 'Спарить'}</button>
+        </div>
+        <p class="field-hint">На удалённом устройстве включите «Разрешить управление» и подтвердите запрос. Код одноразовый и ограничен по времени; при ошибке создайте новый код.</p>
+        ${state.devicePairError ? `<p class="form-error" role="alert">${esc(state.devicePairError)}</p>` : ''}
+      </form>
+    </div>`;
+  }
+
+  function teamMemberRowHtml(member, team, caps) {
+    const isOwner = member.isOwner || member.role === 'owner';
+    const active = !member.revoked;
+    const perms = Array.isArray(member.permissions) ? member.permissions : [];
+    const badges = [
+      `<span class="badge ${isOwner ? 'badge--success' : ''}">${esc(member.roleLabel || roleLabel(member.role))}</span>`,
+      member.isLocal ? '<span class="badge badge--unchanged">это устройство</span>' : '',
+      member.revoked ? '<span class="badge badge--prune">отозвано</span>' : '',
+    ].filter(Boolean).join(' ');
+    const canEditRole = caps.canManageTeam && active && !isOwner && !member.isLocal;
+    const canEditPerms = caps.canManagePermissions && active && !isOwner && !member.isLocal;
+    const canTransfer = caps.isOwner && active && member.role === 'main' && !member.isLocal;
+    const canRevoke = caps.canManageDevices && active && !isOwner && !member.isLocal;
+    let roleActions = '';
+    if (canEditRole) {
+      roleActions = `<div class="member-actions"><span class="muted">Роль:</span>${[
+        ['main', 'Основное'],
+        ['remote', 'Удалённое'],
+        ['member', 'Участник'],
+      ].map(([value, label]) => `<button class="btn btn-small ${member.role === value ? 'is-active' : ''}" type="button" data-action="team-role-set" data-device-id="${esc(member.deviceId)}" data-role="${value}" aria-pressed="${member.role === value}">${label}</button>`).join('')}</div>`;
+    }
+    let permBlock = '';
+    if (canEditPerms) {
+      permBlock = `<details class="perm-details"><summary>Права (${perms.length} из ${DEVICE_PERMISSIONS.length})</summary>
+        <div class="perm-grid">${DEVICE_PERMISSIONS.map((permission) => `<label class="checkbox-row perm-row">
+          <input type="checkbox" data-device-permission="${permission}" data-device-id="${esc(member.deviceId)}" ${perms.includes(permission) ? 'checked' : ''}>
+          <span>${esc(DEVICE_PERMISSION_LABELS[permission])}</span>
+        </label>`).join('')}</div>
+      </details>`;
+    } else {
+      permBlock = `<p class="field-hint">Права: ${permissionChipsHtml(perms)}</p>`;
+    }
+    const extra = [];
+    if (canTransfer) extra.push(`<button class="btn btn-small" type="button" data-action="team-transfer" data-device-id="${esc(member.deviceId)}" data-name="${esc(member.name)}">Передать владение</button>`);
+    if (canRevoke) extra.push(`<button class="btn btn-danger-ghost btn-small" type="button" data-action="device-revoke" data-device-id="${esc(member.deviceId)}" data-name="${esc(member.name)}">Отозвать</button>`);
+    return `<div class="member-row ${member.revoked ? 'is-revoked' : ''}">
+      <div class="member-head">
+        <div class="member-title"><strong>${esc(member.name)}</strong> ${badges}</div>
+        <div class="member-meta"><code>${esc(member.deviceId)}</code> · ${esc(member.platform || '—')}${member.address ? ` · ${esc(member.address.host)}:${esc(member.address.port)}` : ''}${member.certPinShort ? ` · pin ${esc(member.certPinShort)}` : ''}</div>
+      </div>
+      ${roleActions}
+      ${permBlock}
+      ${extra.length ? `<div class="member-actions">${extra.join('')}</div>` : ''}
+    </div>`;
+  }
+
+  function deviceTeamCardHtml(ds) {
+    const team = ds.team;
+    const caps = ds.capabilities || {};
+    if (!team) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>Команда</h3><span class="badge">участники</span></div>
+        <p class="card-text">Создайте связку или команду в карточке «Это устройство». Затем спарьте второе устройство — оно появится здесь с ролью и правами.</p>
+      </div>`;
+    }
+    const remote = deviceRemoteMember(ds);
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Команда: ${esc(team.name)}</h3><span class="badge">${esc(team.label)} · ${team.members.filter((m) => !m.revoked).length} активн.</span></div>
+      <p class="card-text">Роли: владелец, основное, удалённое (одно), участник. Владелец выдаёт и забирает любые права, может повысить участника выше основного и передать владение другому основному устройству.</p>
+      <div class="team-list">${team.members.map((member) => teamMemberRowHtml(member, team, caps)).join('')}</div>
+      <p class="field-hint">Удалённое устройство: ${remote ? `<strong>${esc(remote.name)}</strong>` : 'не назначено'}. Участник по умолчанию не видит изначальные ключи, не управляет сервером и не голосует.</p>
+    </div>`;
+  }
+
+  function deviceRemoteServerCardHtml(ds) {
+    const remote = deviceRemoteMember(ds);
+    if (!remote || remote.revoked) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>Удалённый сервер</h3><span class="badge">не назначено</span></div>
+        <p class="card-text">Назначьте одно устройство удалённым (роль «Удалённое устройство») и спарьте его — здесь появится управление его сервером.</p>
+      </div>`;
+    }
+    if (remote.isLocal) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>Удалённый сервер</h3><span class="badge">это устройство</span></div>
+        <p class="card-text">Это устройство назначено удалённым. Его сервером управляют с основного устройства; локальный сервер — в карточке «Локальный сервер».</p>
+      </div>`;
+    }
+    const info = state.remoteDeviceStatus || {};
+    const server = info.server || {};
+    const online = info.online === true;
+    const running = server.running === true;
+    const busy = Boolean(state.deviceBusy.remote);
+    const stateText = !online
+      ? (info.message || 'offline')
+      : (running ? 'работает' : (server.state === 'needsPassword' ? 'нужен пароль на устройстве' : 'остановлен'));
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Удалённый сервер</h3><span class="badge ${online ? 'badge--success' : ''}">${online ? 'online' : 'offline'}</span></div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <strong>${esc(remote.name)} <code>${esc(remote.deviceId)}</code></strong>
+          <p>Статус: ${esc(stateText)}${online && server.port ? ` · порт <code>${esc(server.port)}</code>` : ''}. Устройство: ${esc(remote.address ? `${remote.address.host}:${remote.address.port}` : 'адрес не сохранён')}.</p>
+          ${online && server.message ? `<p class="field-hint">${esc(server.message)}</p>` : ''}
+        </div>
+        <div class="setting-control">
+          <div class="auth-actions">
+            <button class="btn btn-small" type="button" data-action="remote-refresh" ${busy ? 'disabled' : ''}>Обновить статус</button>
+            ${online && !running ? `<button class="btn btn-primary btn-small" type="button" data-action="remote-start" ${busy ? 'disabled' : ''}>Запустить</button>` : ''}
+            ${online && running ? `<button class="btn btn-small" type="button" data-action="remote-stop" ${busy ? 'disabled' : ''}>Остановить</button>` : ''}
+            <button class="btn btn-small" type="button" data-action="remote-restart" ${busy || !online ? 'disabled' : ''}>Перезапустить</button>
+            <button class="btn btn-small" type="button" data-action="remote-open" ${busy || !online || !running ? 'disabled' : ''}>Открыть интерфейс</button>
+          </div>
+        </div>
+      </div>
+      <p class="field-hint">Команды идут по защищённому каналу TLS 1.3 только к спаренному устройству (pin). «Открыть интерфейс» поднимает локальный прокси <code>127.0.0.1</code> и открывает UI удалённого в браузере; ключи и vault удалённого не копируются на это устройство.</p>
+    </div>`;
+  }
+
+  function deviceSectionHtml() {
+    if (!isApp) return '';
+    if (state.deviceStatusError && !state.deviceStatus) {
+      return `<div class="section-head device-head"><div><p class="eyebrow">v0.8.0 · LAN</p><h2>Устройства и команда</h2></div></div>
+        <div class="card card-pad">
+          <div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(state.deviceStatusError)}</div></div>
+          <div class="error-actions"><button class="btn btn-small" type="button" data-action="device-refresh">Повторить</button></div>
+        </div>`;
+    }
+    const ds = state.deviceStatus;
+    if (!ds || !ds.device) {
+      return `<div class="section-head device-head"><div><p class="eyebrow">v0.8.0 · LAN</p><h2>Устройства и команда</h2></div></div>
+        <div class="card card-pad"><p class="muted">Загрузка модуля устройств…</p></div>`;
+    }
+    return `<div class="section-head device-head">
+        <div>
+          <p class="eyebrow">v0.8.0 · LAN</p>
+          <h2>Устройства и команда</h2>
+          <p class="section-sub">Спаривание по коду/QR, роли и права, запуск сервера на удалённом устройстве через защищённый канал.</p>
+        </div>
+      </div>
+      <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>Только локальная сеть.</strong> Не используйте в недоверенной сети (кафе, гостиница, общий Wi-Fi). Ключи, пароль vault и данные провайдеров остаются на своих устройствах; между устройствами идут только команды управления, статус и прокси UI/API через TLS 1.3 с pin.</div></div>
+      <div class="device-section">
+        ${deviceThisCardHtml(ds)}
+        ${deviceControlCardHtml(ds)}
+        ${deviceDiscoverCardHtml(ds)}
+        ${deviceTeamCardHtml(ds)}
+        ${deviceRemoteServerCardHtml(ds)}
+      </div>`;
+  }
+
+  function deviceOverviewCardHtml() {
+    if (!isApp) return '';
+    const ds = state.deviceStatus;
+    if (!ds || !ds.device) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>Устройства и команда</h3><span class="badge">LAN</span></div>
+        <p class="card-text">${state.deviceStatusError ? esc(state.deviceStatusError) : 'Модуль устройств загружается…'}</p>
+        <div class="auth-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="settings">Устройства и команда</button></div>
+      </div>`;
+    }
+    const team = ds.team;
+    const remote = deviceRemoteMember(ds);
+    let remoteText = 'не назначено';
+    if (remote) {
+      if (remote.isLocal) {
+        remoteText = `это устройство · сервер ${ds.server && ds.server.running ? 'работает' : 'остановлен'}`;
+      } else if (state.remoteDeviceStatus && state.remoteDeviceStatus.online) {
+        remoteText = `online · сервер ${state.remoteDeviceStatus.server && state.remoteDeviceStatus.server.running ? 'работает' : 'остановлен'}`;
+      } else {
+        remoteText = `offline${state.remoteDeviceStatus && state.remoteDeviceStatus.message ? ` (${state.remoteDeviceStatus.message})` : ''}`;
+      }
+    }
+    return `<div class="card card-pad device-overview-card">
+      <div class="card-head"><h3>Устройства и команда</h3><span class="badge">${team ? esc(team.label) : 'вне команды'}</span></div>
+      <dl class="meta-list">
+        <div><dt>Устройство</dt><dd>${esc(ds.device.name)} · ${esc(team ? (ds.device.roleLabel || roleLabel(ds.device.role)) : 'команда не создана')}</dd></div>
+        <div><dt>Команда</dt><dd>${team ? `${esc(team.name)} · ${team.members.filter((m) => !m.revoked).length} активн.` : '—'}</dd></div>
+        <div><dt>Удалённый сервер</dt><dd>${esc(remoteText)}</dd></div>
+      </dl>
+      <div class="auth-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="settings">Открыть настройки устройств</button></div>
+    </div>`;
+  }
+
+  async function runDeviceCommand(command, payload = {}, { success = '', busyKey = 'device' } = {}) {
+    state.deviceBusy[busyKey] = true;
+    if (state.view === 'settings') renderSettings();
+    let reply = null;
+    try {
+      reply = await bridgeCall(command, payload);
+      if (success) toast(typeof success === 'function' ? success(reply) : success, 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Ошибка действия устройств', 'error');
+    }
+    state.deviceBusy[busyKey] = false;
+    await refreshDeviceStatus({ force: true });
+    return reply;
+  }
+
+  async function discoverDevicesFromUI() {
+    if (!isApp || state.deviceDiscoverBusy) return;
+    state.deviceDiscoverBusy = true;
+    state.deviceDiscoverError = null;
+    if (state.view === 'settings') renderSettings();
+    try {
+      const reply = await bridgeCall('device.discover', { timeoutMs: 1800 });
+      state.deviceDiscover = Array.isArray(reply.devices) ? reply.devices : [];
+    } catch (err) {
+      state.deviceDiscover = null;
+      state.deviceDiscoverError = err && err.message ? err.message : 'Не удалось найти устройства в сети.';
+    }
+    state.deviceDiscoverBusy = false;
+    if (state.view === 'settings') renderSettings();
+  }
+
+  async function handleDeviceNameSubmit(event) {
+    event.preventDefault();
+    const input = $('deviceNameInput');
+    const name = String(input ? input.value : '').trim();
+    if (!name) {
+      toast('Укажите имя устройства.', 'error');
+      if (input) input.focus();
+      return;
+    }
+    state.deviceBusy.name = true;
+    try {
+      await bridgeCall('device.name.set', { name });
+      state.deviceNameDraft = null;
+      toast('Имя устройства сохранено', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось сохранить имя', 'error');
+    }
+    state.deviceBusy.name = false;
+    await refreshDeviceStatus({ force: true });
+  }
+
+  async function handleTeamCreateSubmit(event) {
+    event.preventDefault();
+    const labelEl = $('teamLabelSelect');
+    const nameEl = $('teamNameInput');
+    const payload = { label: labelEl ? labelEl.value : 'связка' };
+    const name = String(nameEl ? nameEl.value : '').trim();
+    if (name) payload.name = name;
+    state.deviceBusy.team = true;
+    try {
+      await bridgeCall('team.create', payload);
+      state.teamDraft = null;
+      toast('Команда создана. Теперь спарьте второе устройство.', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось создать команду', 'error');
+    }
+    state.deviceBusy.team = false;
+    await refreshDeviceStatus({ force: true });
+  }
+
+  async function handleTeamRenameSubmit(event) {
+    event.preventDefault();
+    const labelEl = $('teamRenameLabel');
+    const nameEl = $('teamRenameInput');
+    const payload = {};
+    if (labelEl) payload.label = labelEl.value;
+    const name = String(nameEl ? nameEl.value : '').trim();
+    if (name) payload.name = name;
+    state.deviceBusy.team = true;
+    try {
+      await bridgeCall('team.rename', payload);
+      toast('Команда переименована', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось переименовать команду', 'error');
+    }
+    state.deviceBusy.team = false;
+    await refreshDeviceStatus({ force: true });
+  }
+
+  async function handleDevicePairSubmit(event) {
+    event.preventDefault();
+    const hostEl = $('pairHostInput');
+    const portEl = $('pairPortInput');
+    const codeEl = $('pairCodeInput');
+    const roleEl = $('pairRoleSelect');
+    const host = String(hostEl ? hostEl.value : '').trim();
+    const portRaw = String(portEl ? portEl.value : '').trim();
+    const code = String(codeEl ? codeEl.value : '').trim();
+    const role = roleEl ? roleEl.value : 'remote';
+    state.pairDraft = { host, port: portRaw, code, role };
+    state.devicePairError = null;
+    if (!host) { state.devicePairError = 'Укажите адрес устройства.'; renderSettings(); return; }
+    if (!/^\d+$/.test(portRaw) || Number(portRaw) < 1 || Number(portRaw) > 65535) {
+      state.devicePairError = 'Порт агента — число от 1 до 65535.';
+      renderSettings();
+      return;
+    }
+    if (!/^\d{6}$/.test(code)) {
+      state.devicePairError = 'Код спаривания состоит из 6 цифр.';
+      renderSettings();
+      return;
+    }
+    state.deviceBusy.pair = true;
+    state.deviceDiscoverError = null;
+    renderSettings();
+    try {
+      const reply = await bridgeCall('device.pair', { host, port: Number(portRaw), code, role });
+      state.pairDraft = { host: '', port: '8788', code: '', role: 'remote' };
+      state.devicePairError = null;
+      toast(`Устройство «${(reply.device && reply.device.name) || host}» спарено · роль: ${roleLabel(role)}`, 'success');
+    } catch (err) {
+      state.devicePairError = err && err.message ? err.message : 'Не удалось спарить устройство.';
+      toast(state.devicePairError, 'error');
+    }
+    state.deviceBusy.pair = false;
+    await refreshDeviceStatus({ force: true });
+  }
+
+  function confirmTransferOwnership(deviceId, name) {
+    openConfirm({
+      title: 'Передать владение?',
+      bodyHtml: `<p>Устройство <strong>${esc(name || deviceId)}</strong> станет устройством владельца и получит все права.</p>
+        <p>Это устройство станет основным: оно потеряет право выдавать права и управлять составом, пока новый владелец не вернёт права.</p>`,
+      confirmLabel: 'Передать владение',
+      danger: true,
+      onConfirm: async () => {
+        await runDeviceCommand('team.owner.transfer', { deviceId }, { busyKey: 'team', success: 'Владение передано' });
+      },
+    });
+  }
+
+  function confirmRevokeDevice(deviceId, name) {
+    openConfirm({
+      title: 'Отозвать устройство?',
+      bodyHtml: `<p>Устройство <strong>${esc(name || deviceId)}</strong> потеряет доступ: сохранённый pin удаляется, защищённый канал закрывается, повторное подключение будет отклонено.</p>
+        <p>Если это удалённое устройство, оно также сбросит команду и выключит управление.</p>`,
+      confirmLabel: 'Отозвать',
+      danger: true,
+      onConfirm: async () => {
+        await runDeviceCommand('device.revoke', { deviceId }, { busyKey: 'team', success: 'Устройство отозвано' });
+      },
+    });
+  }
+
   function renderAppSettingsHtml(themePref, accentPref) {
     const s = state.appSettings;
     if (!s) {
@@ -3230,7 +3859,7 @@ hermes config set model.base_url ""</pre>`;
     const remote = appRemoteInfo() || {};
     const draft = state.remoteDraft || (s.remote && s.remote.profile ? Object.assign({}, s.remote.profile) : {});
     const version = s.version || appVersion();
-    return `<div class="settings-grid">
+    return `${deviceSectionHtml()}<div class="settings-grid">
       <div class="settings-col">
         ${appearanceCardHtml(themePref, accentPref)}
         ${activeModeCardHtml()}
@@ -3264,7 +3893,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.7.0')}
+          ${localityCardHtml('0.8.0')}
         </div>
       </div>`;
       return;
@@ -3273,7 +3902,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.7.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.8.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -3843,6 +4472,71 @@ hermes config set model.base_url ""</pre>`;
       setTheme(actionEl.dataset.theme);
     } else if (action === 'set-accent') {
       setAccent(actionEl.dataset.accent);
+    } else if (action === 'device-refresh') {
+      refreshDeviceStatus({ force: true });
+    } else if (action === 'device-control-toggle') {
+      const ds = state.deviceStatus;
+      const enabled = !(ds && ds.control && ds.control.allowed);
+      runDeviceCommand('device.control.set', { enabled }, {
+        busyKey: 'control',
+        success: enabled ? 'Управление включено — код показан ниже' : 'Управление выключено',
+      });
+    } else if (action === 'device-control-new-code') {
+      runDeviceCommand('device.control.code', {}, { busyKey: 'control', success: 'Новый код создан' });
+    } else if (action === 'device-copy-qr') {
+      const ds = state.deviceStatus;
+      const pairing = ds && ds.control && ds.control.pairing ? ds.control.pairing : null;
+      copyText(pairing && pairing.qrPayload ? pairing.qrPayload : '', 'Ссылка спаривания скопирована');
+    } else if (action === 'device-discover') {
+      discoverDevicesFromUI();
+    } else if (action === 'device-discovered-pick') {
+      const draft = pairDraftValue();
+      draft.host = actionEl.dataset.host || '';
+      draft.port = actionEl.dataset.port || '8788';
+      state.pairDraft = draft;
+      toast(`Адрес ${draft.host}:${draft.port} подставлен в форму`, 'info');
+      renderSettings();
+    } else if (action === 'device-pair-confirm' || action === 'device-pair-reject') {
+      const requestId = actionEl.dataset.requestId || '';
+      if (requestId) {
+        const accept = action === 'device-pair-confirm';
+        const payload = accept ? { requestId, accept: true } : { requestId };
+        runDeviceCommand(accept ? 'device.pair.confirm' : 'device.pair.reject', payload, {
+          busyKey: 'control',
+          success: accept ? 'Спаривание подтверждено' : 'Спаривание отклонено',
+        });
+      }
+    } else if (action === 'team-role-set') {
+      runDeviceCommand('team.role.set', {
+        deviceId: actionEl.dataset.deviceId || '',
+        role: actionEl.dataset.role || '',
+      }, { busyKey: 'team', success: 'Роль изменена' });
+    } else if (action === 'team-transfer') {
+      confirmTransferOwnership(actionEl.dataset.deviceId || '', actionEl.dataset.name || '');
+    } else if (action === 'device-revoke') {
+      confirmRevokeDevice(actionEl.dataset.deviceId || '', actionEl.dataset.name || '');
+    } else if (action === 'remote-refresh') {
+      state.deviceBusy.remote = true;
+      if (state.view === 'settings') renderSettings();
+      refreshRemoteDeviceStatus().then(() => {
+        state.deviceBusy.remote = false;
+        if (state.view === 'settings') renderSettings();
+        else if (state.view === 'overview') renderOverview();
+      });
+    } else if (action === 'remote-start' || action === 'remote-stop' || action === 'remote-restart') {
+      const verb = action === 'remote-start' ? 'start' : (action === 'remote-stop' ? 'stop' : 'restart');
+      const labels = { start: 'Сервер на удалённом устройстве запускается', stop: 'Сервер на удалённом устройстве остановлен', restart: 'Сервер на удалённом устройстве перезапущен' };
+      runDeviceCommand(`remote.${verb}`, {}, {
+        busyKey: 'remote',
+        success: (reply) => `${labels[verb]}${reply && reply.server && reply.server.port ? ` · порт ${reply.server.port}` : ''}`,
+      }).then(() => refreshRemoteDeviceStatus().then(() => {
+        if (state.view === 'settings') renderSettings();
+      }));
+    } else if (action === 'remote-open') {
+      runDeviceCommand('remote.open', {}, {
+        busyKey: 'remote',
+        success: (reply) => (reply && reply.opened ? 'Интерфейс удалённого устройства открыт в браузере' : 'Прокси интерфейса готов'),
+      });
     } else if (action === 'modal-cancel') {
       closeModal();
     } else if (action === 'modal-confirm') {
@@ -3874,6 +4568,10 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'remotePasswordForm') handleRemotePasswordSubmit(event);
       else if (form.id === 'portSettingsForm') handlePortSettingsSubmit(event);
       else if (form.id === 'portFixForm') handlePortFixSubmit(event);
+      else if (form.id === 'deviceNameForm') handleDeviceNameSubmit(event);
+      else if (form.id === 'teamCreateForm') handleTeamCreateSubmit(event);
+      else if (form.id === 'teamRenameForm') handleTeamRenameSubmit(event);
+      else if (form.id === 'devicePairForm') handleDevicePairSubmit(event);
     });
 
     document.addEventListener('click', (event) => {
@@ -3896,7 +4594,31 @@ hermes config set model.base_url ""</pre>`;
 
     document.addEventListener('change', (event) => {
       const target = event.target;
-      if (!target || !target.id) return;
+      if (!target) return;
+      if (target.dataset && target.dataset.devicePermission) {
+        const deviceId = target.dataset.deviceId || '';
+        const permission = target.dataset.devicePermission;
+        if (deviceId && permission) {
+          runDeviceCommand('team.permission.set', { deviceId, permission, enabled: Boolean(target.checked) }, {
+            busyKey: 'team',
+            success: 'Права обновлены',
+          });
+        }
+        return;
+      }
+      if (!target.id) return;
+      if (target.id === 'teamLabelSelect') {
+        const draft = teamDraftValue();
+        draft.label = target.value;
+        state.teamDraft = draft;
+        return;
+      }
+      if (target.id === 'pairRoleSelect') {
+        const draft = pairDraftValue();
+        draft.role = target.value;
+        state.pairDraft = draft;
+        return;
+      }
       if (target.id === 'integrationModelSelect') {
         const id = target.dataset.integrationModel;
         if (id) {
@@ -3930,6 +4652,29 @@ hermes config set model.base_url ""</pre>`;
       if (target.dataset && target.dataset.remoteField) {
         if (!state.remoteDraft) state.remoteDraft = {};
         state.remoteDraft[target.dataset.remoteField] = target.value;
+        return;
+      }
+      if (target.id === 'deviceNameInput') {
+        state.deviceNameDraft = target.value;
+        return;
+      }
+      if (target.id === 'teamNameInput' || target.id === 'teamLabelSelect') {
+        const draft = teamDraftValue();
+        if (target.id === 'teamNameInput') draft.name = target.value;
+        else draft.label = target.value;
+        state.teamDraft = draft;
+        return;
+      }
+      if (['pairHostInput', 'pairPortInput', 'pairCodeInput', 'pairRoleSelect'].includes(target.id)) {
+        const draft = pairDraftValue();
+        if (target.id === 'pairHostInput') draft.host = target.value;
+        else if (target.id === 'pairPortInput') draft.port = target.value;
+        else if (target.id === 'pairCodeInput') draft.code = target.value;
+        else draft.role = target.value;
+        state.pairDraft = draft;
+        if (state.devicePairError) {
+          state.devicePairError = null;
+        }
         return;
       }
       if (target.id === 'integrationSearch') {
@@ -3976,6 +4721,8 @@ hermes config set model.base_url ""</pre>`;
       navigate(viewFromHash(), { updateHash: false });
       refreshAppStatus({ force: true });
       startStatusPolling();
+      startDevicePolling();
+      refreshDeviceStatus();
       return;
     }
 

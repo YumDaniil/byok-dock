@@ -10,7 +10,7 @@
 провайдерами, моделями, Hermes и 18 интеграциями можно из локального веб-интерфейса на
 `http://127.0.0.1:8787/`.
 
-- Версия: **0.7.0** (macOS-приложение) · **0.3.0** (встроенный сервер)
+- Версия: **0.8.0** (macOS-приложение и встроенный сервер)
 - Node.js: **22+**, ESM, **без сторонних runtime-зависимостей**
 - Лицензия: **MIT**
 - Сервер слушает **только `127.0.0.1`** (LAN-доступ — только явным флагом `--lan`)
@@ -77,7 +77,7 @@ byokdock provider list
 
 ```bash
 byokdock serve
-# BYOK Dock 0.3.0 слушает http://127.0.0.1:8787
+# BYOK Dock 0.8.0 слушает http://127.0.0.1:8787
 ```
 
 Другой порт: `byokdock serve --port 9000`. По умолчанию сервер слушает
@@ -92,7 +92,7 @@ byokdock serve
 
 ```bash
 curl http://127.0.0.1:8787/health
-# {"ok":true,"version":"0.3.0"}
+# {"ok":true,"version":"0.8.0"}
 
 export BYOKDOCK_KEY='byokdock_ВАШ_КЛЮЧ'   # ключ, показанный при init
 
@@ -154,7 +154,7 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
 
 | Метод и путь | Авторизация | Назначение |
 |---|---|---|
-| `GET /health` | нет | `{ "ok": true, "version": "0.3.0" }` |
+| `GET /health` | нет | `{ "ok": true, "version": "0.8.0" }` |
 | `GET /v1/models` | `Bearer byokdock_...` | модели из `--models` или `GET <baseUrl>/models` |
 | `POST /v1/chat/completions` | `Bearer byokdock_...` | обычный ответ и SSE (`"stream": true`) |
 
@@ -177,7 +177,81 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
 - `/v1/chat/completions` принимает те же поля, что OpenAI; шлюз меняет только
   `model` (убирает alias). Поля запроса не переписываются.
 
-## Веб-интерфейс (v0.7.0)
+## Устройства и команда (v0.8.0, LAN-MVP)
+
+Удалённое устройство BYOK Dock в **локальной сети**: основной Mac становится
+пультом, домашний Mac/Linux-сервер — удалённым устройством с сервером
+`serve`. Всё выключено по умолчанию, пока явно не включить «Разрешить
+управление». Синхронизации vault/ключей, командных BYOK-ключей, голосования,
+лимитов, аналитики, аккаунтов, интернета/relay, Windows и мобильного пульта в
+v0.8.0 нет.
+
+- **Роли:** `owner` (устройство владельца), `main` (основное), `remote`
+  (удалённое — одно на команду), `member` (участник — сколько угодно);
+  основных — сколько угодно. «Связка» и «команда» — только подпись `label`,
+  функционально одинаковы. Владелец выдаёт/забирает любые права, может
+  повысить участника выше основного и передать владение другому основному;
+  старый владелец становится основным.
+- **Права:** `server.control`, `team.manage`, `keys.view`, `keys.edit`,
+  `keys.manage`, `keys.sync`, `vote.participate`, `devices.manage`.
+  У владельца — все. По умолчанию: `main`/`remote` — `server.control`,
+  участник — без прав (не видит/не меняет изначальные ключи, не управляет
+  сервером и не голосует). Права проверяются на агенте, а не только в UI.
+- **LAN-обнаружение:** UDP multicast `239.255.42.99:8789` + broadcast/unicast;
+  пакет содержит только `deviceId`, имя, версию, порт агента и статус — без
+  секретов. Ручной адрес Host:порт — запасной вариант.
+- **Спаривание:** на удалённом включается «Разрешить управление» → одноразовый
+  6-значный код (TTL 120 с, лимит 5 попыток) и QR (`byokdock://pair?...`, PNG
+  генерирует CoreImage в приложении) → на основном вводится код/адрес → запрос
+  подтверждается на удалённом → обмен публичными ключами Ed25519 и сохранение
+  pin сертификата. Неверный код/истечение/повтор/отклонение/таймаут отклоняются.
+- **Защищённый канал:** только между спаренными устройствами. TLS 1.3 (Node
+  `tls`) с самоподписанным P-256 сертификатом устройства; pin =
+  SHA-256(SPKI) сертификата, подмена сертификата → `CHANNEL_PIN_MISMATCH`.
+  Клиент аутентифицируется подписью Ed25519 поверх TLS (nonce сервера + nonce
+  клиента), сервер отвечает своей подписью. Агент слушает отдельный LAN-порт
+  (по умолчанию **8788**, не 8787), TLS только 1.3, только частные/loopback
+  адреса; `8787` в LAN не открывается. RPC — length-prefixed JSON (≤ 1 МиБ),
+  запросы с id и таймаутами.
+- **Агент устройства:** `byokdock device agent --allow [--password-stdin]`
+  (headless Linux/CLI; хранит пароль vault только в памяти и передаёт его
+  `serve` через stdin; сам поднимает/останавливает/перезапускает `serve` на
+  loopback). В macOS-приложении тот же Node-агент запускается как
+  `byokdock device runtime --stdio`, а локальным сервером управляет
+  `ServerController` приложения через события `server.control`; приватный ключ
+  устройства и vault остаются на своём устройстве. Ключи и пароль не идут по
+  сети и не пишутся в логи. В `identity`/`team` файлах — только своя
+  идентичность (`0600`).
+- **С основного:** список устройств/участников, роли, права, «Передать
+  владение», «Отозвать» (pin удаляется, удалённое получает уведомление и
+  сбрасывает команду), «Удалённый сервер»: статус, запуск/остановка/перезапуск
+  и «Открыть интерфейс». «Открыть интерфейс» поднимает локальный HTTP-прокси на
+  `127.0.0.1` (временный порт) и проксирует только UI/API (`/`, `/health`,
+  `/ui.css`, `/ui.js`, `/api/*`) через защищённый канал; `/v1` и `/p/*` не
+  проксируются. Ключи и vault удалённого на основное не копируются.
+- **UI:** «Настройки → Устройства и команда» (это устройство, разрешить
+  управление + код/QR + подтверждение запроса, поиск устройств, ручной адрес,
+  команда, роли/права, удалённый сервер, отзыв, передача владения) и карточка
+  статуса в «Обзоре». SSH-вкладка (карточка «Удалённый сервер (SSH)») сохранена.
+  В браузере/LAN раздел устройств недоступен — только в приложении через мост.
+- **Мост `byokdock`:** команды `device.status`, `device.name.set`,
+  `device.control.set`, `device.control.code`, `device.discover`, `device.pair`,
+  `device.pair.confirm`, `device.pair.reject`, `team.create`, `team.rename`,
+  `team.role.set`, `team.permission.set`, `team.owner.transfer`, `device.revoke`,
+  `remote.status`, `remote.start`, `remote.stop`, `remote.restart`,
+  `remote.open`. Белый список, строгая валидация полей, только локальный
+  UI/файл-origin; браузер и LAN нативный мост не получают. Runtime-процесс
+  общается с приложением JSON-строками по pipe (stdin/stdout), не по сети.
+- **CLI:** `byokdock device status|name|team|discover|pair|remote ...`,
+  `byokdock device agent ...`, `byokdock device runtime --stdio`.
+- **Файлы:** `src/team.mjs`, `src/device-identity.mjs`, `src/device-cert.mjs`,
+  `src/device-channel.mjs`, `src/lan-discovery.mjs`, `src/device-pairing.mjs`,
+  `src/device-client.mjs`, `src/device-agent.mjs`, `src/device-controller.mjs`,
+  `src/device-runtime.mjs`, `src/device-cli.mjs`, `src/device-http-path.mjs`;
+  Swift `DeviceAgentController.swift`; UI `public/ui.js`, `public/ui.css`.
+  Подробности и ограничения: [docs/v0.8.0.md](docs/v0.8.0.md).
+
+## Веб-интерфейс (v0.8.0)
 
 В приложении веб-UI загружается из бандла (`byokdock://app/`) и работает даже
 при остановленном сервере; в браузере/LAN он открывается с
@@ -227,7 +301,7 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
   хаба в HTML не попадает. Подробнее: [docs/v0.7.0.md](docs/v0.7.0.md),
   [docs/v0.6.0.md](docs/v0.6.0.md), [docs/v0.2.0.md](docs/v0.2.0.md).
 
-## macOS-приложение (v0.7.0)
+## macOS-приложение (v0.8.0)
 
 Нативное приложение **BYOK Dock** (SwiftUI-оболочка + `WKWebView` + встроенный
 Node, не Electron) лежит в `macos/` и собирается в `/Applications/BYOK Dock.app`:
@@ -342,6 +416,12 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
 | `byokdock key reset` | выпустить новый ключ хаба; старый перестаёт работать (нужна парольная фраза) |
 | `byokdock serve [--port 8787] [--lan] [--password-stdin]` | спросить пароль (или прочитать из stdin), расшифровать vault, запустить шлюз на `127.0.0.1`; `--lan` — доступ в локальной сети по HTTP без шифрования |
 | `byokdock hermes-sync [--prune] [--port 8787]` | добавить/обновить провайдеров Hermes по alias из BYOK Dock с указанным портом (бэкап `config.yaml`, только `byok-dock-*`) |
+| `byokdock device status [--json]` / `team` / `name <имя>` | устройство, роль, права, состав команды (локально, без секретов) |
+| `byokdock device discover [--timeout 2000]` | поиск BYOK Dock в LAN по UDP (multicast/broadcast) |
+| `byokdock device pair <host> <port> <код> [--role remote\|main\|member]` | спарить это устройство (владелец) с удалённым агентом по коду |
+| `byokdock device remote status\|start\|stop\|restart [--json]` | управлять сервером на удалённом устройстве через защищённый канал |
+| `byokdock device agent --allow [--lan-port 8788] [--port 8787] [--password-stdin]` | headless-агент устройства (Linux/CLI): код спаривания, подтверждение в терминале, запуск/остановка своего `serve`; пароль vault только в памяти, stdin |
+| `byokdock device runtime --stdio` | внутренний режим для macOS-приложения (JSON-строки по pipe) |
 | `byokdock --version`, `byokdock --help` | версия и справка |
 
 Имена alias: `[a-z0-9][a-z0-9_-]{0,31}`. `baseUrl` — только `http(s)`, без
@@ -380,6 +460,13 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
   к мосту, а настройки подключения там требуют ключ хаба.
 - В логах только метод, путь, статус, время, alias и модель. Нет
   `Authorization`, тел запросов/ответов, промптов и ключей.
+- **Устройства v0.8.0:** агент слушает LAN только при явном «Разрешить
+  управление», отдельный порт `8788` (не `8787`), TLS 1.3 и только
+  спаренные устройства (pin сертификата + подпись Ed25519). Код спаривания
+  одноразовый, живёт 120 с, 5 попыток; discovery-пакет не содержит секретов;
+  ключи/vault не покидают устройство; прокси UI/API работает только на
+  loopback и только к `127.0.0.1` удалённого `serve`. Отзыв удаляет pin и
+  закрывает доступ. Сеть только локальная — не используйте в недоверенной сети.
 - При неверном пароле, подмене или повреждении vault расшифровка отклоняется, а
   файл не перезаписывается.
 - **Не выставляйте порт в интернет.** v0.1 — локальный инструмент без TLS,
@@ -438,17 +525,22 @@ npm run check   # node --check всех .mjs и public/ui.js
 синтетические.
 
 macOS-приложение проверяется отдельно, без запуска GUI и без Keychain:
-`bash scripts/build-macos.sh` (сборка, подпись, 44 проверки бандла),
+`bash scripts/build-macos.sh` (сборка, подпись, 58 проверок бандла),
 `bash scripts/test-macos-ui.sh` (структурные проверки локального UI/моста,
 `NativeThemeSelfTest` — 129 проверок, `AppBridgeSelfTest` — 208 проверок моста,
 локальной схемы, офлайн-состояний и `integrations.*`),
 `bash scripts/test-macos-integrations.sh` (`IntegrationSelfTest` — 349 проверок
 на временном HOME), `bash scripts/test-macos-remote.sh`
 (структурные проверки SSH-режима + Swift self-тесты с фейковым `ssh`; реальный
-`~/.ssh/config`, ключи и хосты не используются) и
+`~/.ssh/config`, ключи и хосты не используются),
+`bash scripts/test-macos-devices.sh` (`DeviceSelfTest` — 110 проверок парсера
+команд устройств/QR/маршрутизации моста и `TeamSelfTest` — 42 проверки
+ролей/прав/владельца через реальный Node-runtime на временном HOME) и
 `bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"`.
-Версия macOS-приложения — `0.7.0` (build 7); серверная часть не менялась
-(`0.3.0`, `package.json` и `src/config.mjs` прежние, 78 Node-тестов).
+Версия macOS-приложения — `0.8.0` (build 8); серверная часть — `0.8.0`
+(`package.json` и `src/config.mjs`), 95 Node-тестов (78 прежних + 17 новых
+`team`/`device`), плюс `bash scripts/test-macos-devices.sh`
+(`DeviceSelfTest` и `TeamSelfTest` на временном HOME).
 
 ## License
 

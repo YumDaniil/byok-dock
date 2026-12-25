@@ -61,7 +61,7 @@ test('proxy: /health без ключа и привязка только к 127.0
   assert.equal(gateway.server.address().address, '127.0.0.1');
   const res = await requestJson(`${gateway.url}/health`);
   assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { ok: true, version: '0.3.0' });
+  assert.deepEqual(res.json, { ok: true, version: '0.8.0' });
 });
 
 test('proxy: /v1/models — configured + upstream, ошибки провайдеров не роняют ответ', async () => {

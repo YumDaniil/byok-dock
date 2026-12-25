@@ -1,0 +1,49 @@
+name: BYOKDock
+
+options:
+  minimumXcodeGenVersion: "2.38.0"
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    MARKETING_VERSION: "0.8.0"
+    CURRENT_PROJECT_VERSION: "8"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  BYOKDock:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/BYOKDock
+      - path: Resources/AppIcon.icns
+        buildPhase: resources
+      - path: Resources/node
+        buildPhase: resources
+      - path: Resources/Node-LICENSE.txt
+        buildPhase: resources
+      - path: Resources/app
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: "BYOK Dock"
+        PRODUCT_MODULE_NAME: BYOKDock
+        PRODUCT_BUNDLE_IDENTIFIER: ru.byokdock.app
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: BYOKDock.entitlements
+        SWIFT_EMIT_LOC_STRINGS: NO
+        COMBINE_HIDPI_IMAGES: YES

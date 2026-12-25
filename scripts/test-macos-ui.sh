@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.7.0:
+# Self-тесты оболочки v0.8.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,10 +34,10 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.7.0 (локальный UI + мост + интеграции)"
+echo "Структурные проверки оболочки v0.8.0 (локальный UI + мост + интеграции + устройства)"
 
 # --- Файлы оболочки ---
-for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift; do
+for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
   check "есть Sources/BYOKDock/$file" test -f "$SRC_DIR/$file"
 done
 for file in AppHeaderView.swift SettingsView.swift NativeControls.swift RemoteSettingsView.swift RemoteStatusBadge.swift ToolbarView.swift; do
@@ -119,6 +119,44 @@ contains "AppBridge: switchModeAsync" "$BRIDGE" 'await state.switchModeAsync(new
 contains "AppBridge: open.browser только loopback" "$BRIDGE" 'ServerConfig.loopbackBaseURL(port:'
 not_contains_file "AppBridge: не возвращает token в ответе" "$BRIDGE" '"token": token'
 not_contains_file "AppBridge: не логирует пароль" "$BRIDGE" 'print('
+
+# --- Устройства и команда v0.8.0 ---
+DEVICE_CTRL="$SRC_DIR/DeviceAgentController.swift"
+STATE="$SRC_DIR/AppState.swift"
+UIJS="$UI_DIR/ui.js"
+UICSS="$UI_DIR/ui.css"
+contains "AppBridge: deviceCommand в backend" "$BRIDGE" 'var deviceCommand: (BridgeDeviceRequest) async -> [String: Any]'
+contains "AppBridge: маршрут команд устройств" "$BRIDGE" 'BridgeDeviceParser.allowedCommands.contains(command)'
+contains "AppBridge: device.pair timeout" "$BRIDGE" 'BridgeDeviceParser.timeout(for: request.command)'
+contains "AppBridge: remote.open только loopback" "$BRIDGE" 'url.host == "127.0.0.1"'
+contains "AppBridge: QR в ответе моста" "$BRIDGE" 'updatedPairing["qrDataUrl"] = qr'
+contains "DeviceAgentController: BridgeDeviceParser allowlist" "$DEVICE_CTRL" 'static let allowedCommands: Set<String> = ['
+contains "DeviceAgentController: BridgeDeviceParser права" "$DEVICE_CTRL" 'static let validPermissions: Set<String> = ['
+contains "DeviceAgentController: BridgeQR CoreImage" "$DEVICE_CTRL" 'CIFilter(name: "CIQRCodeGenerator")'
+contains "DeviceAgentController: device.pair поля" "$DEVICE_CTRL" 'case "device.pair":'
+contains "DeviceAgentController: team.role.set" "$DEVICE_CTRL" 'case "team.role.set":'
+contains "DeviceAgentController: team.owner.transfer" "$DEVICE_CTRL" 'case "team.owner.transfer":'
+contains "DeviceAgentController: remote.start/stop/restart/open" "$DEVICE_CTRL" 'case "device.status", "device.control.code", "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open":'
+check "есть DeviceAgentController.swift" test -f "$DEVICE_CTRL"
+contains "DeviceAgentController: runtime --stdio" "$DEVICE_CTRL" '"device", "runtime", "--stdio"'
+contains "DeviceAgentController: stdin JSON" "$DEVICE_CTRL" 'stdinHandle.write(contentsOf:'
+contains "DeviceAgentController: server.control события" "$DEVICE_CTRL" 'case "server.control":'
+contains "DeviceAgentController: локальный ServerController" "$DEVICE_CTRL" 'await state.server.startFromUI()'
+contains "DeviceAgentController: pairing.pending" "$DEVICE_CTRL" 'case "pairing.pending":'
+contains "AppState: deviceAgent" "$STATE" 'let deviceAgent: DeviceAgentController'
+contains "AppState: attach deviceAgent" "$STATE" 'deviceAgent.attach(state: self)'
+contains "AppState: завершение deviceAgent" "$STATE" 'deviceAgent.terminateNow()'
+contains "AppDelegate: завершение deviceAgent" "$SRC_DIR/AppDelegate.swift" 'AppState.shared.deviceAgent.terminateNow()'
+not_contains "мост устройств не добавлен в браузерный UI как нативный API" 'window\.webkit\.messageHandlers\.byokdock.*deviceCommand'
+contains "ui.js: раздел «Устройства и команда»" "$UIJS" 'function deviceSectionHtml'
+contains "ui.js: предупреждение LAN-only" "$UIJS" 'Только локальная сеть.'
+contains "ui.js: «Открыть интерфейс»" "$UIJS" 'data-action="remote-open"'
+contains "ui.js: bridgeCall device.status" "$UIJS" "bridgeCall('device.status'"
+contains "ui.js: bridgeCall device.discover" "$UIJS" "bridgeCall('device.discover'"
+contains "ui.js: bridgeCall device.pair" "$UIJS" "bridgeCall('device.pair'"
+contains "ui.js: bridgeCall remote через verb" "$UIJS" '`remote.${verb}`'
+contains "ui.css: .device-section" "$UICSS" '.device-section {'
+contains "ui.css: .pair-code" "$UICSS" '.pair-code {'
 
 # --- WebView ---
 WEBVIEW="$SRC_DIR/WebView.swift"
@@ -276,12 +314,12 @@ contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
 contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
 
 # --- Версии ---
-check "Info.plist: версия 0.7.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.7.0'"
-check "Info.plist: build 7" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '7'"
-check "project.yml: MARKETING_VERSION 0.7.0" bash -c "grep -q 'MARKETING_VERSION: \"0.7.0\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 7" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"7\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.7.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.7.0' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.7.0" bash -c "grep -q '^VERSION=\"0.7.0\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.8.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.8.0'"
+check "Info.plist: build 8" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '8'"
+check "project.yml: MARKETING_VERSION 0.8.0" bash -c "grep -q 'MARKETING_VERSION: \"0.8.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 8" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"8\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.8.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.8.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.8.0" bash -c "grep -q '^VERSION=\"0.8.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'
@@ -323,6 +361,7 @@ if xcrun swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos1
   "$SRC_DIR/IntegrationWriter.swift" \
   "$SRC_DIR/IntegrationBuilders.swift" \
   "$SRC_DIR/AppBridge.swift" \
+  "$SRC_DIR/DeviceAgentController.swift" \
   "$BRIDGE_TEST" -o "$TMP_DIR/app-bridge-test" >"$TMP_DIR/bridge-compile.log" 2>&1; then
   pass "AppBridgeSelfTest компилируется"
   if "$TMP_DIR/app-bridge-test" >"$TMP_DIR/bridge.log" 2>&1; then
