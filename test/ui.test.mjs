@@ -36,8 +36,8 @@ test('ui: /, /ui.css, /ui.js отдаются без авторизации с �
   assert.match(html.headers.get('content-type'), /^text\/html/);
   assert.match(html.text, /<!doctype html>/i);
   assert.match(html.text, /BYOK Dock/);
-  assert.ok(html.text.includes('href="/ui.css"'));
-  assert.ok(html.text.includes('src="/ui.js"'));
+  assert.ok(html.text.includes('href="ui.css"'));
+  assert.ok(html.text.includes('src="ui.js"'));
   assert.ok(html.text.includes('sessionStorage'));
   const csp = html.headers.get('content-security-policy') || '';
   assert.match(csp, /default-src 'self'/);

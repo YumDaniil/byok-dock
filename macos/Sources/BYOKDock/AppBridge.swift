@@ -220,7 +220,9 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     nonisolated static func isTrusted(originProtocol: String, originHost: String) -> Bool {
-        originProtocol.lowercased() == LocalUIScheme.scheme && originHost.lowercased() == LocalUIScheme.host
+        let proto = originProtocol.lowercased()
+        if proto == "file" { return true }
+        return proto == LocalUIScheme.scheme && originHost.lowercased() == LocalUIScheme.host
     }
 
     func userContentController(

@@ -66,7 +66,16 @@ struct WebContentView: NSViewRepresentable {
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: 10
         )
-        webView.load(request)
+        if let publicDir = ServerConfig.localUIPublicDirectory,
+           let entryFile = LocalUIScheme.fileURL(for: LocalUIResource(fileName: "index.html", mimeType: "text/html; charset=utf-8"), publicDirectory: publicDir) {
+            DispatchQueue.main.async {
+                webView.loadFileURL(entryFile, allowingReadAccessTo: publicDir)
+            }
+        } else {
+            DispatchQueue.main.async {
+                webView.load(request)
+            }
+        }
         return container
     }
 

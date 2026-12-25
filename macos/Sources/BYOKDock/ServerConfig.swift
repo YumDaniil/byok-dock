@@ -102,11 +102,18 @@ enum ServerConfig {
         return (url.port ?? 80) == port
     }
 
-    /// Локальный UI приложения всегда загружается со схемы `byokdock://app/…`.
+    /// Локальный UI приложения: схема `byokdock://app/…` (тесты/схема) или
+    /// локальный файл `index.html`/ресурсы внутри `Resources/app/public/`.
     static func isAllowedLocalUIURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "byokdock" else { return false }
-        guard let host = url.host?.lowercased(), host == "app" else { return false }
-        return true
+        if let scheme = url.scheme?.lowercased(), scheme == "byokdock" {
+            return url.host?.lowercased() == "app"
+        }
+        if url.isFileURL, let publicDir = localUIPublicDirectory?.standardizedFileURL {
+            let path = url.standardizedFileURL.path
+            let base = publicDir.path.hasSuffix("/") ? publicDir.path : publicDir.path + "/"
+            return path == publicDir.path || path.hasPrefix(base)
+        }
+        return false
     }
 
     // MARK: Проверка ресурсов бандла
