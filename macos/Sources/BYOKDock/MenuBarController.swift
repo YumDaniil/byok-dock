@@ -1,8 +1,9 @@
 import AppKit
 import Combine
 
-/// Иконка в строке меню macOS. Видна всё время, пока приложение запущено.
-/// Меню: открыть окно, статус, старт/стоп/перезапуск, настройки, «Выйти полностью».
+/// Минимальное меню иконки в строке меню macOS (v0.6.0):
+/// «Открыть BYOK Dock», строка статуса и «Выйти полностью».
+/// Все действия сервера и настройки — в веб-UI.
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let state: AppState
@@ -10,12 +11,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private let openItem = NSMenuItem(title: "Открыть BYOK Dock", action: #selector(openWindow), keyEquivalent: "")
     private let statusMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let modeLocalItem = NSMenuItem(title: "Режим: Локальный", action: #selector(selectLocalMode), keyEquivalent: "")
-    private let modeRemoteItem = NSMenuItem(title: "Режим: Удалённый (SSH)", action: #selector(selectRemoteMode), keyEquivalent: "")
-    private let startItem = NSMenuItem(title: "Запустить", action: #selector(startServer), keyEquivalent: "")
-    private let stopItem = NSMenuItem(title: "Остановить", action: #selector(stopServer), keyEquivalent: "")
-    private let restartItem = NSMenuItem(title: "Перезапустить", action: #selector(restartServer), keyEquivalent: "")
-    private let settingsItem = NSMenuItem(title: "Настройки…", action: #selector(openSettings), keyEquivalent: ",")
     private let quitItem = NSMenuItem(title: "Выйти полностью", action: #selector(quitFully), keyEquivalent: "")
     private var cancellables = Set<AnyCancellable>()
 
@@ -47,15 +42,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateMenu() }
             .store(in: &cancellables)
-        state.settings.$remoteProfile
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.updateMenu() }
-            .store(in: &cancellables)
         state.settings.$port
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.updateMenu() }
-            .store(in: &cancellables)
-        state.settings.$lan
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateMenu() }
             .store(in: &cancellables)
@@ -83,25 +70,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func buildMenu() {
         openItem.target = self
         statusMenuItem.isEnabled = false
-        modeLocalItem.target = self
-        modeRemoteItem.target = self
-        startItem.target = self
-        stopItem.target = self
-        restartItem.target = self
-        settingsItem.target = self
         quitItem.target = self
 
         menu.addItem(openItem)
         menu.addItem(.separator())
         menu.addItem(statusMenuItem)
-        menu.addItem(modeLocalItem)
-        menu.addItem(modeRemoteItem)
-        menu.addItem(.separator())
-        menu.addItem(startItem)
-        menu.addItem(stopItem)
-        menu.addItem(restartItem)
-        menu.addItem(.separator())
-        menu.addItem(settingsItem)
         menu.addItem(.separator())
         menu.addItem(quitItem)
     }
@@ -111,59 +84,20 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func updateMenu() {
-        let isRemote = state.settings.mode == .remote
-        statusMenuItem.title = "Статус: \(statusText())"
-        modeLocalItem.state = isRemote ? .off : .on
-        modeRemoteItem.state = isRemote ? .on : .off
-        if isRemote {
-            startItem.title = "Подключить"
-            stopItem.title = "Отключить"
-            restartItem.title = "Переподнять туннель"
-            switch state.remote.state {
-            case .disconnected, .error:
-                startItem.isEnabled = true
-            default:
-                startItem.isEnabled = false
-            }
-            stopItem.isEnabled = state.remote.state.isConnected || state.remote.state.isBusy
-            restartItem.isEnabled = state.remote.state.isConnected || state.remote.state.isError
+        if state.settings.mode == .remote {
+            statusMenuItem.title = "Статус: \(remoteStatusText())"
         } else {
-            startItem.title = "Запустить"
-            stopItem.title = "Остановить"
-            restartItem.title = "Перезапустить"
-            startItem.isEnabled = {
-                switch state.server.state {
-                case .stopped, .error: return true
-                default: return false
-                }
-            }()
-            stopItem.isEnabled = state.server.state.isRunning || state.server.state.isStarting
-            restartItem.isEnabled = {
-                switch state.server.state {
-                case .running, .error, .stopped: return true
-                default: return false
-                }
-            }()
+            statusMenuItem.title = "Статус: \(localStatusText())"
         }
         quitItem.isEnabled = !state.isQuitting
-        if isRemote {
-            if case .needsPassword = state.remote.state {
-                statusMenuItem.title = "Статус: нужен пароль удалённого vault — откройте окно"
-            }
-        } else if case .needsPassword = state.server.state {
-            statusMenuItem.title = "Статус: нужен пароль хранилища — откройте окно"
-        }
     }
 
-    private func statusText() -> String {
-        if state.settings.mode == .remote {
-            return remoteStatusText()
-        }
+    private func localStatusText() -> String {
         switch state.server.state {
         case .stopped:
-            return "остановлен"
+            return "сервер остановлен"
         case .needsPassword:
-            return "нужен пароль хранилища"
+            return "нужен пароль хранилища — откройте окно"
         case .starting:
             return "запуск…"
         case .running:
@@ -202,76 +136,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: Действия меню
-
     @objc private func openWindow() {
         state.showMainWindow()
-    }
-
-    @objc private func selectLocalMode() {
-        state.switchMode(.local)
-    }
-
-    @objc private func selectRemoteMode() {
-        state.switchMode(.remote)
-    }
-
-    @objc private func startServer() {
-        if state.settings.mode == .remote {
-            if case .needsPassword = state.remote.state {
-                state.showMainWindow()
-                return
-            }
-            let profile = state.settings.remoteProfile
-            Task { @MainActor in
-                await state.remote.connectUsingSavedPassword(profile: profile)
-            }
-            return
-        }
-        switch state.server.state {
-        case .needsPassword:
-            state.showMainWindow()
-        case .stopped, .error:
-            if !state.server.hasUnlockedPassword {
-                state.showMainWindow()
-            }
-            state.server.startRequested()
-        default:
-            break
-        }
-    }
-
-    @objc private func stopServer() {
-        if state.settings.mode == .remote {
-            Task { @MainActor in
-                await state.remote.disconnect()
-            }
-            return
-        }
-        state.server.stopRequested()
-    }
-
-    @objc private func restartServer() {
-        if state.settings.mode == .remote {
-            if case .needsPassword = state.remote.state {
-                state.showMainWindow()
-                return
-            }
-            let profile = state.settings.remoteProfile
-            Task { @MainActor in
-                await state.remote.restartTunnel(profile: profile)
-            }
-            return
-        }
-        if case .needsPassword = state.server.state {
-            state.showMainWindow()
-            return
-        }
-        state.server.restartRequested()
-    }
-
-    @objc private func openSettings() {
-        state.openSettings()
     }
 
     @objc private func quitFully() {

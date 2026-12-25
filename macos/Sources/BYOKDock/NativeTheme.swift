@@ -362,6 +362,8 @@ enum ThemeBootstrap {
 /// Геометрия нативной оболочки (в точках).
 enum NativeLayout {
     static let headerHeight: CGFloat = 54
+    /// Верхняя зона веб-UI, зарезервированная под нативные traffic lights (CSS --app-top-safe).
+    static let appTopSafeHeight: CGFloat = 40
     /// Зона слева под нативные traffic lights (x ≈ 14…70) + воздух до логотипа.
     static let trafficLightReserve: CGFloat = 84
     static let headerHorizontalPadding: CGFloat = 14

@@ -27,8 +27,8 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки SSH-режима v0.5.0"
-for file in RemoteProfile.swift SSHCommandBuilder.swift RemoteServerController.swift RemoteSettingsView.swift RemoteStatusBadge.swift; do
+echo "Структурные проверки SSH-режима v0.5.0 (интеграция в веб-UI v0.6.0)"
+for file in RemoteProfile.swift SSHCommandBuilder.swift RemoteServerController.swift; do
   check "есть Sources/BYOKDock/$file" test -f "$SRC_DIR/$file"
 done
 
@@ -69,27 +69,23 @@ contains "RemoteServerController: health через туннель" "$SRC_DIR/Re
 contains "RemoteServerController: пароль только в stdin" "$SRC_DIR/RemoteServerController.swift" "stdin: password"
 contains "RemoteServerController: SSH-туннель только loopback" "$SRC_DIR/RemoteServerController.swift" "SSHCommandBuilder.tunnelArguments"
 
-contains "SettingsView: раздел удалённого сервера" "$SRC_DIR/SettingsView.swift" "RemoteSettingsView("
-contains "SettingsView: подтверждение остановки remote" "$SRC_DIR/SettingsView.swift" "stopRemoteConfirmOverlay"
-contains "SettingsView: переключатель режима" "$SRC_DIR/SettingsView.swift" "ModeSwitchView("
-contains "RemoteSettingsView: alias и ручной режим" "$SRC_DIR/RemoteSettingsView.swift" "Host / порт / пользователь"
-contains "RemoteSettingsView: проверка подключения" "$SRC_DIR/RemoteSettingsView.swift" "Проверить подключение"
-contains "RemoteSettingsView: пароль скрытый" "$SRC_DIR/RemoteSettingsView.swift" "SecureField("
-contains "RemoteSettingsView: предупреждение про SSH" "$SRC_DIR/RemoteSettingsView.swift" "StrictHostKeyChecking=yes"
-contains "RemoteSettingsView: забыть пароль" "$SRC_DIR/RemoteSettingsView.swift" "Забыть пароль"
-
-contains "RootView: удалённый placeholder" "$SRC_DIR/RootView.swift" "remotePlaceholder"
-contains "RootView: пароль удалённого vault" "$SRC_DIR/RootView.swift" "Пароль удалённого vault"
-contains "RootView: переключатель режима в шапке" "$SRC_DIR/RootView.swift" "onSwitchMode"
-contains "RootView: возврат в локальный режим при ошибке" "$SRC_DIR/RootView.swift" "Вернуться в локальный режим"
-contains "AppHeaderView: переключатель Локальный/Удалённый" "$SRC_DIR/AppHeaderView.swift" "ModeSwitchView("
-contains "AppHeaderView: SSH-бейдж" "$SRC_DIR/AppHeaderView.swift" "RemoteStatusBadge("
-contains "AppHeaderView: статус remote" "$SRC_DIR/AppHeaderView.swift" "Работает (удалённо)"
+contains "AppBridge: remote.check через RemoteServerController" "$SRC_DIR/AppBridge.swift" "await state.remote.checkRemote(profile: profile)"
+contains "AppBridge: remote.connect через connectUsingSavedPassword" "$SRC_DIR/AppBridge.swift" "await state.remote.connectUsingSavedPassword(profile: profile)"
+contains "AppBridge: remote.disconnect" "$SRC_DIR/AppBridge.swift" "await state.remote.disconnect()"
+contains "AppBridge: remote.stop через stopRemoteServer" "$SRC_DIR/AppBridge.swift" "await state.remote.stopRemoteServer(profile: state.settings.remoteProfile)"
+contains "AppBridge: remote.restart через restartTunnel" "$SRC_DIR/AppBridge.swift" "await state.remote.restartTunnel(profile: profile)"
+contains "AppBridge: пароль удалённого vault через submitPassword" "$SRC_DIR/AppBridge.swift" "await state.remote.submitPassword(profile: profile, password: password)"
+contains "AppBridge: «Забыть пароль» удалённого vault" "$SRC_DIR/AppBridge.swift" "state.remote.forgetPassword(profile: state.settings.remoteProfile)"
+contains "AppBridge: переключение режима" "$SRC_DIR/AppBridge.swift" 'case "mode.set":'
+contains "AppState: switchModeAsync" "$SRC_DIR/AppState.swift" "func switchModeAsync"
 contains "AppState: переключение режима" "$SRC_DIR/AppState.swift" "func switchMode("
 contains "ServerController: запрет локального запуска в remote" "$SRC_DIR/ServerController.swift" "guard isLocalMode else { return }"
 contains "AppDelegate: автозапуск активного режима" "$SRC_DIR/AppDelegate.swift" "startActiveServerOnLaunch()"
-contains "MenuBarController: переключение режима" "$SRC_DIR/MenuBarController.swift" "selectRemoteMode"
 contains "AppSettings: режим сохраняется" "$SRC_DIR/AppSettings.swift" "server.mode"
+contains "WebView: локальный UI в приложении" "$SRC_DIR/WebView.swift" "LocalUIScheme.entryURL"
+contains "RootView: только веб-UI" "$SRC_DIR/RootView.swift" "WebContentView("
+not_contains "UI: нет нативного RemoteSettingsView" "RemoteSettingsView"
+not_contains "UI: нет нативного переключателя ModeSwitchView" "ModeSwitchView"
 
 not_contains "нет StrictHostKeyChecking=no" "StrictHostKeyChecking=no"
 not_contains "нет sshpass в аргументах" '"sshpass"'

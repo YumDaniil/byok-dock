@@ -33,6 +33,22 @@ enum ServerConfig {
             .appendingPathComponent("byokdock.mjs")
     }
 
+    /// Локальный UI из бандла: `Contents/Resources/app/public/` (index.html, ui.css, ui.js).
+    static var localUIPublicDirectory: URL? {
+        appDirectoryURL?.appendingPathComponent("public", isDirectory: true)
+    }
+
+    /// Папка данных сервера (для «О приложении»); в тестах не создаётся и не читается.
+    static var dataDirectoryPath: String {
+        if let override = ProcessInfo.processInfo.environment["BYOKDOCK_HOME"], !override.isEmpty {
+            return override
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent("byokdock", isDirectory: true)
+            .path
+    }
+
     // MARK: Аргументы запуска
 
     /// Пароль передаётся только через stdin (`--password-stdin`), никогда через argv.
@@ -84,6 +100,13 @@ enum ServerConfig {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" else { return false }
         guard let host = url.host?.lowercased(), allowedHosts.contains(host) else { return false }
         return (url.port ?? 80) == port
+    }
+
+    /// Локальный UI приложения всегда загружается со схемы `byokdock://app/…`.
+    static func isAllowedLocalUIURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "byokdock" else { return false }
+        guard let host = url.host?.lowercased(), host == "app" else { return false }
+        return true
     }
 
     // MARK: Проверка ресурсов бандла

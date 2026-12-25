@@ -11,43 +11,11 @@
 </head>
 <body>
 
-  <!-- Вход: ключ хаба вводится скрыто и хранится только в sessionStorage -->
-  <div id="loginScreen" class="login-screen">
-    <div class="login-card">
-      <div class="brand brand--login">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 32 32" focusable="false">
-            <rect x="2.5" y="2.5" width="27" height="27" rx="8" fill="none" stroke="currentColor" stroke-width="1.8"/>
-            <circle cx="12" cy="15" r="3.4" fill="none" stroke="currentColor" stroke-width="2"/>
-            <path d="M15.4 15H25v3.2h-2.4V21h-2.6v-2.8h-4.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </span>
-        <span class="brand-text">
-          <span class="brand-name">BYOK Dock</span>
-          <span class="brand-tag">local key dock</span>
-        </span>
-      </div>
+  <!-- Верхняя зона под нативные traffic lights (CSS --app-top-safe; 0 в браузере) -->
+  <div class="app-top-safe" aria-hidden="true"></div>
 
-      <p class="eyebrow">Локальный шлюз ключей</p>
-      <h1 class="login-title">Вход в BYOK Dock</h1>
-      <p class="login-lead">Введите ключ хаба <code>byokdock_...</code>, чтобы управлять провайдерами, моделями и синхронизацией с Hermes.</p>
-
-      <form id="loginForm" class="form" novalidate>
-        <label class="field" for="loginKey">
-          <span>Ключ хаба</span>
-        </label>
-        <input id="loginKey" class="input" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_..." aria-describedby="loginHelp" required>
-        <p class="field-hint" id="loginHelp">Ключ хранится только в <code>sessionStorage</code> этой вкладки и не попадает в URL или <code>localStorage</code>.</p>
-        <p id="loginError" class="form-error" role="alert" hidden></p>
-        <button id="loginBtn" class="btn btn-primary btn-block" type="submit">Войти</button>
-      </form>
-
-      <p class="login-foot">Сервер слушает только <code>127.0.0.1</code>. Ключ хаба не отправляется никуда, кроме вашего локального шлюза.</p>
-    </div>
-  </div>
-
-  <!-- Приложение -->
-  <div id="app" class="app" hidden>
+  <!-- Приложение: разделы видны сразу, без полноэкранного входа -->
+  <div id="app" class="app">
     <aside class="sidebar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
@@ -91,12 +59,17 @@
           <span class="status-dot" id="sidebarDot"></span>
           <div class="gateway-text">
             <strong id="sidebarStatus">Проверяем шлюз</strong>
-            <span id="sidebarVersion">v0.2.0 · 127.0.0.1</span>
+            <span id="sidebarVersion">v0.6.0 · 127.0.0.1</span>
           </div>
         </div>
-        <button class="btn btn-ghost sidebar-logout" type="button" data-action="logout">
+        <div class="sidebar-key" id="sidebarKeyState">
+          <span class="status-dot" id="sidebarKeyDot"></span>
+          <span id="sidebarKeyText">Ключ не введён</span>
+        </div>
+        <p class="sidebar-note">Ключ хаба хранится только в <code>sessionStorage</code> этой вкладки.</p>
+        <button class="btn btn-ghost sidebar-logout" id="logoutBtn" type="button" data-action="logout" hidden>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/></svg>
-          <span>Выйти</span>
+          <span>Забыть ключ вкладки</span>
         </button>
       </div>
     </aside>

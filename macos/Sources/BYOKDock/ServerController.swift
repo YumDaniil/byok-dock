@@ -123,13 +123,27 @@ final class ServerController: NSObject, ObservableObject {
         guard isLocalMode else { return }
         switch state {
         case .stopped, .error:
-            if let password = unlockedPassword {
-                Task { await self.start(password: password, saveToKeychain: false, fromKeychain: false) }
-            } else {
-                state = .needsPassword(message: nil)
-            }
+            Task { await self.startFromUI() }
         case .needsPassword:
             break
+        default:
+            break
+        }
+    }
+
+    /// Запуск из веб-UI/моста: пароль из памяти, затем из Keychain, иначе запрос пароля.
+    func startFromUI() async {
+        guard isLocalMode else { return }
+        switch state {
+        case .stopped, .error:
+            if let password = unlockedPassword {
+                await start(password: password, saveToKeychain: false, fromKeychain: false)
+            } else if passwordSavedInKeychain, let saved = keychain.readPassword() {
+                await start(password: saved, saveToKeychain: false, fromKeychain: true)
+            } else {
+                refreshKeychainStatus()
+                state = .needsPassword(message: nil)
+            }
         default:
             break
         }

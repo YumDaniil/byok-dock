@@ -1,5 +1,92 @@
 # Changelog
 
+## v0.6.0
+
+**Интерфейс отдельно от сервера, веб-UI — единственное рабочее окно
+(macOS-приложение).** Локальный UI (`public/index.html`, `ui.css`, `ui.js`)
+лежит в бандле (`Contents/Resources/app/public/`) и открывается в `WKWebView`
+по схеме `byokdock://app/index.html` через `WKURLSchemeHandler` — без
+Node-сервера. Белый список файлов (`/`, `/index.html`, `/ui.css`, `/ui.js`),
+path traversal/percent-encoding/обратный слэш → 404, CSP без внешних
+источников. JS-мост `byokdock` (`WKScriptMessageHandlerWithReply`, только
+origin `byokdock://app`) управляет сервером и настройками: `status`,
+`server.start/stop/restart`, `password.submit/forget`, `settings.get/set`
+(порт, LAN, SSH-профиль, тема/акцент, Keychain), `mode.set`,
+`remote.check/connect/disconnect/stop/restart`, `open.browser`, `log.get` и
+`api.request` — мост-прокси к `127.0.0.1` (`/api/*`, `/health`), поэтому CORS
+не нужен и не открывается. Пароль vault вводится в веб-карточке и уходит в
+Swift → stdin Node; Keychain/автостарт сохранены; ошибка/занятый порт — поля
+«Порт»/«Повторить» в UI. Удалены нативная шапка `AppHeaderView`, окно настроек
+`SettingsView`, `NativeControls`, `RemoteSettingsView`, `RemoteStatusBadge` и
+нативные экраны пароля/ошибок/журнала; остались окно с `WKWebView`, мост,
+`AppState` и минимальный `MenuBarController` («Открыть BYOK Dock», статус,
+«Выйти полностью»). `traffic lights` остаются нативными, в CSS зарезервирована
+верхняя зона 40 px (`--app-top-safe`), окно тянется за свободную часть верхней
+полосы. Веб-UI: сайдбар и разделы «Обзор/Провайдеры/Модели/Hermes/Настройки»
+видны сразу, без полноэкранного логина; «Провайдеры»/«Модели»/Hermes без ключа
+показывают карточку ввода `byokdock_...` (ключ в `sessionStorage`); при
+остановленном сервере — офлайн-карточка с «Запустить»; «Настройки» в локальном
+UI доступны без ключа (тема/акцент, порт, LAN, SSH, Keychain, «О приложении»),
+в браузере/LAN настройки подключения требуют ключ. Темы/акценты
+синхронизируются с окном (`byokTheme`). Remote SSH-режим v0.5 сохранён и
+подключён к мосту. Встроенный сервер не менялся (`0.3.0`, 78 Node-тестов).
+Сборка `macos/build/BYOK Dock.app` (`0.6.0`, ad-hoc) — без установки в
+`/Applications` и без запуска приложения. Полный отчёт:
+[docs/v0.6.0.md](docs/v0.6.0.md).
+
+### Добавлено
+
+- `macos/Sources/BYOKDock/LocalUISchemeHandler.swift`: `LocalUIScheme`
+  (белый список, MIME, CSP, `isAppURL`, проверка пути внутри public) и
+  `LocalUISchemeHandler` (`WKURLSchemeHandler`, 200/404).
+- `macos/Sources/BYOKDock/AppBridge.swift`: `BridgePolicy`
+  (валидация `/api/*`/`/health`, методы GET/POST/DELETE, запрет `..`/`%2e`),
+  `BridgeSettingsParser` (порт/LAN/SSH-профиль/тема/акцент/Keychain),
+  `AppBridge` (`WKScriptMessageHandlerWithReply`, команды, проверка origin и
+  main frame), `AppBridgeBackend` (живой backend на `AppState` и фейковый для
+  тестов), `BridgeSnapshots` (status/settings-снимки без секретов),
+  `performAPIRequest` (URLSession-прокси на `127.0.0.1`).
+- `macos/Tests/AppBridgeSelfTest.swift` и секция в `scripts/test-macos-ui.sh`:
+  185 Swift-проверок моста/локальной схемы/офлайн-состояний.
+- `public/ui.js`: детектор приложения `window.__BYOK_APP__`/мост `byokdock`,
+  `bridgeCall`, мост-прокси API, карточки ключа/пароля/офлайн/ошибки порта,
+  настройки подключения в веб-UI, `startStatusPolling`,
+  `window.__byokStatusChanged`.
+- Поля в `docs/v0.6.0.md`, раздел v0.6.0 в `docs/security.md` и README.
+
+### Изменено
+
+- `WebView.swift`: загрузка `byokdock://app/index.html`, `LocalUISchemeHandler`,
+  мост `byokdock` + тема `byokTheme`, маркер `__BYOK_APP__`, навигация только
+  `byokdock://app`, зона перетаскивания `WindowDragHandleView` в верхней полосе,
+  push статуса через `__byokStatusChanged`, перезагрузка после падения процесса.
+- `RootView.swift`: только `WebContentView` (без шапки, заглушек, пароля, лога).
+- `AppState.swift`: удалены окно настроек и `openSettings`; добавлен
+  `switchModeAsync`; chrome окна и full-size `WKWebView` сохранены.
+- `MenuBarController.swift`: минимальное меню (открыть, статус, выйти).
+- `BYOKDockApp.swift`: удалена команда «Настройки…».
+- `ServerController.swift`: `startFromUI()` — запуск из веб-UI (пароль из
+  памяти → Keychain → запрос пароля); `startRequested` использует его.
+- `ThemeSync.swift`: `setPreferences` для `settings.set`.
+- `ServerConfig.swift`: `localUIPublicDirectory`, `dataDirectoryPath`,
+  `isAllowedLocalUIURL`.
+- `NativeTheme.swift`: `NativeLayout.appTopSafeHeight = 40`.
+- `public/index.html`, `public/ui.css`, `public/ui.js`: полноэкранный логин
+  удалён; сайдбар/разделы видны сразу; добавлены app-safe зона, карточки
+  ключа/пароля/офлайн, настройки сервера/LAN/SSH/Keychain, «О приложении»,
+  журналы; кнопка «Забыть ключ вкладки».
+- Тесты: `test/ui.test.mjs` обновлён под v0.6.0 (78 Node-тестов),
+  `scripts/test-macos-ui.sh` (216 shell-проверок + 129 NativeThemeSelfTest +
+  185 AppBridgeSelfTest), `scripts/test-macos-remote.sh`, `verify-macos-bundle.sh`
+  (ожидает `0.6.0`), `scripts/build-macos.sh` (`VERSION=0.6.0`).
+- `macos/Info.plist` / `macos/project.yml`: версия `0.6.0`, build `6`.
+
+### Удалено
+
+- `macos/Sources/BYOKDock/AppHeaderView.swift`, `SettingsView.swift`,
+  `NativeControls.swift`, `RemoteSettingsView.swift`, `RemoteStatusBadge.swift`.
+- Нативные экраны пароля/ошибок/журнала (`RootView`), команда «Настройки…».
+
 ## v0.5.0
 
 **Удалённый сервер BYOK Dock по OpenSSH (macOS-приложение).** Режим

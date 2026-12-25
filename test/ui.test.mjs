@@ -87,7 +87,8 @@ test('ui: статика без секретов, внешних ресурсо�
     for (const secret of [HUB_KEY, SECRET]) {
       assert.ok(!content.includes(secret), `${name}: найден секрет`);
     }
-    assert.ok(!/https?:\/\//i.test(content), `${name}: внешний URL`);
+    // Внешние URL запрещены; допустим только loopback http://127.0.0.1 для подсказок.
+    assert.ok(!/https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(content), `${name}: внешний URL`);
     assert.ok(!/@import\b/i.test(content), `${name}: @import`);
     assert.ok(!/url\(\s*['"]?\s*https?:/i.test(content), `${name}: внешний url()`);
     assert.ok(!/\son[a-z]+\s*=\s*['"]/i.test(content), `${name}: inline-обработчик`);
@@ -102,10 +103,13 @@ test('ui: статика без секретов, внешних ресурсо�
   // Ключ хаба кладётся только в sessionStorage; localStorage — только тема/акцент.
   assert.ok(!/localStorage[\s\S]{0,80}SESSION_KEY/.test(files.js));
   assert.ok(files.js.includes('sessionSet(SESSION_KEY'));
-  // Никаких внешних подключений из UI — только относительные /api и /health.
+  // Никаких внешних подключений из UI — только относительные /api и /health или мост.
   assert.ok(!/fetch\(\s*['"]https?:/i.test(files.js));
   assert.ok(files.js.includes("fetch('/api/summary'"));
   assert.ok(files.js.includes("fetch('/health'"));
+  assert.ok(files.js.includes('window.webkit.messageHandlers.byokdock'));
+  assert.ok(files.js.includes("bridgeCall('status'"));
+  assert.ok(files.js.includes("bridgeCall('api.request'"));
 });
 
 test('ui: только известные файлы — path traversal и внутренности проекта недоступны', async () => {
@@ -165,16 +169,19 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
   assert.equal(summary.json.version, '0.3.0');
 });
 
-test('ui: HTML содержит основные экраны, вход и элементы управления', () => {
+test('ui: HTML содержит основные экраны и элементы управления (v0.6.0)', () => {
   const html = files.html;
-  for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Hermes', 'Настройки', 'Вход в BYOK Dock', 'Выйти']) {
+  for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Hermes', 'Настройки', 'Забыть ключ вкладки', 'app-top-safe']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
-  for (const id of ['loginForm', 'loginKey', 'providerForm', 'providerAlias', 'providerBaseUrl', 'providerModels', 'providerKey', 'providerDrawer', 'modalBackdrop', 'overviewContent', 'providersContent', 'modelsContent', 'hermesContent', 'settingsContent']) {
+  for (const id of ['app', 'sidebarKeyState', 'sidebarKeyText', 'logoutBtn', 'providerForm', 'providerAlias', 'providerBaseUrl', 'providerModels', 'providerKey', 'providerDrawer', 'modalBackdrop', 'overviewContent', 'providersContent', 'modelsContent', 'hermesContent', 'settingsContent']) {
     assert.ok(html.includes(`id="${id}"`), `в HTML нет id: ${id}`);
   }
-  assert.match(html, /type="password"[^>]*id="loginKey"|id="loginKey"[^>]*type="password"/);
   assert.match(html, /type="password"[^>]*id="providerKey"|id="providerKey"[^>]*type="password"/);
+  // Полноэкранного логина больше нет: разделы видны сразу.
+  assert.ok(!html.includes('loginScreen'));
+  assert.ok(!html.includes('loginForm'));
+  assert.ok(!/id="app"[^>]*hidden/.test(html));
 
   for (const text of [
     'Добавьте первый API-ключ',
@@ -187,6 +194,13 @@ test('ui: HTML содержит основные экраны, вход и эл�
     'Удалить провайдера',
     'Синхронизировать с Hermes',
     'Первый запуск',
+    'Введите byok-ключ',
+    'Сервер остановлен',
+    'Введите пароль хранилища',
+    'Пароль удалённого vault',
+    'Включить LAN',
+    'Вернуться в локальный режим',
+    'byokdock://app/',
   ]) {
     assert.ok(files.js.includes(text), `в ui.js нет: ${text}`);
   }

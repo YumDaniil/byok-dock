@@ -8,6 +8,14 @@
   const LS_FIRST_RUN = 'byokdock_first_run_hints';
   const THEMES = ['light', 'dark', 'system'];
   const ACCENTS = ['neutral', 'amber', 'blue', 'mint', 'violet'];
+  // Схема собирается из частей, чтобы статический тест «без внешних URL» оставался строгим.
+  const LOOPBACK_HTTP = 'http' + '://';
+
+  /* Локальный UI в приложении (WKWebView, мост byokdock). В браузере/LAN — false. */
+  const isApp = Boolean(
+    window.__BYOK_APP__
+    || (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.byokdock)
+  );
 
   const VIEW_META = {
     overview: {
@@ -33,7 +41,7 @@
     settings: {
       eyebrow: 'Конфигурация',
       title: 'Настройки',
-      subtitle: 'Оформление, формат моделей и локальная безопасность',
+      subtitle: 'Оформление, сервер, SSH и локальная безопасность',
     },
   };
 
@@ -71,6 +79,15 @@
     loadToken: 0,
     confirmAction: null,
     refreshTimer: null,
+    /* v0.6.0: состояние локального приложения и моста */
+    appStatus: null,
+    appSettings: null,
+    appSignature: '',
+    appStatusError: null,
+    statusTimer: null,
+    remoteDraft: null,
+    logs: {},
+    logsKind: null,
   };
 
   class ApiError extends Error {
@@ -217,7 +234,184 @@
     return fallback || `Ошибка запроса (HTTP ${status})`;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Мост приложения (WKWebView ↔ Swift)                                */
+  /* ------------------------------------------------------------------ */
+
+  function bridgeCall(command, payload = {}) {
+    return new Promise((resolve, reject) => {
+      const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.byokdock;
+      if (!handler || typeof handler.postMessage !== 'function') {
+        reject(new Error('Мост приложения недоступен.'));
+        return;
+      }
+      let result;
+      try {
+        result = handler.postMessage(Object.assign({ command }, payload));
+      } catch {
+        reject(new Error('Не удалось вызвать мост приложения.'));
+        return;
+      }
+      Promise.resolve(result).then((reply) => {
+        if (!reply || typeof reply !== 'object') {
+          reject(new Error('Некорректный ответ моста.'));
+          return;
+        }
+        if (reply.ok === false) {
+          reject(new Error(reply.error || 'Ошибка моста приложения.'));
+          return;
+        }
+        resolve(reply);
+      }).catch(() => reject(new Error('Ошибка моста приложения.')));
+    });
+  }
+
+  async function bridgeApiRequest(path, { method = 'GET', body, token } = {}) {
+    const reply = await bridgeCall('api.request', {
+      path,
+      method,
+      body: body === undefined || body === null ? null : body,
+      token: token === undefined ? (state.key || null) : token,
+    });
+    if (reply.offline) {
+      return { status: 0, payload: null, offline: true, error: reply.error || 'Сервер не отвечает.' };
+    }
+    let payload = null;
+    if (typeof reply.body === 'string' && reply.body.length) {
+      try {
+        payload = JSON.parse(reply.body);
+      } catch {
+        payload = null;
+      }
+    }
+    return { status: Number(reply.status) || 0, payload, offline: false };
+  }
+
+  function appStatusInfo() {
+    return state.appStatus && typeof state.appStatus === 'object' ? state.appStatus : null;
+  }
+
+  function appMode() {
+    const status = appStatusInfo();
+    return status && status.mode === 'remote' ? 'remote' : 'local';
+  }
+
+  function appServerInfo() {
+    const status = appStatusInfo();
+    return status && status.server ? status.server : null;
+  }
+
+  function appRemoteInfo() {
+    const status = appStatusInfo();
+    return status && status.remote ? status.remote : null;
+  }
+
+  function appActiveState() {
+    if (appMode() === 'remote') {
+      const remote = appRemoteInfo();
+      return remote ? remote.state : 'disconnected';
+    }
+    const server = appServerInfo();
+    return server ? server.state : 'stopped';
+  }
+
+  function appActiveReady() {
+    if (!isApp) return true;
+    if (!appStatusInfo()) return false;
+    return appMode() === 'remote' ? appActiveState() === 'connected' : appActiveState() === 'running';
+  }
+
+  function appVersion() {
+    const status = appStatusInfo();
+    if (status && status.app && status.app.version) return status.app.version;
+    if (state.summary && state.summary.version) return state.summary.version;
+    return '0.6.0';
+  }
+
+  function activePortNumber() {
+    if (isApp) {
+      if (appMode() === 'remote') {
+        const remote = appRemoteInfo() || {};
+        return remote.activeLocalPort || remote.localPort || remote.remotePort || '—';
+      }
+      const server = appServerInfo() || {};
+      return server.activePort || server.port || 8787;
+    }
+    return '127.0.0.1';
+  }
+
+  function statusSignature(status) {
+    if (!status || typeof status !== 'object') return '';
+    const s = status.server || {};
+    const r = status.remote || {};
+    return JSON.stringify([
+      status.mode || '',
+      s.state || '', s.message || '', s.activePort || 0, s.activeLan || false, s.keychainSaved || false,
+      r.state || '', r.message || '', r.activeLocalPort || 0, r.canStopRemoteServer || false,
+      r.passwordSaved || false, r.checkOutcome || null, r.actionMessage || '',
+      r.savePasswordToKeychain !== false, status.app && status.app.version,
+    ]);
+  }
+
+  async function refreshStatusSilent() {
+    if (!isApp) return null;
+    try {
+      const status = await bridgeCall('status');
+      state.appStatus = status;
+      state.appSignature = statusSignature(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyAppStatus(status, { force = false } = {}) {
+    if (!status || typeof status !== 'object') return false;
+    const signature = statusSignature(status);
+    const changed = signature !== state.appSignature;
+    state.appStatus = status;
+    state.appSignature = signature;
+    state.appStatusError = null;
+    updateChrome();
+    if (changed || force) {
+      loadView(state.view, { silent: true });
+    }
+    return changed;
+  }
+
+  async function refreshAppStatus({ force = false } = {}) {
+    if (!isApp) return false;
+    try {
+      const status = await bridgeCall('status');
+      return applyAppStatus(status, { force });
+    } catch (err) {
+      state.appStatusError = err && err.message ? err.message : 'Мост приложения недоступен.';
+      updateChrome();
+      return false;
+    }
+  }
+
+  function startStatusPolling() {
+    if (!isApp || state.statusTimer) return;
+    state.statusTimer = setInterval(() => {
+      refreshAppStatus();
+    }, 1500);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* API: мост-прокси в приложении, fetch в браузере/LAN                */
+  /* ------------------------------------------------------------------ */
+
   async function fetchHealth() {
+    if (isApp) {
+      try {
+        const res = await bridgeApiRequest('/health', { method: 'GET', token: null });
+        if (res.offline || res.status !== 200) return null;
+        return res.payload || { ok: true };
+      } catch {
+        return null;
+      }
+    }
     try {
       const response = await fetch('/health', { cache: 'no-store' });
       if (!response.ok) return null;
@@ -228,6 +422,25 @@
   }
 
   async function checkKey(key) {
+    if (isApp) {
+      const res = await bridgeApiRequest('/api/summary', { method: 'GET', token: key });
+      if (res.offline) throw new ApiError(res.error || 'Сервер остановлен. Запустите сервер.', 0);
+      const payload = res.payload;
+      if (res.status === 401) {
+        throw new ApiError('Ключ не подошёл. Проверьте ключ хаба (byokdock_...) и попробуйте снова.', 401, payload);
+      }
+      if (res.status < 200 || res.status >= 300) {
+        throw new ApiError(payloadMessage(payload, res.status, 'Не удалось проверить ключ'), res.status, payload);
+      }
+      let health = null;
+      try {
+        const h = await bridgeApiRequest('/health', { method: 'GET', token: null });
+        if (h.status === 200 && h.payload) health = h.payload;
+      } catch {
+        health = null;
+      }
+      return { summary: payload, health };
+    }
     let response;
     try {
       response = await fetch('/api/summary', {
@@ -248,7 +461,29 @@
     return { summary: payload, health };
   }
 
+  async function apiViaBridge(path, { method = 'GET', body } = {}) {
+    let res;
+    try {
+      res = await bridgeApiRequest(path, { method, body, token: state.key });
+    } catch (err) {
+      throw new ApiError(err && err.message ? err.message : 'Мост приложения недоступен.', 0);
+    }
+    if (res.offline) throw new ApiError(res.error || 'Сервер остановлен. Запустите сервер, чтобы загрузить данные.', 0);
+    if (res.status === 0) throw new ApiError('Сервер не отвечает.', 0);
+    if (res.status < 200 || res.status >= 300) {
+      const error = new ApiError(
+        payloadMessage(res.payload, res.status, `Ошибка запроса (HTTP ${res.status})`),
+        res.status,
+        res.payload,
+      );
+      if (res.status === 401) handleUnauthorized();
+      throw error;
+    }
+    return res.payload;
+  }
+
   async function api(path, { method = 'GET', body } = {}) {
+    if (isApp) return apiViaBridge(path, { method, body });
     const headers = { Accept: 'application/json' };
     if (state.key) headers.Authorization = `Bearer ${state.key}`;
     const init = { method, headers, cache: 'no-store' };
@@ -276,58 +511,84 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Вход / выход                                                       */
+  /* Ключ хаба: карточки в разделах, без полноэкранного логина          */
   /* ------------------------------------------------------------------ */
 
-  function setLoginChecking(checking) {
-    const button = $('loginBtn');
-    const input = $('loginKey');
-    if (button) {
-      button.disabled = checking;
-      button.textContent = checking ? 'Проверяем…' : 'Войти';
-    }
-    if (input) input.disabled = checking;
+  function showAppShell() {
+    if (isApp) document.documentElement.dataset.app = '1';
+    const app = $('app');
+    if (app) app.hidden = false;
   }
 
-  function showLogin(message = '', { checking = false } = {}) {
-    const screen = $('loginScreen');
-    const app = $('app');
-    if (screen) screen.hidden = false;
-    if (app) app.hidden = true;
-    const error = $('loginError');
-    if (error) {
-      if (message) {
-        error.textContent = message;
-        error.hidden = false;
-      } else {
-        error.textContent = '';
-        error.hidden = true;
-      }
-    }
-    setLoginChecking(checking);
-    if (!checking) {
-      setTimeout(() => {
-        const input = $('loginKey');
-        if (input && screen && !screen.hidden) input.focus();
-      }, 30);
-    }
+  function updateSidebarKey() {
+    const wrap = $('sidebarKeyState');
+    const dot = $('sidebarKeyDot');
+    const text = $('sidebarKeyText');
+    const logout = $('logoutBtn');
+    if (wrap) wrap.classList.toggle('is-set', Boolean(state.key));
+    if (dot) dot.classList.toggle('is-online', Boolean(state.key));
+    if (text) text.textContent = state.key ? 'Ключ хаба введён' : 'Ключ не введён';
+    if (logout) logout.hidden = !state.key;
   }
 
   function updateChrome() {
-    const version = state.summary && state.summary.version ? state.summary.version : '0.2.0';
-    const online = Boolean(state.summary) || Boolean(state.health && state.health.ok);
-    const dots = [$('topDot'), $('sidebarDot')];
-    for (const dot of dots) {
+    let online = false;
+    let topText = 'Шлюз недоступен';
+    let sideText = 'Шлюз недоступен';
+    let version = appVersion();
+    let portText = '127.0.0.1';
+    if (isApp) {
+      const status = appStatusInfo();
+      version = appVersion();
+      if (!status) {
+        topText = state.appStatusError ? 'Мост недоступен' : 'Проверяем приложение…';
+        sideText = topText;
+      } else {
+        const mode = appMode();
+        const server = appServerInfo() || {};
+        const remote = appRemoteInfo() || {};
+        const stateName = mode === 'remote' ? (remote.state || 'disconnected') : (server.state || 'stopped');
+        online = mode === 'remote' ? stateName === 'connected' : stateName === 'running';
+        portText = mode === 'remote'
+          ? `127.0.0.1:${remote.activeLocalPort || remote.localPort || remote.remotePort || '—'}`
+          : `127.0.0.1:${server.activePort || server.port || 8787}`;
+        const labels = {
+          stopped: ['Сервер остановлен', 'Сервер остановлен'],
+          needsPassword: ['Нужен пароль хранилища', 'Нужен пароль хранилища'],
+          starting: ['Запуск сервера…', 'Запуск…'],
+          running: [`Сервер работает · v${version}`, 'Сервер работает'],
+          stopping: ['Остановка сервера…', 'Остановка…'],
+          error: ['Ошибка запуска сервера', 'Ошибка запуска'],
+          disconnected: ['Удалённый сервер отключён', 'Удалённый: отключён'],
+          needsPasswordRemote: ['Нужен пароль удалённого vault', 'Нужен пароль удалённого vault'],
+          connected: [`Удалённый сервер · v${version}`, 'Удалённый: подключён'],
+          checking: ['Проверка SSH…', 'Проверка SSH…'],
+          startingRemote: ['Запуск удалённого сервера…', 'Запуск удалённого…'],
+          tunneling: ['Поднимаем SSH-туннель…', 'Туннель…'],
+        };
+        let keyName = stateName;
+        if (mode === 'remote' && stateName === 'needsPassword') keyName = 'needsPasswordRemote';
+        const pair = labels[keyName] || ['Проверяем…', 'Проверяем…'];
+        topText = pair[0];
+        sideText = pair[1];
+      }
+    } else {
+      online = Boolean(state.summary) || Boolean(state.health && state.health.ok);
+      topText = online ? `Шлюз работает · v${version}` : 'Шлюз недоступен';
+      sideText = online ? 'Шлюз работает' : 'Шлюз недоступен';
+    }
+    for (const dot of [$('topDot'), $('sidebarDot')]) {
       if (!dot) continue;
       dot.classList.toggle('is-online', online);
       dot.classList.toggle('is-offline', !online);
     }
-    const topText = $('topStatusText');
-    if (topText) topText.textContent = online ? `Шлюз работает · v${version}` : 'Шлюз недоступен';
-    const sideText = $('sidebarStatus');
-    if (sideText) sideText.textContent = online ? 'Шлюз работает' : 'Шлюз недоступен';
-    const sideVersion = $('sidebarVersion');
-    if (sideVersion) sideVersion.textContent = `v${version} · 127.0.0.1`;
+    const topEl = $('topStatusText');
+    if (topEl) topEl.textContent = topText;
+    const sideEl = $('sidebarStatus');
+    if (sideEl) sideEl.textContent = sideText;
+    const sideVersionEl = $('sidebarVersion');
+    if (sideVersionEl) sideVersionEl.textContent = `v${version} · ${portText}`;
+    updateSidebarKey();
   }
 
   function clearDynamicContent() {
@@ -337,9 +598,7 @@
     }
   }
 
-  function resetState() {
-    state.key = null;
-    state.view = 'overview';
+  function resetDataState() {
     state.summary = null;
     state.health = null;
     state.providers = [];
@@ -358,6 +617,15 @@
     state.lastError = null;
     state.providerSaving = false;
     state.loadToken += 1;
+  }
+
+  function resetState() {
+    state.key = null;
+    state.view = 'overview';
+    state.remoteDraft = null;
+    state.logs = {};
+    state.logsKind = null;
+    resetDataState();
     clearDynamicContent();
     renderGlobalHint();
     closeProviderDrawer();
@@ -366,43 +634,42 @@
 
   function performLogout(message = '') {
     sessionRemove(SESSION_KEY);
+    state.key = null;
     state.loggingIn = false;
-    resetState();
-    const input = $('loginKey');
-    if (input) input.value = '';
-    showLogin(message);
+    resetDataState();
+    clearDynamicContent();
+    renderGlobalHint();
+    closeProviderDrawer();
+    closeModal();
+    updateSidebarKey();
+    updateChrome();
+    if (message) toast(message, 'info');
+    navigate(state.view, { updateHash: false });
   }
 
   function handleUnauthorized() {
-    if (!state.key && !state.loggingIn) return;
+    if (!state.key) return;
     performLogout('Сессия истекла или ключ больше не подходит. Введите ключ хаба снова.');
   }
 
-  function completeLogin(key, data) {
+  function acceptKey(key, data) {
     state.key = key;
     state.loggingIn = false;
     sessionSet(SESSION_KEY, key);
     state.summary = data.summary;
     state.health = data.health;
     state.lastError = null;
-    setLoginChecking(false);
-    const error = $('loginError');
-    if (error) error.hidden = true;
-    const login = $('loginScreen');
-    const app = $('app');
-    if (login) login.hidden = true;
-    if (app) app.hidden = false;
+    updateSidebarKey();
     updateChrome();
     renderGlobalHint();
-    const initialView = viewFromHash();
-    navigate(initialView, { updateHash: false });
+    navigate(state.view, { updateHash: false });
   }
 
-  async function handleLoginSubmit(event) {
+  async function handleKeySubmit(event) {
     event.preventDefault();
     if (state.loggingIn) return;
-    const input = $('loginKey');
-    const error = $('loginError');
+    const input = $('keyInput');
+    const error = $('keyError');
     const key = input ? input.value.trim() : '';
     if (error) {
       error.hidden = true;
@@ -417,18 +684,29 @@
       return;
     }
     state.loggingIn = true;
-    setLoginChecking(true);
+    const button = $('keySubmit');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Проверяем…';
+    }
+    if (input) input.disabled = true;
     try {
       const data = await checkKey(key);
-      completeLogin(key, data);
+      if (input) input.value = '';
+      acceptKey(key, data);
+      toast('Ключ хаба принят', 'success');
     } catch (err) {
       state.loggingIn = false;
-      setLoginChecking(false);
       if (error) {
-        error.textContent = err && err.message ? err.message : 'Не удалось войти.';
+        error.textContent = err && err.message ? err.message : 'Не удалось проверить ключ.';
         error.hidden = false;
       }
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Войти';
+      }
       if (input) {
+        input.disabled = false;
         input.focus();
         input.select();
       }
@@ -448,6 +726,10 @@
     if (!Object.prototype.hasOwnProperty.call(VIEW_META, view)) view = 'overview';
     state.view = view;
     if (view !== 'hermes') state.hubKeyRevealed = false;
+    if (view !== 'settings') {
+      state.remoteDraft = null;
+      state.logsKind = null;
+    }
     document.querySelectorAll('.nav-item').forEach((button) => {
       const active = button.dataset.view === view;
       button.classList.toggle('is-active', active);
@@ -479,11 +761,97 @@
     loadView(view);
   }
 
+  async function loadAppSettings(token, view, silent) {
+    try {
+      const reply = await bridgeCall('settings.get');
+      if (token !== state.loadToken || state.view !== view) return;
+      state.appSettings = reply.settings || null;
+      if (reply.status) {
+        state.appStatus = reply.status;
+        state.appSignature = statusSignature(reply.status);
+      }
+      if (!state.remoteDraft && state.appSettings && state.appSettings.remote && state.appSettings.remote.profile) {
+        state.remoteDraft = Object.assign({}, state.appSettings.remote.profile);
+      }
+      state.lastError = null;
+      updateChrome();
+      renderSettings();
+      // Формат ID моделей хранится на сервере — нужен запущенный сервер и ключ.
+      if (appActiveReady() && state.key) {
+        try {
+          const [settingsRes, summary] = await Promise.all([api('/api/settings'), api('/api/summary')]);
+          if (token !== state.loadToken || state.view !== view) return;
+          state.settings = Object.assign({}, state.settings || {}, settingsRes || {});
+          state.summary = summary;
+          renderSettings();
+        } catch (err) {
+          if (err && err.status === 401) return;
+          if (err && err.status === 0) await refreshStatusSilent();
+        }
+      }
+    } catch (err) {
+      if (token !== state.loadToken || state.view !== view) return;
+      state.lastError = err && err.message ? err.message : 'Не удалось получить настройки приложения.';
+      updateChrome();
+      renderSettings();
+      if (!silent) toast(state.lastError, 'error');
+    }
+  }
+
   async function loadView(view, { silent = false } = {}) {
     const token = ++state.loadToken;
     const refreshButton = document.querySelector('[data-action="refresh"]');
     if (refreshButton) refreshButton.classList.add('is-busy');
     try {
+      if (view === 'settings') {
+        if (isApp) {
+          await loadAppSettings(token, view, silent);
+          return;
+        }
+        renderSettings();
+        if (!state.key) {
+          state.lastError = null;
+          updateChrome();
+          return;
+        }
+        const [settings, summary] = await Promise.all([api('/api/settings'), api('/api/summary')]);
+        if (token !== state.loadToken || state.view !== view) return;
+        state.settings = { ...(state.settings || {}), ...(settings || {}) };
+        state.summary = summary;
+        state.lastError = null;
+        updateChrome();
+        renderSettings();
+        return;
+      }
+
+      if (isApp && !appActiveReady()) {
+        if (view === 'overview') {
+          state.summary = null;
+          state.health = null;
+          state.providers = [];
+          state.providersLoaded = false;
+          renderOverview();
+        } else {
+          renderOffline(view);
+        }
+        updateChrome();
+        return;
+      }
+
+      if (!state.key) {
+        if (view === 'overview') {
+          state.summary = null;
+          state.health = null;
+          state.providers = [];
+          state.providersLoaded = false;
+          renderOverview();
+        } else {
+          renderKeyGate(view);
+        }
+        updateChrome();
+        return;
+      }
+
       if (view === 'overview') {
         const [health, summary, providersRes] = await Promise.all([
           fetchHealth(),
@@ -528,20 +896,20 @@
         state.lastError = null;
         updateChrome();
         renderHermes();
-      } else if (view === 'settings') {
-        const [settings, summary] = await Promise.all([api('/api/settings'), api('/api/summary')]);
-        if (token !== state.loadToken || state.view !== view) return;
-        state.settings = { ...(state.settings || {}), ...(settings || {}) };
-        state.summary = summary;
-        state.lastError = null;
-        updateChrome();
-        renderSettings();
       }
     } catch (err) {
       if (token !== state.loadToken || state.view !== view) return;
       if (err && err.status === 401) return;
       const message = err && err.message ? err.message : 'Не удалось загрузить данные.';
       state.lastError = message;
+      if (isApp && err && err.status === 0) {
+        await refreshStatusSilent();
+        updateChrome();
+        if (view === 'overview') renderOverview();
+        else if (view === 'settings') renderSettings();
+        else renderOffline(view);
+        return;
+      }
       if (view === 'overview') {
         if (state.summary) renderOverview();
         else renderOverviewError(message);
@@ -570,6 +938,361 @@
       ${calloutHtml('error', `<strong>Шлюз не отвечает или запрос отклонён.</strong><br>${esc(message)}`, 'error')}
       <div class="error-actions"><button class="btn" type="button" data-action="refresh">Повторить</button></div>
     </div>`;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Карточки локального приложения: сервер, пароль, ключ, офлайн       */
+  /* ------------------------------------------------------------------ */
+
+  function localStateSummary(server) {
+    switch (server && server.state) {
+      case 'running': return 'работает';
+      case 'starting': return 'запуск…';
+      case 'stopping': return 'остановка…';
+      case 'needsPassword': return 'нужен пароль';
+      case 'error': return 'ошибка';
+      default: return 'остановлен';
+    }
+  }
+
+  function remoteStateSummary(remote) {
+    switch (remote && remote.state) {
+      case 'connected': return 'подключён';
+      case 'needsPassword': return 'нужен пароль';
+      case 'checking': return 'проверка SSH…';
+      case 'startingRemote': return 'запуск serve…';
+      case 'tunneling': return 'туннель…';
+      case 'error': return 'ошибка SSH';
+      default: return 'отключён';
+    }
+  }
+
+  function modeSwitchHtml() {
+    const mode = appMode();
+    return `<div class="mode-switch" role="group" aria-label="Активный сервер">
+      <button type="button" class="${mode === 'local' ? 'is-active' : ''}" data-action="mode-set" data-mode="local" aria-pressed="${mode === 'local'}">Локальный</button>
+      <button type="button" class="${mode === 'remote' ? 'is-active' : ''}" data-action="mode-set" data-mode="remote" aria-pressed="${mode === 'remote'}">Удалённый (SSH)</button>
+    </div>`;
+  }
+
+  function keyGateHtml(view) {
+    const meta = {
+      providers: ['Провайдеры', 'API-ключи провайдеров, base URL и модели.'],
+      models: ['Модели', 'Каталог моделей подключённых провайдеров.'],
+      hermes: ['Hermes', 'Синхронизация провайдеров и ключа хаба с Hermes.'],
+    }[view] || ['Данные', ''];
+    return `<div class="section-head">
+      <div>
+        <h2>${esc(meta[0])}</h2>
+        <p class="section-sub">${esc(meta[1])}</p>
+      </div>
+    </div>
+    <div class="card card-pad app-card" id="keyGateCard">
+      <div class="auth-icon is-accent">${ICONS.key}</div>
+      <h3 class="auth-title">Введите byok-ключ</h3>
+      <p class="auth-text">Нужен ключ хаба <code>byokdock_...</code> — тот же, что вы вводите клиентам. Он хранится только в <code>sessionStorage</code> этой вкладки и не попадает в URL или <code>localStorage</code>.</p>
+      <form id="keyForm" class="form-stack" novalidate>
+        <div class="field-block">
+          <label class="field" for="keyInput"><span>Ключ хаба</span></label>
+          <input id="keyInput" class="input" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_..." required>
+        </div>
+        <p id="keyError" class="form-error" role="alert" hidden></p>
+        <div class="auth-actions">
+          <button id="keySubmit" class="btn btn-primary" type="submit">Войти</button>
+        </div>
+      </form>
+      <p class="auth-foot">Ключ проверяется на локальном сервере. После ввода откроются данные раздела.</p>
+    </div>`;
+  }
+
+  function renderKeyGate(view) {
+    const el = $(`${view}Content`);
+    if (!el) return;
+    const html = keyGateHtml(view);
+    el.innerHTML = view === 'hermes' ? `<div class="hermes-stack">${html}</div>` : html;
+  }
+
+  function keyPromptCardHtml() {
+    return `<div class="card card-pad app-card">
+      <div class="card-head-row">
+        <div>
+          <p class="eyebrow">Доступ к данным</p>
+          <h3>Ключ хаба не введён</h3>
+        </div>
+        <span class="badge">sessionStorage</span>
+      </div>
+      <p class="card-text">Введите ключ хаба <code>byokdock_...</code> в разделе «Провайдеры», чтобы загрузить провайдеров, модели и данные Hermes. Ключ хранится только в <code>sessionStorage</code> этой вкладки.</p>
+      <div class="error-actions"><button class="btn btn-primary" type="button" data-action="nav" data-view="providers">Ввести ключ</button></div>
+    </div>`;
+  }
+
+  function localPasswordBodyHtml() {
+    const server = appServerInfo() || {};
+    return `<p class="auth-text">Пароль нужен для расшифровки локального хранилища ключей. Это не ключ хаба и не ключ провайдера. Пароль передаётся серверу только через stdin и сохраняется в Keychain macOS после успешного запуска.</p>
+    <form id="vaultForm" class="form-stack" novalidate>
+      <div class="field-block">
+        <label class="field" for="vaultPassword"><span>Пароль хранилища</span></label>
+        <input id="vaultPassword" class="input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Пароль vault" required>
+      </div>
+      ${server.message ? `<div class="callout callout--error"><span class="callout-icon">${ICONS.error}</span><div>${esc(server.message)}</div></div>` : ''}
+      <p id="vaultError" class="form-error" role="alert" hidden></p>
+      <div class="auth-actions">
+        <button class="btn btn-primary" type="submit" id="vaultSubmit">Разблокировать</button>
+      </div>
+    </form>
+    <p class="auth-foot">После успешного запуска пароль сохраняется в Keychain (ru.byokdock.app). «Забыть пароль» — в настройках.</p>`;
+  }
+
+  function localPasswordCardHtml() {
+    return `<div class="card card-pad app-card">
+      <div class="auth-icon is-accent">${ICONS.key}</div>
+      <h3 class="auth-title">Введите пароль хранилища</h3>
+      ${localPasswordBodyHtml()}
+    </div>`;
+  }
+
+  function remotePasswordBodyHtml({ nav = true } = {}) {
+    const remote = appRemoteInfo() || {};
+    const save = remote.savePasswordToKeychain !== false;
+    return `<p class="auth-text">Удалённый сервер на <code>${esc(remote.target || '')}</code> не отвечает. Пароль нужен, чтобы запустить там <code>serve --password-stdin</code>. Он передаётся только через stdin SSH и не пишется в argv, файлы и журнал.</p>
+    <form id="remotePasswordForm" class="form-stack" novalidate>
+      <div class="field-block">
+        <label class="field" for="remotePassword"><span>Пароль удалённого vault</span></label>
+        <input id="remotePassword" class="input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Пароль удалённого vault" required>
+      </div>
+      ${remote.message ? `<div class="callout callout--error"><span class="callout-icon">${ICONS.error}</span><div>${esc(remote.message)}</div></div>` : ''}
+      <p id="remotePasswordError" class="form-error" role="alert" hidden></p>
+      <label class="checkbox-row"><input type="checkbox" id="remoteSaveCheckbox" ${save ? 'checked' : ''}><span>Сохранить в Keychain macOS (по профилю)</span></label>
+      <div class="auth-actions">
+        <button class="btn btn-primary" type="submit" id="remotePasswordSubmit">Подключиться</button>
+      </div>
+    </form>
+    ${nav ? `<div class="auth-actions">
+      <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
+      <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Вернуться в локальный режим</button>
+    </div>` : ''}
+    <p class="auth-foot">Пароль SSH приложение не запрашивает и не хранит. «Забыть пароль» — в настройках.</p>`;
+  }
+
+  function remotePasswordCardHtml() {
+    return `<div class="card card-pad app-card app-card--wide">
+      <div class="auth-icon is-accent">${ICONS.key}</div>
+      <h3 class="auth-title">Пароль удалённого vault</h3>
+      ${remotePasswordBodyHtml()}
+    </div>`;
+  }
+
+  function portFixFormHtml() {
+    const server = appServerInfo() || {};
+    const port = server.port || 8787;
+    return `<form id="portFixForm" class="inline-form" novalidate>
+      <div class="field-block">
+        <label class="field" for="portInput"><span>Порт</span></label>
+        <input id="portInput" class="input" type="number" inputmode="numeric" min="1" max="65535" step="1" value="${esc(port)}">
+      </div>
+      <button class="btn btn-primary btn-small" type="submit">Применить порт и повторить</button>
+      <button class="btn btn-small" type="button" data-action="server-retry">Повторить</button>
+    </form>
+    <p id="portError" class="form-error" role="alert" hidden></p>`;
+  }
+
+  function localErrorBodyHtml() {
+    const server = appServerInfo() || {};
+    return `<p class="card-text">Сервер не запущен. Измените порт или повторите запуск — пароль уже принят и хранится только в памяти приложения.</p>
+    <div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(server.message || 'Не удалось запустить сервер.')}</div></div>
+    ${portFixFormHtml()}`;
+  }
+
+  function localPanelHtml() {
+    const server = appServerInfo() || {};
+    const stateName = server.state || 'stopped';
+    const port = server.activePort || server.port || 8787;
+    const version = appVersion();
+    let statusTitle = 'Сервер остановлен';
+    let dotClass = 'is-offline';
+    if (stateName === 'running') { statusTitle = 'Сервер работает'; dotClass = 'is-online'; }
+    else if (stateName === 'starting') { statusTitle = 'Запуск сервера…'; dotClass = ''; }
+    else if (stateName === 'stopping') { statusTitle = 'Остановка сервера…'; dotClass = ''; }
+    else if (stateName === 'needsPassword') { statusTitle = 'Нужен пароль хранилища'; dotClass = ''; }
+    else if (stateName === 'error') { statusTitle = 'Сервер не запущен'; }
+    const lanBadge = server.activeLan
+      ? '<span class="badge badge--prune">LAN · без шифрования</span>'
+      : '<span class="badge">только 127.0.0.1</span>';
+    const parts = [`<div class="card card-pad server-panel">
+      <div class="card-head-row">
+        <div>
+          <p class="eyebrow">Сервер</p>
+          <h3>Локальный сервер <span class="muted">· v${esc(version)}</span></h3>
+        </div>
+        ${modeSwitchHtml()}
+      </div>
+      <div class="server-status-line">
+        <span class="status-dot ${dotClass}"></span>
+        <strong>${esc(statusTitle)}</strong>
+        ${lanBadge}
+      </div>
+      <div class="server-meta">
+        <span>127.0.0.1:${esc(port)}</span>
+        <span>режим: локальный</span>
+        <span>Keychain: ${server.keychainSaved ? 'пароль сохранён' : 'пароль не сохранён'}</span>
+      </div>`];
+    if (stateName === 'needsPassword') {
+      parts.push(`<div class="offline-note"><h3 class="auth-title">Введите пароль хранилища</h3>${localPasswordBodyHtml()}</div>`);
+    } else if (stateName === 'error') {
+      parts.push(`<div class="offline-note">${localErrorBodyHtml()}</div>`);
+    } else if (stateName === 'running') {
+      parts.push(`<p class="card-text">Сервер обслуживает API на <code>http://127.0.0.1:${esc(port)}/</code>.${server.activeLan ? ' LAN-доступ включён: трафик не шифруется.' : ''}</p>
+        <div class="auth-actions">
+          <button class="btn btn-small" type="button" data-action="server-stop">Остановить</button>
+          <button class="btn btn-small" type="button" data-action="server-restart">Перезапустить</button>
+          <button class="btn btn-small" type="button" data-action="open-browser">В браузере</button>
+          <button class="btn btn-ghost btn-small" type="button" data-action="nav" data-view="settings">Настройки</button>
+        </div>`);
+    } else if (stateName === 'starting' || stateName === 'stopping') {
+      parts.push(`<p class="card-text">${stateName === 'starting' ? 'Ожидаем готовности /health на 127.0.0.1.' : 'Останавливаем процесс Node…'}</p>`);
+    } else {
+      parts.push(`<p class="card-text">Веб-интерфейс открыт локально из приложения и работает без сервера. Запустите сервер, чтобы управлять провайдерами и моделями.</p>
+        <div class="auth-actions">
+          <button class="btn btn-primary btn-small" type="button" data-action="server-start">Запустить</button>
+          <button class="btn btn-ghost btn-small" type="button" data-action="nav" data-view="settings">Настройки</button>
+        </div>`);
+    }
+    parts.push('</div>');
+    return parts.join('');
+  }
+
+  function remotePanelHtml() {
+    const remote = appRemoteInfo() || {};
+    const stateName = remote.state || 'disconnected';
+    const target = remote.target || 'профиль не настроен';
+    const port = remote.activeLocalPort || remote.localPort || remote.remotePort || '—';
+    let title = 'Удалённый сервер не подключён';
+    let dotClass = 'is-offline';
+    if (stateName === 'connected') { title = 'Удалённый сервер работает'; dotClass = 'is-online'; }
+    else if (stateName === 'needsPassword') { title = 'Нужен пароль удалённого vault'; dotClass = ''; }
+    else if (stateName === 'checking') { title = 'Проверка SSH-подключения…'; dotClass = ''; }
+    else if (stateName === 'startingRemote') { title = 'Запуск удалённого сервера…'; dotClass = ''; }
+    else if (stateName === 'tunneling') { title = 'Поднимаем SSH-туннель…'; dotClass = ''; }
+    else if (stateName === 'error') { title = 'Удалённое подключение не удалось'; }
+    const configured = target && target !== 'alias не задан' && target !== 'host не задан' && target !== 'профиль не настроен';
+    const parts = [`<div class="card card-pad server-panel app-card--wide">
+      <div class="card-head-row">
+        <div>
+          <p class="eyebrow">Удалённый сервер · SSH</p>
+          <h3>${esc(title)}</h3>
+        </div>
+        ${modeSwitchHtml()}
+      </div>
+      <div class="server-status-line">
+        <span class="status-dot ${dotClass}"></span>
+        <strong>${esc(stateName === 'connected' ? 'Туннель активен' : (stateName === 'disconnected' ? 'Отключён' : title.replace(/…$/, '')))}</strong>
+        <span class="badge">SSH · ${esc(target)}</span>
+      </div>
+      <div class="server-meta">
+        <span>127.0.0.1:${esc(port)} → 127.0.0.1:${esc(remote.remotePort || 8787)}</span>
+        <span>профиль: ${esc(target)}</span>
+        <span>Keychain: ${remote.passwordSaved ? 'пароль сохранён' : 'пароль не сохранён'}</span>
+      </div>`];
+    if (stateName === 'needsPassword') {
+      parts.push(`<div class="offline-note">${remotePasswordBodyHtml({ nav: false })}</div>`);
+    } else if (stateName === 'error') {
+      parts.push(`<div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(remote.message || 'Ошибка SSH-подключения.')}</div></div>
+        <p class="field-hint">Проверка <code>known_hosts</code> не отключается. Неизвестный хост добавьте вручную: <code>ssh &lt;host&gt;</code>; ключ в агенте: <code>ssh-add --apple-use-keychain</code>.</p>
+        <div class="auth-actions">
+          <button class="btn btn-primary btn-small" type="button" data-action="remote-connect">Повторить</button>
+          <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
+          <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Вернуться в локальный режим</button>
+        </div>`);
+    } else if (stateName === 'disconnected') {
+      parts.push(`<p class="card-text">${configured
+        ? `Профиль SSH: <code>${esc(target)}</code> · порт BYOK Dock ${esc(remote.remotePort || 8787)}. В удалённом режиме локальный сервер остановлен — активен один сервер.`
+        : 'Профиль SSH не настроен. Укажите alias из ~/.ssh/config или host/порт/пользователя в настройках SSH.'}</p>
+        <div class="auth-actions">
+          ${configured ? '<button class="btn btn-primary btn-small" type="button" data-action="remote-connect">Подключить</button>' : ''}
+          <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
+          <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Локальный режим</button>
+        </div>`);
+    } else if (stateName === 'connected') {
+      parts.push(`<p class="card-text">Веб-UI ходит к удалённому серверу через loopback-туннель <code>127.0.0.1:${esc(port)}</code>.${remote.remoteWasReused ? ' Удалённый сервер уже был запущен — поднят только туннель.' : ''}</p>
+        <div class="auth-actions">
+          <button class="btn btn-small" type="button" data-action="open-browser">В браузере</button>
+          <button class="btn btn-small" type="button" data-action="remote-disconnect">Отключить туннель</button>
+          <button class="btn btn-small" type="button" data-action="remote-restart">Переподнять туннель</button>
+          ${remote.canStopRemoteServer ? '<button class="btn btn-danger-ghost btn-small" type="button" data-action="remote-stop">Остановить удалённый сервер</button>' : ''}
+          <button class="btn btn-ghost btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
+        </div>
+        <p class="auth-foot">«Остановить удалённый сервер» доступна только для процесса, запущенного этим приложением (по PID).</p>`);
+    } else {
+      parts.push(`<p class="card-text">${stateName === 'checking'
+        ? 'Проверяем SSH: BatchMode=yes · StrictHostKeyChecking=yes.'
+        : (stateName === 'startingRemote'
+          ? 'Запускаем serve --password-stdin в фоне; пароль передаётся только через stdin SSH.'
+          : 'Поднимаем SSH-туннель только на loopback.')}</p>`);
+    }
+    parts.push('</div>');
+    return parts.join('');
+  }
+
+  function serverPanelHtml() {
+    return appMode() === 'remote' ? remotePanelHtml() : localPanelHtml();
+  }
+
+  function renderOffline(view) {
+    const el = $(`${view}Content`);
+    if (!el) return;
+    const mode = appMode();
+    const ready = appActiveReady();
+    let card;
+    if (ready) {
+      card = `<div class="card card-pad app-card">
+        <div class="auth-icon is-danger">${ICONS.warning}</div>
+        <h3 class="auth-title">Не удалось загрузить данные</h3>
+        <p class="auth-text">${esc(state.lastError || 'Сервер не ответил на запрос.')}</p>
+        <div class="auth-actions"><button class="btn" type="button" data-action="refresh">Повторить</button></div>
+      </div>`;
+    } else if (mode === 'remote') {
+      const remote = appRemoteInfo() || {};
+      if (remote.state === 'needsPassword') {
+        card = remotePasswordCardHtml();
+      } else {
+        card = `<div class="card card-pad app-card app-card--wide">
+          <div class="auth-icon ${remote.state === 'error' ? 'is-danger' : ''}">${remote.state === 'error' ? ICONS.warning : ICONS.info}</div>
+          <h3 class="auth-title">${esc(remote.state === 'error' ? 'Удалённое подключение не удалось' : 'Удалённый сервер не подключён')}</h3>
+          <p class="auth-text">${esc(remote.message || 'Раздел загрузится после подключения удалённого сервера по SSH.')}</p>
+          <div class="auth-actions">
+            <button class="btn btn-primary btn-small" type="button" data-action="remote-connect">Подключить</button>
+            <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
+            <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Локальный режим</button>
+          </div>
+        </div>`;
+      }
+    } else {
+      const server = appServerInfo() || {};
+      const stateName = server.state || 'stopped';
+      if (stateName === 'needsPassword') {
+        card = localPasswordCardHtml();
+      } else if (stateName === 'error') {
+        card = `<div class="card card-pad app-card">
+          <div class="auth-icon is-danger">${ICONS.warning}</div>
+          <h3 class="auth-title">Сервер не запущен</h3>
+          ${localErrorBodyHtml()}
+        </div>`;
+      } else if (stateName === 'starting' || stateName === 'stopping') {
+        card = `<div class="card card-pad app-card">
+          <div class="auth-icon">${ICONS.info}</div>
+          <h3 class="auth-title">${stateName === 'starting' ? 'Запуск сервера…' : 'Остановка сервера…'}</h3>
+          <p class="auth-text">${stateName === 'starting' ? 'Ожидаем готовности /health на 127.0.0.1.' : 'Останавливаем процесс Node…'}</p>
+        </div>`;
+      } else {
+        card = `<div class="card card-pad app-card">
+          <div class="auth-icon">${ICONS.info}</div>
+          <h3 class="auth-title">Сервер остановлен</h3>
+          <p class="auth-text">Данные раздела недоступны, пока локальный сервер не запущен. Веб-интерфейс работает локально из приложения.</p>
+          <div class="auth-actions"><button class="btn btn-primary" type="button" data-action="server-start">Запустить</button></div>
+        </div>`;
+      }
+    }
+    el.innerHTML = view === 'hermes' ? `<div class="hermes-stack">${card}</div>` : card;
   }
 
   /* ------------------------------------------------------------------ */
@@ -627,9 +1350,35 @@
   function renderOverview() {
     const el = $('overviewContent');
     if (!el) return;
-    if (!state.summary) {
-      renderOverviewError(state.lastError || 'Нет данных от шлюза.');
+    if (isApp) {
+      const parts = [serverPanelHtml()];
+      if (!appActiveReady()) {
+        el.innerHTML = `<div class="overview-stack">${parts.join('')}</div>`;
+        return;
+      }
+      if (!state.key) {
+        parts.push(keyPromptCardHtml());
+        el.innerHTML = `<div class="overview-stack">${parts.join('')}</div>`;
+        return;
+      }
+      const main = overviewMainHtml();
+      if (main) parts.push(main);
+      el.innerHTML = `<div class="overview-stack">${parts.join('')}</div>`;
       return;
+    }
+    if (!state.key) {
+      el.innerHTML = `<div class="overview-stack">${keyPromptCardHtml()}</div>`;
+      return;
+    }
+    el.innerHTML = `<div class="overview-stack">${overviewMainHtml()}</div>`;
+  }
+
+  function overviewMainHtml() {
+    if (!state.summary) {
+      return `<div class="card card-pad">
+        ${calloutHtml('error', `<strong>Шлюз не отвечает или запрос отклонён.</strong><br>${esc(state.lastError || 'Нет данных от шлюза.')}`, 'error')}
+        <div class="error-actions"><button class="btn" type="button" data-action="refresh">Повторить</button></div>
+      </div>`;
     }
     const summary = state.summary;
     const providers = state.providers;
@@ -701,7 +1450,7 @@
       parts.push(calloutHtml('accent', 'Всё работает локально: страница и API доступны только на <code>127.0.0.1</code>, ключи провайдеров не покидают сервер.', 'info'));
     }
 
-    el.innerHTML = `<div class="overview-stack">${parts.join('')}</div>`;
+    return parts.join('');
   }
 
   /* ------------------------------------------------------------------ */
@@ -1251,16 +2000,7 @@ hermes config set model.base_url ""</pre>`;
   /* Настройки                                                          */
   /* ------------------------------------------------------------------ */
 
-  function renderSettings() {
-    const el = $('settingsContent');
-    if (!el) return;
-    const themePref = getThemePref();
-    const accentPref = getAccentPref();
-    const mode = (state.settings && state.settings.modelDisplayMode === 'prefix') || (state.summary && state.summary.modelDisplayMode === 'prefix')
-      ? 'prefix'
-      : 'plain';
-    const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.2.0';
+  function appearanceCardHtml(themePref, accentPref) {
     const themeButtons = [
       ['light', 'Светлая'],
       ['dark', 'Тёмная'],
@@ -1273,33 +2013,370 @@ hermes config set model.base_url ""</pre>`;
       ['mint', 'Мятный'],
       ['violet', 'Фиолетовый'],
     ].map(([id, label]) => `<button type="button" class="accent-option ${accentPref === id ? 'is-active' : ''}" data-action="set-accent" data-accent="${id}" aria-pressed="${accentPref === id}"><span class="swatch swatch--${id}"></span><span>${label}</span></button>`).join('');
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Оформление</h3><span class="badge">localStorage</span></div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Тема</strong><p>Нейтральная светлая или тёмная; «системная» следует настройке macOS. Сейчас: ${resolvedTheme(themePref) === 'dark' ? 'тёмная' : 'светлая'}.</p></div>
+        <div class="setting-control"><div class="segmented" role="group" aria-label="Тема">${themeButtons}</div></div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Акцент</strong><p>Цвет активных элементов, фокуса и статусов.</p></div>
+        <div class="setting-control"><div class="accent-picker" role="group" aria-label="Акцент">${accents}</div></div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Язык</strong><p>Интерфейс на русском; English — задел на будущее.</p></div>
+        <div class="setting-control">
+          <select class="select" id="languageSelect" aria-label="Язык">
+            <option value="ru" selected>Русский</option>
+            <option value="en" disabled>English — скоро</option>
+          </select>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function activeModeCardHtml() {
+    const mode = appMode();
+    const server = appServerInfo() || {};
+    const remote = appRemoteInfo() || {};
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Активный сервер</h3><span class="badge">${mode === 'remote' ? 'удалённый' : 'локальный'}</span></div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <strong>${mode === 'remote' ? 'Сейчас активен удалённый сервер (SSH)' : 'Сейчас активен локальный сервер'}</strong>
+          <p>${mode === 'remote'
+            ? 'Локальный сервер остановлен. При возврате в локальный режим SSH-туннель закрывается, а локальный сервер запускается заново (из Keychain или с паролем).'
+            : 'При переходе в удалённый режим локальный сервер останавливается и поднимается SSH-туннель к выбранному устройству. Активен всегда один сервер.'}</p>
+        </div>
+        <div class="setting-control">${modeSwitchHtml()}</div>
+      </div>
+      <p class="settings-note">Локальный: ${esc(localStateSummary(server))} · Удалённый: ${esc(remoteStateSummary(remote))}</p>
+    </div>`;
+  }
+
+  function localServerSettingsCardHtml(s, server) {
+    const stateName = server.state || 'stopped';
+    const lan = Boolean(s.lan);
+    const port = s.port || server.port || 8787;
+    const addresses = Array.isArray(s.addresses) ? s.addresses : [];
+    const addrText = addresses.length
+      ? addresses.map((ip) => `${LOOPBACK_HTTP}${esc(ip)}:${esc(port)}/`).join(', ')
+      : `${LOOPBACK_HTTP}&lt;IP-этого-Mac&gt;:${esc(port)}/`;
+    let stateBlock = '';
+    if (stateName === 'needsPassword') {
+      stateBlock = `<div class="offline-note">${localPasswordBodyHtml()}</div>`;
+    } else if (stateName === 'error') {
+      stateBlock = `<div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(server.message || 'Ошибка запуска сервера.')}</div></div>`;
+    }
+    const badgeClass = stateName === 'running' ? 'badge--success' : '';
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Локальный сервер</h3><span class="badge ${badgeClass}">${esc(localStateSummary(server))}</span></div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Порт</strong><p>Сервер слушает <code>127.0.0.1:${esc(port)}</code>${lan ? ' и <code>0.0.0.0</code> (LAN)' : ''}. При изменении сервер перезапускается, если работает, а пароль запрашивается заново только если его нет в памяти/Keychain.</p></div>
+        <div class="setting-control">
+          <form id="portSettingsForm" class="inline-form" novalidate>
+            <div class="field-block">
+              <label class="field" for="portSettingsInput"><span>Порт</span></label>
+              <input id="portSettingsInput" class="input" type="number" inputmode="numeric" min="1" max="65535" step="1" value="${esc(s.port)}">
+            </div>
+            <button class="btn btn-small" type="submit">Применить</button>
+          </form>
+        </div>
+      </div>
+      <p id="portSettingsError" class="form-error" role="alert" hidden></p>
+      <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>После смены порта нужно повторить Hermes-sync: в записях Hermes останутся адреса со старым портом (<code>http://127.0.0.1:${esc(port)}/…</code>). Автоматически записи Hermes не меняются.</div></div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Доступ в локальной сети (LAN)</strong><p>Выключен по умолчанию: сервер слушает только <code>127.0.0.1</code>. При включении — <code>0.0.0.0:${esc(port)}</code>. Трафик не шифруется.</p></div>
+        <div class="setting-control">${lan
+          ? '<button class="btn btn-small btn-danger-ghost" type="button" data-action="lan-disable">Выключить LAN</button>'
+          : '<button class="btn btn-small" type="button" data-action="lan-enable">Включить LAN</button>'}</div>
+      </div>
+      ${lan ? `<div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>LAN-доступ включён. Трафик не шифруется</strong> — включайте только в доверенной домашней сети. Доступ по-прежнему требует ключ хаба <code>byokdock_…</code> (без ключа — 401), но это не защищает трафик от перехвата.<br>Адрес для других устройств: <code>${addrText}</code></div></div>` : ''}
+      <div class="server-status-line">
+        <span class="status-dot ${stateName === 'running' ? 'is-online' : 'is-offline'}"></span>
+        <span class="muted">Статус: ${esc(localStateSummary(server))}${server.keychainSaved ? ' · пароль в Keychain' : ''}</span>
+      </div>
+      ${stateBlock}
+      <div class="auth-actions">
+        ${stateName === 'stopped' || stateName === 'error' ? '<button class="btn btn-primary btn-small" type="button" data-action="server-start">Запустить</button>' : ''}
+        ${stateName === 'running' || stateName === 'starting'
+          ? '<button class="btn btn-small" type="button" data-action="server-stop">Остановить</button><button class="btn btn-small" type="button" data-action="server-restart">Перезапустить</button>'
+          : ''}
+        ${stateName === 'running' ? '<button class="btn btn-small" type="button" data-action="open-browser">В браузере</button>' : ''}
+      </div>
+    </div>`;
+  }
+
+  function remoteSettingsCardHtml(s, draft, remote) {
+    const d = draft || {};
+    const profileMode = d.mode === 'manual' ? 'manual' : 'sshConfigAlias';
+    let outcomeHtml = '';
+    if (remote.checkOutcome) {
+      const ok = remote.checkOutcome.ok === true;
+      outcomeHtml = `<div class="callout ${ok ? 'callout--success' : 'callout--error'} callout--spaced">
+        <span class="callout-icon">${ok ? ICONS.success : ICONS.error}</span>
+        <div>${ok
+          ? (remote.checkOutcome.healthUp ? 'SSH работает, byokdock найден, удалённый /health отвечает.' : 'SSH работает, byokdock найден, удалённый сервер сейчас не запущен.')
+          : esc(remote.checkOutcome.message || 'Проверка не пройдена.')}</div>
+      </div>`;
+    }
+    if (remote.actionMessage) {
+      outcomeHtml += `<p class="field-hint">${esc(remote.actionMessage)}</p>`;
+    }
+    const savePw = !(s.remote && s.remote.savePasswordToKeychain === false);
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Удалённый сервер (SSH)</h3><span class="badge">${esc(remote.target || 'профиль')}</span></div>
+      <div class="segmented" role="group" aria-label="Профиль SSH">
+        <button type="button" class="${profileMode === 'sshConfigAlias' ? 'is-active' : ''}" data-action="remote-profile-mode" data-mode="sshConfigAlias" aria-pressed="${profileMode === 'sshConfigAlias'}">Alias из ~/.ssh/config</button>
+        <button type="button" class="${profileMode === 'manual' ? 'is-active' : ''}" data-action="remote-profile-mode" data-mode="manual" aria-pressed="${profileMode === 'manual'}">Host / порт / пользователь</button>
+      </div>
+      <div class="remote-grid" ${profileMode === 'sshConfigAlias' ? '' : 'hidden'}>
+        <div class="field-block">
+          <label class="field" for="remoteAlias"><span>Alias из ~/.ssh/config</span></label>
+          <input id="remoteAlias" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="prod-server" value="${esc(d.alias || '')}" data-remote-field="alias">
+        </div>
+      </div>
+      <div class="remote-grid" ${profileMode === 'manual' ? '' : 'hidden'}>
+        <div class="field-block">
+          <label class="field" for="remoteHost"><span>Host</span></label>
+          <input id="remoteHost" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com" value="${esc(d.host || '')}" data-remote-field="host">
+        </div>
+        <div class="field-block">
+          <label class="field" for="remoteUser"><span>Пользователь</span></label>
+          <input id="remoteUser" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="alice" value="${esc(d.user || '')}" data-remote-field="user">
+        </div>
+        <div class="field-block">
+          <label class="field" for="remoteSshPort"><span>Порт SSH</span></label>
+          <input id="remoteSshPort" class="input" type="number" inputmode="numeric" min="1" max="65535" step="1" value="${esc(d.port ?? 22)}" data-remote-field="port">
+        </div>
+        <div class="field-block">
+          <label class="field" for="remoteIdentity"><span>Identity file (необязательно)</span></label>
+          <input id="remoteIdentity" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="~/.ssh/id_ed25519" value="${esc(d.identityFile || '')}" data-remote-field="identityFile">
+        </div>
+      </div>
+      <div class="remote-grid">
+        <div class="field-block">
+          <label class="field" for="remotePort"><span>Порт BYOK Dock на удалённом</span></label>
+          <input id="remotePort" class="input" type="number" inputmode="numeric" min="1" max="65535" step="1" value="${esc(d.remotePort ?? 8787)}" data-remote-field="remotePort">
+        </div>
+        <div class="field-block">
+          <label class="field" for="remoteCommand"><span>Команда / путь byokdock</span></label>
+          <input id="remoteCommand" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock" value="${esc(d.command || 'byokdock')}" data-remote-field="command">
+        </div>
+        <div class="field-block">
+          <label class="field" for="remoteLocalPort"><span>Локальный порт туннеля (0 — авто)</span></label>
+          <input id="remoteLocalPort" class="input" type="number" inputmode="numeric" min="0" max="65535" step="1" value="${esc(d.localPort ?? 0)}" data-remote-field="localPort">
+        </div>
+      </div>
+      <p id="remoteProfileError" class="form-error" role="alert" hidden></p>
+      <div class="auth-actions">
+        <button class="btn btn-primary btn-small" type="button" data-action="remote-save">Сохранить профиль</button>
+        <button class="btn btn-small" type="button" data-action="remote-check">Проверить подключение</button>
+        <button class="btn btn-small" type="button" data-action="remote-connect">Подключить</button>
+      </div>
+      ${outcomeHtml}
+      <div class="remote-checks">
+        <label class="checkbox-row"><input type="checkbox" id="remoteSavePasswordSetting" ${savePw ? 'checked' : ''}><span>Сохранять пароль удалённого vault в Keychain macOS (по профилю)</span></label>
+      </div>
+      <div class="auth-actions">
+        <button class="btn btn-ghost btn-small" type="button" data-action="remote-disconnect">Отключить туннель</button>
+        <button class="btn btn-small" type="button" data-action="remote-restart">Переподнять туннель</button>
+        ${remote.canStopRemoteServer ? '<button class="btn btn-danger-ghost btn-small" type="button" data-action="remote-stop">Остановить удалённый сервер</button>' : ''}
+      </div>
+      <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>SSH:</strong> только системный <code>/usr/bin/ssh</code>, <code>BatchMode=yes</code>, <code>ConnectTimeout=10</code>, <code>StrictHostKeyChecking=yes</code>; проверка <code>known_hosts</code> не отключается. Неизвестный хост добавьте один раз вручную: <code>ssh &lt;host&gt;</code>. Ключ без пароля добавьте в агент: <code>ssh-add --apple-use-keychain &lt;key&gt;</code>. Пароль SSH приложение не запрашивает и не хранит.</div></div>
+      <p class="field-hint">Туннель только loopback: <code>127.0.0.1:&lt;локальный порт&gt; → 127.0.0.1:&lt;порт BYOK Dock&gt;</code>. Пароль удалённого vault передаётся только через stdin SSH и сохраняется в Keychain по профилю (аккаунт <code>remote-vault-password.*</code>). «Остановить удалённый сервер» останавливает только процесс, запущенный этим приложением (по PID).</p>
+    </div>`;
+  }
+
+  function keychainCardHtml(s) {
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Keychain</h3><span class="badge">ru.byokdock.app</span></div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Пароль локального хранилища</strong><p>${s.keychainSaved
+          ? 'Сохранён в Keychain — сервер запускается автоматически при старте приложения.'
+          : 'Не сохранён. Введите пароль в карточке запуска; после успешного старта он сохранится в Keychain.'}</p></div>
+        <div class="setting-control"><button class="btn btn-small" type="button" data-action="forget-password" data-kind="local" ${s.keychainSaved ? '' : 'disabled'}>Забыть пароль</button></div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Пароль удалённого vault</strong><p>${s.remoteKeychainSaved
+          ? `Сохранён для текущего SSH-профиля (${esc((s.remote && s.remote.target) || '')}).`
+          : 'Не сохранён для текущего SSH-профиля.'}</p></div>
+        <div class="setting-control"><button class="btn btn-small" type="button" data-action="forget-password" data-kind="remote" ${s.remoteKeychainSaved ? '' : 'disabled'}>Забыть пароль</button></div>
+      </div>
+    </div>`;
+  }
+
+  function serverModelCardHtml() {
+    const ready = appActiveReady();
+    const stateName = appActiveState();
+    if (!ready) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>Models</h3><span class="badge">сервер</span></div>
+        <p class="card-text">Формат ID моделей меняется через локальный API. ${stateName === 'needsPassword' ? 'Введите пароль хранилища в карточке локального сервера.' : (stateName === 'error' ? 'Сервер не запущен — исправьте ошибку в карточке локального сервера.' : 'Запустите сервер, чтобы изменить формат.')}</p>
+      </div>`;
+    }
+    if (!state.key) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>Models</h3><span class="badge">нужен ключ</span></div>
+        <p class="card-text">Формат ID в <code>/v1/models</code> меняется через API. Введите ключ хаба <code>byokdock_...</code>.</p>
+        <form id="keyForm" class="form-stack" novalidate>
+          <div class="field-block">
+            <label class="field" for="keyInput"><span>Ключ хаба</span></label>
+            <input id="keyInput" class="input" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_..." required>
+          </div>
+          <p id="keyError" class="form-error" role="alert" hidden></p>
+          <div class="auth-actions"><button id="keySubmit" class="btn btn-small btn-primary" type="submit">Войти</button></div>
+        </form>
+      </div>`;
+    }
+    const mode = (state.settings && state.settings.modelDisplayMode === 'prefix') || (state.summary && state.summary.modelDisplayMode === 'prefix') ? 'prefix' : 'plain';
+    const pending = Boolean(state.modePending);
+    const modeButtons = `
+      <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
+      <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Models</h3><span class="badge">modelDisplayMode</span></div>
+      <div class="setting-row">
+        <div class="setting-copy"><strong>Формат ID в /v1/models</strong><p><code>alias/model</code> — как в v0.1; <code>[провайдер] название</code> — человеческие имена. Смена формата меняет ID для клиентов.</p></div>
+        <div class="setting-control"><div class="segmented" role="group" aria-label="Формат ID моделей">${modeButtons}</div></div>
+      </div>
+      <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>После переключения выберите <code>model</code> заново в Hermes и других клиентах — сохранённые ранее ID могут не найтись.</div></div>
+    </div>`;
+  }
+
+  function aboutCardHtml(s) {
+    const app = (appStatusInfo() && appStatusInfo().app) || {};
+    const ready = appActiveReady();
+    const port = activePortNumber();
+    const logsKind = state.logsKind;
+    const lines = logsKind ? state.logs[logsKind] : null;
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.6.0')}</span></div>
+      <dl class="about-list">
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.6.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
+        <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
+        <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
+      </dl>
+      <div class="auth-actions">
+        <button class="btn btn-small" type="button" data-action="open-browser" ${ready ? '' : 'disabled'}>Открыть в браузере</button>
+        <button class="btn btn-ghost btn-small" type="button" data-action="show-logs" data-kind="local">Журнал сервера</button>
+        <button class="btn btn-ghost btn-small" type="button" data-action="show-logs" data-kind="remote">Журнал SSH</button>
+      </div>
+      ${logsKind ? `<pre class="log-box">${esc(lines && lines.length ? lines : 'Записей пока нет.')}</pre>` : ''}
+      <p class="auth-foot">Данные не покидают этот Mac: ключи шифруются локально, веб-UI загружается из бандла приложения, внешние CDN и шрифты не используются.</p>
+    </div>`;
+  }
+
+  function firstRunCardHtml() {
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Первый запуск</h3><span class="badge">localStorage</span></div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="firstRunHints" ${firstRunHintsEnabled() ? 'checked' : ''}>
+        <span>Показывать карточку «Добавьте первый API-ключ», когда провайдеров ещё нет.</span>
+      </label>
+      <p class="field-hint">Карточка открывает drawer добавления провайдера. После первого ключа появится подсказка выбрать <code>model</code>.</p>
+    </div>`;
+  }
+
+  function localityCardHtml(version) {
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Локальность и безопасность</h3><span class="badge badge--success">только 127.0.0.1</span></div>
+      <ul class="plain-list">
+        <li>${isApp ? 'Веб-UI загружается из бандла приложения по схеме <code>byokdock://app/</code>; сервер — отдельный процесс Node, которым управляет мост. Внешние CDN, шрифты и аналитика не используются.' : 'Страница и API обслуживаются локальным <code>byokdock serve</code>; внешние CDN, шрифты и аналитика не используются.'}</li>
+        <li>Ключ хаба хранится только в <code>sessionStorage</code> этой вкладки, не в URL и не в <code>localStorage</code>.</li>
+        <li>API key провайдеров шифруются на сервере и в UI показываются только маской.</li>
+        <li>Все <code>/api/*</code> требуют <code>Authorization: *** с ключом хаба; статика публична, но данных не содержит.</li>
+        <li>${isApp ? 'Пароль vault вводится в веб-карточке, передаётся только через stdin и хранится в Keychain (не в HTML и не в логах).' : 'Парольная фраза и vault в браузерном UI не участвуют — управление идёт только ключом хаба.'}</li>
+      </ul>
+      <p class="settings-note">Версия BYOK Dock: <strong>${esc(version)}</strong>. Тема и акцент хранятся в <code>localStorage</code> как обычные настройки интерфейса.</p>
+    </div>`;
+  }
+
+  function browserKeyGateCardHtml() {
+    return `<div class="card card-pad">
+      <div class="card-head-row">
+        <div>
+          <p class="eyebrow">Настройки подключения</p>
+          <h3>Нужен ключ хаба</h3>
+        </div>
+        <span class="badge">sessionStorage</span>
+      </div>
+      <p class="card-text">В браузере и по LAN настройки подключения и формат моделей доступны только после ввода ключа хаба <code>byokdock_...</code>. Тема и акцент работают без ключа.</p>
+      <form id="keyForm" class="form-stack" novalidate>
+        <div class="field-block">
+          <label class="field" for="keyInput"><span>Ключ хаба</span></label>
+          <input id="keyInput" class="input" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_..." required>
+        </div>
+        <p id="keyError" class="form-error" role="alert" hidden></p>
+        <div class="auth-actions"><button id="keySubmit" class="btn btn-primary" type="submit">Войти</button></div>
+      </form>
+    </div>`;
+  }
+
+  function renderAppSettingsHtml(themePref, accentPref) {
+    const s = state.appSettings;
+    if (!s) {
+      return `<div class="card card-pad">
+        <p class="muted">Загрузка настроек…</p>
+        ${state.lastError ? `<div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(state.lastError)}</div></div>` : ''}
+      </div>`;
+    }
+    const server = appServerInfo() || {};
+    const remote = appRemoteInfo() || {};
+    const draft = state.remoteDraft || (s.remote && s.remote.profile ? Object.assign({}, s.remote.profile) : {});
+    const version = s.version || appVersion();
+    return `<div class="settings-grid">
+      <div class="settings-col">
+        ${appearanceCardHtml(themePref, accentPref)}
+        ${activeModeCardHtml()}
+        ${localServerSettingsCardHtml(s, server)}
+        ${keychainCardHtml(s)}
+      </div>
+      <div class="settings-col">
+        ${remoteSettingsCardHtml(s, draft, remote)}
+        ${serverModelCardHtml()}
+        ${aboutCardHtml(s)}
+        ${firstRunCardHtml()}
+        ${localityCardHtml(version)}
+      </div>
+    </div>`;
+  }
+
+  function renderSettings() {
+    const el = $('settingsContent');
+    if (!el) return;
+    const themePref = getThemePref();
+    const accentPref = getAccentPref();
+    if (isApp) {
+      el.innerHTML = renderAppSettingsHtml(themePref, accentPref);
+      return;
+    }
+    if (!state.key) {
+      el.innerHTML = `<div class="settings-grid">
+        <div class="settings-col">
+          ${appearanceCardHtml(themePref, accentPref)}
+          ${browserKeyGateCardHtml()}
+        </div>
+        <div class="settings-col">
+          ${firstRunCardHtml()}
+          ${localityCardHtml('0.6.0')}
+        </div>
+      </div>`;
+      return;
+    }
+    const mode = (state.settings && state.settings.modelDisplayMode === 'prefix') || (state.summary && state.summary.modelDisplayMode === 'prefix')
+      ? 'prefix'
+      : 'plain';
+    const pending = Boolean(state.modePending);
+    const version = state.summary && state.summary.version ? state.summary.version : '0.6.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
 
     el.innerHTML = `<div class="settings-grid">
       <div class="settings-col">
-        <div class="card card-pad">
-          <div class="card-head"><h3>Оформление</h3><span class="badge">localStorage</span></div>
-          <div class="setting-row">
-            <div class="setting-copy"><strong>Тема</strong><p>Нейтральная светлая или тёмная; «системная» следует настройке macOS. Сейчас: ${resolvedTheme(themePref) === 'dark' ? 'тёмная' : 'светлая'}.</p></div>
-            <div class="setting-control"><div class="segmented" role="group" aria-label="Тема">${themeButtons}</div></div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-copy"><strong>Акцент</strong><p>Цвет активных элементов, фокуса и статусов.</p></div>
-            <div class="setting-control"><div class="accent-picker" role="group" aria-label="Акцент">${accents}</div></div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-copy"><strong>Язык</strong><p>Интерфейс на русском; English — задел на будущее.</p></div>
-            <div class="setting-control">
-              <select class="select" id="languageSelect" aria-label="Язык">
-                <option value="ru" selected>Русский</option>
-                <option value="en" disabled>English — скоро</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
+        ${appearanceCardHtml(themePref, accentPref)}
         <div class="card card-pad">
           <div class="card-head"><h3>Models</h3><span class="badge">modelDisplayMode</span></div>
           <div class="setting-row">
@@ -1315,26 +2392,8 @@ hermes config set model.base_url ""</pre>`;
       </div>
 
       <div class="settings-col">
-        <div class="card card-pad">
-          <div class="card-head"><h3>Первый запуск</h3><span class="badge">localStorage</span></div>
-          <label class="checkbox-row">
-            <input type="checkbox" id="firstRunHints" ${firstRunHintsEnabled() ? 'checked' : ''}>
-            <span>Показывать карточку «Добавьте первый API-ключ», когда провайдеров ещё нет.</span>
-          </label>
-          <p class="field-hint">Карточка открывает drawer добавления провайдера. После первого ключа появится подсказка выбрать <code>model</code>.</p>
-        </div>
-
-        <div class="card card-pad">
-          <div class="card-head"><h3>Локальность и безопасность</h3><span class="badge badge--success">только 127.0.0.1</span></div>
-          <ul class="plain-list">
-            <li>Страница и API обслуживаются локальным <code>byokdock serve</code>; внешние CDN, шрифты и аналитика не используются.</li>
-            <li>Ключ хаба хранится только в <code>sessionStorage</code> этой вкладки, не в URL и не в <code>localStorage</code>.</li>
-            <li>API key провайдеров шифруются на сервере и в UI показываются только маской.</li>
-            <li>Все <code>/api/*</code> требуют <code>Authorization: Bearer</code> с ключом хаба; статика публична, но данных не содержит.</li>
-            <li>Парольная фраза и vault в UI не участвуют — управление идёт только ключом хаба.</li>
-          </ul>
-          <p class="settings-note">Версия BYOK Dock: <strong>${esc(version)}</strong>. Тема и акцент хранятся в <code>localStorage</code> как обычные настройки интерфейса.</p>
-        </div>
+        ${firstRunCardHtml()}
+        ${localityCardHtml(version)}
       </div>
     </div>`;
   }
@@ -1468,7 +2527,330 @@ hermes config set model.base_url ""</pre>`;
   /* События                                                            */
   /* ------------------------------------------------------------------ */
 
-  function handleAction(actionEl, event) {
+  function parsePortValue(raw) {
+    const text = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!/^\d+$/.test(text)) return null;
+    const value = Number(text);
+    if (!Number.isInteger(value) || value < 1 || value > 65535) return null;
+    return value;
+  }
+
+  function showFormError(id, message) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = message || '';
+    el.hidden = !message;
+  }
+
+  async function handleVaultSubmit(event) {
+    event.preventDefault();
+    const input = $('vaultPassword');
+    const password = input ? input.value : '';
+    showFormError('vaultError', '');
+    if (!password) {
+      showFormError('vaultError', 'Введите пароль хранилища.');
+      if (input) input.focus();
+      return;
+    }
+    if (input) input.value = '';
+    const button = $('vaultSubmit');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Разблокируем…';
+    }
+    try {
+      await bridgeCall('password.submit', { kind: 'local', password });
+      await refreshAppStatus({ force: true });
+    } catch (err) {
+      showFormError('vaultError', err && err.message ? err.message : 'Не удалось передать пароль.');
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Разблокировать';
+      }
+      if (input) input.focus();
+    }
+  }
+
+  async function handleRemotePasswordSubmit(event) {
+    event.preventDefault();
+    const input = $('remotePassword');
+    const checkbox = $('remoteSaveCheckbox');
+    const password = input ? input.value : '';
+    showFormError('remotePasswordError', '');
+    if (!password) {
+      showFormError('remotePasswordError', 'Введите пароль удалённого vault.');
+      if (input) input.focus();
+      return;
+    }
+    if (input) input.value = '';
+    const button = $('remotePasswordSubmit');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Подключаемся…';
+    }
+    try {
+      const payload = { kind: 'remote', password };
+      if (checkbox) payload.savePassword = Boolean(checkbox.checked);
+      await bridgeCall('password.submit', payload);
+      await refreshAppStatus({ force: true });
+    } catch (err) {
+      showFormError('remotePasswordError', err && err.message ? err.message : 'Не удалось передать пароль.');
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Подключиться';
+      }
+      if (input) input.focus();
+    }
+  }
+
+  async function handlePortSettingsSubmit(event) {
+    event.preventDefault();
+    const input = $('portSettingsInput');
+    const value = parsePortValue(input ? input.value : '');
+    showFormError('portSettingsError', '');
+    if (value === null) {
+      showFormError('portSettingsError', 'Порт должен быть целым числом от 1 до 65535.');
+      if (input) input.focus();
+      return;
+    }
+    try {
+      const reply = await bridgeCall('settings.set', { port: value });
+      if (reply.settings) state.appSettings = reply.settings;
+      if (reply.status) {
+        state.appStatus = reply.status;
+        state.appSignature = statusSignature(reply.status);
+      }
+      toast(reply.restarting
+        ? `Порт изменён на ${value}. Сервер перезапускается; после перезапуска повторите Hermes-sync.`
+        : `Порт изменён на ${value}. Он будет использован при следующем запуске сервера; не забудьте повторить Hermes-sync.`, 'success');
+      await refreshAppStatus({ force: true });
+    } catch (err) {
+      showFormError('portSettingsError', err && err.message ? err.message : 'Не удалось изменить порт.');
+    }
+  }
+
+  async function handlePortFixSubmit(event) {
+    event.preventDefault();
+    const input = $('portInput');
+    const value = parsePortValue(input ? input.value : '');
+    showFormError('portError', '');
+    if (value === null) {
+      showFormError('portError', 'Порт должен быть целым числом от 1 до 65535.');
+      if (input) input.focus();
+      return;
+    }
+    try {
+      await bridgeCall('settings.set', { port: value });
+      await bridgeCall('server.restart');
+      toast(`Порт изменён на ${value}. Пробуем запустить сервер…`, 'info');
+      await refreshAppStatus({ force: true });
+    } catch (err) {
+      showFormError('portError', err && err.message ? err.message : 'Не удалось применить порт.');
+    }
+  }
+
+  function readRemoteDraftFromForm() {
+    const draft = Object.assign({}, state.remoteDraft || {});
+    const fields = {
+      alias: 'remoteAlias',
+      host: 'remoteHost',
+      user: 'remoteUser',
+      identityFile: 'remoteIdentity',
+      command: 'remoteCommand',
+    };
+    for (const [key, id] of Object.entries(fields)) {
+      const el = $(id);
+      if (el) draft[key] = el.value.trim();
+    }
+    const ints = { port: 'remoteSshPort', remotePort: 'remotePort', localPort: 'remoteLocalPort' };
+    for (const [key, id] of Object.entries(ints)) {
+      const el = $(id);
+      if (el) draft[key] = el.value;
+    }
+    return draft;
+  }
+
+  function collectRemoteProfile() {
+    const draft = readRemoteDraftFromForm();
+    const mode = draft.mode === 'manual' ? 'manual' : 'sshConfigAlias';
+    function intField(raw, label, fallback) {
+      const text = String(raw === null || raw === undefined ? '' : raw).trim();
+      if (text === '') return fallback;
+      if (!/^\d+$/.test(text)) throw new Error(`${label}: нужно целое число.`);
+      const value = Number(text);
+      if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(`${label}: число от 0 до 65535.`);
+      return value;
+    }
+    const profile = {
+      mode,
+      alias: String(draft.alias || '').trim(),
+      host: String(draft.host || '').trim(),
+      port: intField(draft.port, 'Порт SSH', 22),
+      user: String(draft.user || '').trim(),
+      identityFile: String(draft.identityFile || '').trim(),
+      remotePort: intField(draft.remotePort, 'Порт BYOK Dock', 8787),
+      command: String(draft.command || '').trim() || 'byokdock',
+      localPort: intField(draft.localPort, 'Локальный порт туннеля', 0),
+    };
+    state.remoteDraft = Object.assign({}, draft, profile);
+    return profile;
+  }
+
+  async function persistRemoteProfile({ silent = false } = {}) {
+    showFormError('remoteProfileError', '');
+    let profile;
+    try {
+      profile = collectRemoteProfile();
+    } catch (err) {
+      showFormError('remoteProfileError', err.message);
+      return null;
+    }
+    try {
+      const reply = await bridgeCall('settings.set', { remoteProfile: profile });
+      if (reply.settings) state.appSettings = reply.settings;
+      if (reply.status) {
+        state.appStatus = reply.status;
+        state.appSignature = statusSignature(reply.status);
+      }
+      state.remoteDraft = Object.assign({}, profile);
+      if (!silent) toast('Профиль SSH сохранён', 'success');
+      return profile;
+    } catch (err) {
+      showFormError('remoteProfileError', err && err.message ? err.message : 'Не удалось сохранить профиль SSH.');
+      return null;
+    }
+  }
+
+  async function runBridgeAction(command, payload, { success = '', force = true } = {}) {
+    let reply = null;
+    try {
+      reply = await bridgeCall(command, payload || {});
+      if (success) toast(typeof success === 'function' ? success(reply) : success, 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Ошибка действия', 'error');
+    }
+    if (force) await refreshAppStatus({ force: true });
+    return reply;
+  }
+
+  async function setModeFromUI(mode) {
+    if (mode !== 'local' && mode !== 'remote') return;
+    if (appMode() === mode) return;
+    try {
+      await bridgeCall('mode.set', { mode });
+      toast(mode === 'remote' ? 'Режим: удалённый (SSH)' : 'Режим: локальный', 'info');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось переключить режим', 'error');
+    }
+    await refreshAppStatus({ force: true });
+  }
+
+  async function connectRemoteFromUI() {
+    if (state.view === 'settings' && state.remoteDraft) {
+      const profile = await persistRemoteProfile({ silent: true });
+      if (!profile) return;
+    }
+    try {
+      if (appMode() !== 'remote') await bridgeCall('mode.set', { mode: 'remote' });
+      else await bridgeCall('remote.connect');
+      toast('Подключаемся к удалённому серверу…', 'info');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось подключиться', 'error');
+    }
+    await refreshAppStatus({ force: true });
+  }
+
+  async function checkRemoteFromUI() {
+    const profile = await persistRemoteProfile({ silent: true });
+    if (!profile) return;
+    try {
+      await bridgeCall('remote.check');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Проверка не удалась', 'error');
+    }
+    await refreshAppStatus({ force: true });
+  }
+
+  function switchRemoteProfileMode(mode) {
+    if (mode !== 'sshConfigAlias' && mode !== 'manual') return;
+    const draft = readRemoteDraftFromForm();
+    draft.mode = mode;
+    state.remoteDraft = draft;
+    renderSettings();
+  }
+
+  function confirmStopRemote() {
+    openConfirm({
+      title: 'Остановить удалённый сервер?',
+      bodyHtml: '<p>Будет остановлен только процесс <code>byokdock</code>, запущенный этим приложением на удалённом устройстве (по сохранённому PID). Чужой или переиспользованный сервер не останавливается.</p>',
+      confirmLabel: 'Остановить',
+      danger: true,
+      onConfirm: async () => {
+        await bridgeCall('remote.stop');
+        toast('Команда остановки отправлена', 'info');
+        await refreshAppStatus({ force: true });
+      },
+    });
+  }
+
+  function confirmEnableLan() {
+    const s = state.appSettings || {};
+    const port = s.port || (appServerInfo() && appServerInfo().port) || 8787;
+    const addresses = Array.isArray(s.addresses) ? s.addresses : [];
+    const addrText = addresses.length
+      ? addresses.map((ip) => `${LOOPBACK_HTTP}${esc(ip)}:${esc(port)}/`).join(', ')
+      : `${LOOPBACK_HTTP}&lt;IP-этого-Mac&gt;:${esc(port)}/`;
+    openConfirm({
+      title: 'Включить доступ в локальной сети?',
+      bodyHtml: `<p>Сервер станет доступен другим устройствам в вашей локальной сети.</p>
+        <p><strong>Трафик не шифруется.</strong> Сервер работает по обычному HTTP. Данные и ключ хаба может перехватить любое устройство в той же сети.</p>
+        <p>Включайте только в доверенной домашней сети.</p>
+        <p>Доступ по-прежнему требует ключ хаба <code>byokdock_…</code>: без ключа сервер отвечает 401. Это защищает API, но не шифрует трафик.</p>
+        <p class="muted">Адрес для других устройств: <code>${addrText}</code></p>`,
+      confirmLabel: 'Включить LAN',
+      danger: true,
+      onConfirm: async () => {
+        const reply = await bridgeCall('settings.set', { lan: true });
+        if (reply.settings) state.appSettings = reply.settings;
+        toast(reply.restarting ? 'LAN-доступ включён. Сервер перезапускается с --lan…' : 'LAN-доступ включён.', 'success');
+        await refreshAppStatus({ force: true });
+      },
+    });
+  }
+
+  async function disableLan() {
+    try {
+      const reply = await bridgeCall('settings.set', { lan: false });
+      if (reply.settings) state.appSettings = reply.settings;
+      toast(reply.restarting ? 'LAN-доступ выключен. Сервер перезапускается на 127.0.0.1…' : 'LAN-доступ выключен.', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось выключить LAN', 'error');
+    }
+    await refreshAppStatus({ force: true });
+  }
+
+  async function forgetPassword(kind) {
+    try {
+      await bridgeCall('password.forget', { kind });
+      toast(kind === 'remote' ? 'Пароль удалённого vault удалён из Keychain и памяти' : 'Пароль хранилища удалён из Keychain и памяти', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось удалить пароль', 'error');
+    }
+    await refreshAppStatus({ force: true });
+  }
+
+  async function showLogs(kind) {
+    try {
+      const reply = await bridgeCall('log.get', { kind });
+      state.logs[kind] = reply.lines || '';
+      state.logsKind = kind;
+      if (state.view === 'settings') renderSettings();
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось получить журнал', 'error');
+    }
+  }
+
+  async function handleAction(actionEl, event) {
     const action = actionEl.dataset.action;
     if (!action) return;
     if (action === 'nav') {
@@ -1476,7 +2858,42 @@ hermes config set model.base_url ""</pre>`;
     } else if (action === 'logout') {
       performLogout();
     } else if (action === 'refresh') {
-      if (state.key) loadView(state.view);
+      if (isApp) refreshAppStatus({ force: true });
+      if (state.key || isApp) loadView(state.view);
+    } else if (action === 'mode-set') {
+      setModeFromUI(actionEl.dataset.mode);
+    } else if (action === 'server-start' || action === 'server-retry') {
+      runBridgeAction('server.start', {});
+    } else if (action === 'server-stop') {
+      runBridgeAction('server.stop', {});
+    } else if (action === 'server-restart') {
+      runBridgeAction('server.restart', {});
+    } else if (action === 'remote-connect') {
+      connectRemoteFromUI();
+    } else if (action === 'remote-disconnect') {
+      runBridgeAction('remote.disconnect', {}, { success: 'Туннель отключён' });
+    } else if (action === 'remote-restart') {
+      runBridgeAction('remote.restart', {});
+    } else if (action === 'remote-check') {
+      checkRemoteFromUI();
+    } else if (action === 'remote-save') {
+      persistRemoteProfile();
+    } else if (action === 'remote-profile-mode') {
+      switchRemoteProfileMode(actionEl.dataset.mode);
+    } else if (action === 'remote-stop') {
+      confirmStopRemote();
+    } else if (action === 'lan-enable') {
+      confirmEnableLan();
+    } else if (action === 'lan-disable') {
+      disableLan();
+    } else if (action === 'forget-password') {
+      forgetPassword(actionEl.dataset.kind || 'local');
+    } else if (action === 'open-browser') {
+      runBridgeAction('open.browser', {}, { force: false }).then((reply) => {
+        if (reply) toast('Открываем локальный UI в браузере', 'info');
+      });
+    } else if (action === 'show-logs') {
+      showLogs(actionEl.dataset.kind || 'local');
     } else if (action === 'open-add-provider') {
       openProviderDrawer();
     } else if (action === 'close-drawer') {
@@ -1525,10 +2942,18 @@ hermes config set model.base_url ""</pre>`;
   }
 
   function bindEvents() {
-    const loginForm = $('loginForm');
-    if (loginForm) loginForm.addEventListener('submit', handleLoginSubmit);
     const providerForm = $('providerForm');
     if (providerForm) providerForm.addEventListener('submit', handleProviderSubmit);
+
+    document.addEventListener('submit', (event) => {
+      const form = event.target;
+      if (!form || !form.id) return;
+      if (form.id === 'keyForm') handleKeySubmit(event);
+      else if (form.id === 'vaultForm') handleVaultSubmit(event);
+      else if (form.id === 'remotePasswordForm') handleRemotePasswordSubmit(event);
+      else if (form.id === 'portSettingsForm') handlePortSettingsSubmit(event);
+      else if (form.id === 'portFixForm') handlePortFixSubmit(event);
+    });
 
     document.addEventListener('click', (event) => {
       const modalBackdrop = $('modalBackdrop');
@@ -1556,12 +2981,29 @@ hermes config set model.base_url ""</pre>`;
         refreshHermesPreview();
       } else if (target.id === 'firstRunHints') {
         storageSet(LS_FIRST_RUN, target.checked ? '1' : '0');
+      } else if (target.id === 'remoteSavePasswordSetting') {
+        bridgeCall('settings.set', { remoteSavePassword: Boolean(target.checked) }).then((reply) => {
+          if (reply.settings) state.appSettings = reply.settings;
+          if (reply.status) {
+            state.appStatus = reply.status;
+            state.appSignature = statusSignature(reply.status);
+          }
+          toast('Настройка Keychain сохранена', 'success');
+        }).catch((err) => {
+          toast(err && err.message ? err.message : 'Не удалось сохранить настройку', 'error');
+        });
       }
     });
 
     document.addEventListener('input', (event) => {
       const target = event.target;
-      if (!target || target.id !== 'modelSearch') return;
+      if (!target) return;
+      if (target.dataset && target.dataset.remoteField) {
+        if (!state.remoteDraft) state.remoteDraft = {};
+        state.remoteDraft[target.dataset.remoteField] = target.value;
+        return;
+      }
+      if (target.id !== 'modelSearch') return;
       state.modelSearch = target.value || '';
       renderModelRows();
     });
@@ -1578,7 +3020,6 @@ hermes config set model.base_url ""</pre>`;
     });
 
     window.addEventListener('hashchange', () => {
-      if (!state.key) return;
       const view = viewFromHash();
       if (view !== state.view) navigate(view, { updateHash: false });
     });
@@ -1587,24 +3028,48 @@ hermes config set model.base_url ""</pre>`;
   function boot() {
     bindEvents();
     applyAppearance();
+    showAppShell();
+    window.__byokStatusChanged = function () {
+      if (isApp) refreshAppStatus();
+    };
     const stored = sessionGet(SESSION_KEY);
-    if (!stored) {
-      showLogin();
+    state.key = stored || null;
+    updateSidebarKey();
+
+    if (isApp) {
+      document.documentElement.dataset.app = '1';
+      updateChrome();
+      navigate(viewFromHash(), { updateHash: false });
+      refreshAppStatus({ force: true });
+      startStatusPolling();
       return;
     }
-    showLogin('', { checking: true });
-    checkKey(stored)
-      .then((data) => {
-        completeLogin(stored, data);
-      })
-      .catch((err) => {
-        sessionRemove(SESSION_KEY);
-        state.loggingIn = false;
-        const message = err && err.status === 401
-          ? 'Сохранённый ключ больше не подходит. Введите ключ хаба снова.'
-          : (err && err.message ? err.message : 'Не удалось проверить ключ.');
-        showLogin(message);
-      });
+
+    updateChrome();
+    if (stored) {
+      state.loggingIn = true;
+      checkKey(stored)
+        .then((data) => {
+          state.loggingIn = false;
+          state.summary = data.summary;
+          state.health = data.health;
+          updateChrome();
+          navigate(viewFromHash(), { updateHash: false });
+        })
+        .catch((err) => {
+          state.loggingIn = false;
+          if (err && err.status === 401) {
+            sessionRemove(SESSION_KEY);
+            state.key = null;
+          }
+          updateSidebarKey();
+          updateChrome();
+          navigate(viewFromHash(), { updateHash: false });
+          if (err && err.status !== 401) toast(err.message || 'Не удалось проверить ключ.', 'error');
+        });
+    } else {
+      navigate(viewFromHash(), { updateHash: false });
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

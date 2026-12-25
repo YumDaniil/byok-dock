@@ -114,6 +114,34 @@ final class ThemeSync: ObservableObject {
             theme = next
         }
     }
+
+    /// Установка темы/акцента через мост `settings.set` (веб-UI обычно пишет их сам в
+    /// localStorage и присылает через `byokTheme`; метод нужен для полноты моста).
+    func setPreferences(themePreference: String?, accent: String?) {
+        if let pref = themePreference, NativeTheme.validThemes.contains(pref) {
+            preference = pref
+            defaults.set(pref, forKey: Self.storedPreferenceKey)
+        }
+        if let accent, NativeTheme.validAccents.contains(accent) {
+            accentPreference = accent
+            defaults.set(accent, forKey: Self.storedAccentKey)
+        }
+        let resolved: String
+        if let pref = preference, pref == "light" || pref == "dark" {
+            resolved = pref
+        } else {
+            resolved = Self.systemIsDark() ? "dark" : "light"
+        }
+        let next = NativeTheme.make(
+            themeName: resolved,
+            accentName: accentPreference,
+            systemIsDark: Self.systemIsDark()
+        )
+        defaults.set(resolved, forKey: Self.storedThemeKey)
+        if theme != next {
+            theme = next
+        }
+    }
 }
 
 /// Приёмник сообщений из `WKWebView` (имя — `ThemeBridgeSpec.handlerName`).

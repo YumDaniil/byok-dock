@@ -1,9 +1,10 @@
-# Безопасность BYOK Dock (v0.1.0 + v0.2.0 + v0.3.0 + v0.4.0 + v0.5.0)
+# Безопасность BYOK Dock (v0.1.0 + v0.2.0 + v0.3.0 + v0.4.0 + v0.5.0 + v0.6.0)
 
 Документ описывает, где лежат секреты, как они защищены, что не попадает в
 логи и какие границы у защиты. Раздел «Backend v0.2.0» — про API `/api/*`,
 горячий CRUD, hermes-sync и веб-интерфейс; раздел «macOS-приложение v0.3.0» —
-про Keychain, LAN/HTTP, встроенный Node, ATS и подпись.
+про Keychain, LAN/HTTP, встроенный Node, ATS и подпись; разделы v0.5.0/v0.6.0
+— про SSH-режим, локальный UI из бандла и JS-мост.
 
 ## Коротко
 
@@ -294,7 +295,8 @@
   отменяет любой переход, кроме `http` на `127.0.0.1`/`localhost` (LAN-IP — только
   при включённом LAN) и текущий порт; внешние сайты, `https`, `file:`,
   `javascript:` и другие порты блокируются. Новые окна (`WKUIDelegate`) не
-  создаются; внешние ссылки приложение не открывает.
+  создаются; внешние ссылки приложение не открывает. **С v0.6.0 это заменено
+  локальной схемой `byokdock://app/` (см. раздел «Локальный UI и JS-мост»).**
 - `Info.plist`: `NSAppTransportSecurity` содержит `NSAllowsLocalNetworking =
   true` и исключения `NSExceptionDomains` только для `localhost` и `127.0.0.1`
   (`NSExceptionAllowsInsecureHTTPLoads = true`). `NSAllowsArbitraryLoads` и
@@ -400,3 +402,105 @@
   затрагиваются. Не проверены на реальном удалённом хосте: доставка пароля в
   `nohup serve --password-stdin` через stdin ssh, переживание процессом закрытия
   SSH-сессии, реальный Keychain и GUI (см. `docs/v0.5.0.md`).
+
+## Локальный UI и JS-мост (v0.6.0)
+
+### Локальная схема вместо localhost
+
+- Веб-UI в приложении загружается не с `http://127.0.0.1:<порт>/`, а из
+  бандла по схеме `byokdock://app/` через `WKURLSchemeHandler`
+  (`LocalUISchemeHandler`). Единственный разрешённый host — `app`.
+- Белый список файлов: `/` и `/index.html` → `index.html`, `/ui.css`,
+  `/ui.js`. Путь декодируется из percent-encoding один раз; пустой путь, путь
+  без `/`, `..`, обратный слэш, NUL и любой путь вне списка → `404`. Дополнительно
+  проверяется, что итоговый файл лежит внутри `Contents/Resources/app/public`
+  (никакого доступа к `package.json`, `src/`, `~/.config`, `~/.ssh` и т. п.).
+- Ответы 200 содержат MIME с `charset=utf-8`, `Cache-Control: no-cache`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` и CSP
+  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+  font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none';
+  form-action 'self'; frame-ancestors 'none'` (без `unsafe-inline`, без `*`).
+- Навигация `WKWebView` разрешает только `byokdock://app/…`
+  (`LocalUIScheme.isAppURL`); `http(s)`, `file:`, `javascript:`, другой host
+  отменяются. `WKUIDelegate` не создаёт новых окон; внешние ссылки не
+  открываются. `WKWebView` не загружает внешний контент, CDN и шрифты.
+
+### Мост `byokdock`
+
+- Зарегистрирован как `WKScriptMessageHandlerWithReply` через
+  `addScriptMessageHandler(_:contentWorld:.page,name:)`. Обработчик принимает
+  сообщение только от main frame, у которого
+  `securityOrigin.protocol == "byokdock"` и `host == "app"`
+  (`AppBridge.isTrusted`). Сообщения из субфреймов, `http(s)`/`file`-страниц и
+  браузерного/LAN-UI отклоняются.
+- Команды фиксированы (switch по строке): `status`, `server.start/stop/restart`,
+  `password.submit/forget`, `settings.get/set`, `mode.set`,
+  `remote.check/connect/disconnect/stop/restart`, `api.request`, `open.browser`,
+  `log.get`. Неизвестная команда → `{ok:false,error}`; никаких shell-команд,
+  путей файлов или eval из JS.
+- Аргументы валидируются: порт — целое 1…65535 (не bool/строка/дробное);
+  `lan`/`remoteSavePassword`/`savePassword` — bool; тема/акцент — только из
+  белых списков; SSH-профиль — `SSHCommandBuilder.validate` (alias/host/user/
+  порт/command/identityFile/localPort, без пробелов/спецсимволов); пароль —
+  непустая строка ≤ 4096 без `\n`, `\r`, NUL; `kind` — только `local`/`remote`.
+- `settings.set` без ключей принимает `remoteProfile` только как объект и
+  сохраняет его в `UserDefaults` без секретов; пароли SSH/приватные ключи
+  приложение не хранит.
+- **Пароль vault:** принимается только командой `password.submit`, передаётся
+  в `ServerController.submitPassword` / `RemoteServerController.submitPassword`
+  (локально — в stdin Node; удалённо — в stdin ssh) и никогда не возвращается в
+  ответе, не попадает в HTML, `UserDefaults`, журнал или сеть. В тесте
+  `AppBridgeSelfTest` проверяется отсутствие пароля в JSON/описании ответа.
+  `password.forget` удаляет запись Keychain и пароль из памяти.
+- **Ключ хаба:** приходит в `api.request` как аргумент `token` из
+  `sessionStorage` вкладки, используется только для заголовка
+  `Authorization: Bearer` к `127.0.0.1` и не возвращается, не логируется и не
+  сохраняется на диск. Ответы моста не содержат ни `token`, ни `password`, ни
+  `keyHash`.
+- `status`/`settings.get` возвращают только порт, LAN, режим, состояние
+  серверов/туннеля, target профиля, флаги Keychain, тему/акцент, LAN-адреса и
+  папку данных — без паролей, ключей провайдеров и содержимого vault.
+- `log.get` отдаёт последние 200 строк журнала (≤ 60 000 символов); журналы
+  приложения/SSH уже не содержат паролей и ключей.
+
+### Мост-прокси и CORS
+
+- Выбран вариант A плана: `api.request` — нативный `URLSession`-прокси к
+  `http://127.0.0.1:<activePort>` (локальный `activePort` или loopback-порт
+  SSH-туннеля). Разрешены только пути `/api/*` и `/health`, методы
+  `GET`/`POST`/`DELETE`; запрещены `://`, `..`, `%2e/%2f/%5c/%00`, `#`,
+  пробелы/управляющие символы, `//` в path; тело — только JSON-объект ≤ 2 МБ.
+  Токен не логируется; при транспортной ошибке возвращается `offline:true` без
+  деталей, при остановленном сервере прокси сразу отвечает офлайн.
+- SSE через мост не проксируется (в веб-UI SSE не используется; клиенты API
+  `/v1/*` ходят в Node напрямую). Это ограничение функциональности, не
+  ослабление безопасности.
+- Сервер не добавляет CORS-заголовков (`Access-Control-Allow-Origin`), в том
+  числе для `byokdock://app`: приложению CORS не нужен, а браузерные страницы
+  по-прежнему не получают доступ к `/api/*` без ключа (и ключ в браузере
+  вводится только в самом UI). `*` нигде не открывается.
+
+### Разделение доступа к настройкам
+
+- В локальном UI приложения (`byokdock://app`) настройки подключения — порт,
+  LAN, SSH-профиль, Keychain, переключение режима — доступны без ключа хаба,
+  потому что это доверенный бандл и мост доступен только ему.
+- В браузере/LAN (`http://127.0.0.1:<порт>/` или LAN-адрес) мост `byokdock`
+  отсутствует; настройки подключения и формат моделей требуют ключ хаба
+  (`/api/settings` и остальные `/api/*` отвечают 401 без ключа). Без ключа
+  доступны только тема/акцент (localStorage) и локальность.
+- Пароль vault в браузере/LAN не запрашивается и не вводится — только в
+  локальном UI приложения.
+
+### Границы v0.6.0
+
+- Защита по-прежнему не рассчитана на вредоносное ПО/кейлоггер под тем же
+  пользователем: пока сервер работает, расшифрованные ключи и ключ хаба
+  находятся в памяти процессов; пароль vault — в памяти приложения/Node.
+- App Sandbox отключён (как в v0.3.0+), подпись ad-hoc; на другом Mac
+  Gatekeeper предупредит. Мост и локальная схема не проверялись в живом GUI —
+  только сборкой и Swift self-тестами (`AppBridgeSelfTest`), поэтому перед
+  распространением нужен ручной прогон (см. `docs/v0.6.0.md`).
+- Если локальный UI не загрузился, ввести пароль vault негде (нативного экрана
+  пароля в v0.6.0 нет); это осознанный компромисс плана, бандл проверяется
+  `verify-macos-bundle.sh`.

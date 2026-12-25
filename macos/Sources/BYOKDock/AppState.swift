@@ -16,7 +16,8 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
     }
 }
 
-/// Общее состояние приложения: настройки, контроллер сервера, главное окно и окно настроек.
+/// Общее состояние приложения: настройки, контроллер сервера, главное окно.
+/// Нативное окно настроек удалено (v0.6.0): всё содержимое — в веб-UI.
 @MainActor
 final class AppState: NSObject {
     static let shared = AppState()
@@ -28,7 +29,6 @@ final class AppState: NSObject {
     let mainWindowDelegate = MainWindowDelegate()
 
     weak var mainWindow: NSWindow?
-    private var settingsWindow: NSWindow?
     private var didConfigureWindow = false
     private var cancellables = Set<AnyCancellable>()
     var isFullQuit = false
@@ -55,9 +55,8 @@ final class AppState: NSObject {
         window.title = ServerConfig.appName
         window.isReleasedWhenClosed = false
 
-        // Единая верхняя панель вместо системной titlebar-строки:
-        // контент полноразмерный, заголовок скрыт, toolbar отсутствует;
-        // нативные traffic lights остаются вверху слева.
+        // Content уходит под прозрачный titlebar; нативные traffic lights остаются
+        // поверх веб-UI, а верхняя зона под них зарезервирована в CSS.
         applyWindowChrome(window)
         // SwiftUI Window может повторно применить свой titlebar после первого
         // viewDidMoveToWindow — закрепляем прозрачный full-size chrome ещё раз.
@@ -85,7 +84,7 @@ final class AppState: NSObject {
     }
 
     /// Закрепляет прозрачный полноразмерный chrome окна: контент уходит под
-    /// titlebar, а нативные traffic lights остаются поверх панели приложения.
+    /// titlebar, а нативные traffic lights остаются поверх веб-UI.
     private func applyWindowChrome(_ window: NSWindow) {
         window.styleMask.insert(.fullSizeContentView)
         window.titleVisibility = .hidden
@@ -94,13 +93,11 @@ final class AppState: NSObject {
         window.toolbar = nil
     }
 
-    /// Тема/акцент нативной оболочки применяется к обоим окнам (панель, заголовок,
-    /// traffic lights и системные контролы следуют выбранной светлой/тёмной теме).
+    /// Тема/акцент нативной оболочки применяются к окну (traffic lights, фон).
     private func applyTheme(_ theme: NativeTheme) {
-        for window in [mainWindow, settingsWindow].compactMap({ $0 }) {
-            window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
-            window.backgroundColor = theme.bg.nsColor
-        }
+        guard let window = mainWindow else { return }
+        window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        window.backgroundColor = theme.bg.nsColor
     }
 
     func showMainWindow() {
@@ -115,52 +112,25 @@ final class AppState: NSObject {
         mainWindow?.orderOut(nil)
     }
 
-    func openSettings() {
-        if settingsWindow == nil {
-            let view = SettingsView(
-                settings: settings,
-                server: server,
-                remote: remote,
-                onSwitchMode: { [weak self] mode in
-                    self?.switchMode(mode)
-                }
-            )
-            let hosting = NSHostingController(rootView: view)
-            let window = NSWindow(contentViewController: hosting)
-            window.title = "Настройки BYOK Dock"
-            window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.titlebarSeparatorStyle = .none
-            window.toolbar = nil
-            window.isMovableByWindowBackground = true
-            window.isReleasedWhenClosed = false
-            window.backgroundColor = themeSync.theme.bg.nsColor
-            window.appearance = NSAppearance(named: themeSync.theme.isDark ? .darkAqua : .aqua)
-            window.setContentSize(NSSize(width: NativeLayout.settingsWidth, height: NativeLayout.settingsHeight))
-            window.minSize = NSSize(width: 560, height: 640)
-            window.center()
-            settingsWindow = window
-        }
-        applyTheme(themeSync.theme)
-        server.refreshKeychainStatus()
-        settingsWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate()
-    }
-
     /// Активен всегда один сервер: при переходе на удалённый локальный
     /// останавливается, при возврате — запускается снова (из Keychain/пароля).
     func switchMode(_ newMode: ServerMode) {
         guard settings.mode != newMode else { return }
-        settings.mode = newMode
         Task { @MainActor in
-            if newMode == .remote {
-                await server.stop()
-                await remote.connectUsingSavedPassword(profile: settings.remoteProfile)
-            } else {
-                await remote.disconnect()
-                await server.startOnLaunch()
-            }
+            await self.switchModeAsync(newMode)
+        }
+    }
+
+    /// Переключение режима с ожиданием результата (используется мостом `mode.set`).
+    func switchModeAsync(_ newMode: ServerMode) async {
+        guard settings.mode != newMode else { return }
+        settings.mode = newMode
+        if newMode == .remote {
+            await server.stop()
+            await remote.connectUsingSavedPassword(profile: settings.remoteProfile)
+        } else {
+            await remote.disconnect()
+            await server.startOnLaunch()
         }
     }
 

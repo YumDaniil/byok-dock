@@ -1,15 +1,17 @@
-# BYOK Dock для macOS (v0.5.0)
+# BYOK Dock для macOS (v0.6.0)
 
-Нативное macOS-приложение: **SwiftUI** + **WKWebView** с существующим веб-UI
-v0.2 + **встроенный Node-сервер**. Это не Electron: оболочка лёгкая, а Node и
+Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
+локальным веб-UI из бандла (`byokdock://app/`, v0.6.0) + **встроенный
+Node-сервер** и JS-мост `byokdock`. Это не Electron: оболочка лёгкая, а Node и
 файлы сервера лежат внутри `.app`, поэтому установленный Node.js пользователю не
-нужен.
+нужен. Нативной шапки и окна настроек больше нет: веб-UI — единственное рабочее
+окно, сервер — отдельный процесс, которым управляет мост.
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.5.0` (встроенный сервер не менялся — `0.3.0`)
+- Версия приложения: `0.6.0` (встроенный сервер не менялся — `0.3.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.5.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.6.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -19,37 +21,35 @@ macos/
   Info.plist                # версия, ATS, LSMultipleInstancesProhibited, иконка
   BYOKDock.entitlements     # пустой словарь: без App Sandbox (см. ниже)
   Sources/BYOKDock/
-    BYOKDockApp.swift       # @main, сцена Window, команда «Настройки…»
+    BYOKDockApp.swift       # @main, сцена Window (без команды «Настройки…»)
     AppDelegate.swift       # жизненный цикл, single instance, автозапуск сервера
-    AppState.swift          # общее состояние, окно, «Выйти полностью»
-    AppSettings.swift       # порт и LAN (UserDefaults, без секретов)
-    ServerConfig.swift      # пути, порт, argv, allowlist WKWebView, LAN IP
-    ServerController.swift  # Process: старт/стоп/перезапуск, /health, журнал
+    AppState.swift          # состояние, окно, chrome, switchModeAsync, «Выйти полностью»
+    AppSettings.swift       # порт, LAN, режим, SSH-профиль (UserDefaults, без секретов)
+    ServerConfig.swift      # пути, порт, argv, allowlist, LAN IP, localUIPublicDirectory
+    ServerController.swift  # Process: старт/стоп/перезапуск, /health, журнал, startFromUI
     KeychainStore.swift     # Keychain: ru.byokdock.app / vault-password
-    RootView.swift          # AppHeaderView + WKWebView + заглушки + ввод пароля + журнал
-    AppHeaderView.swift     # единая верхняя панель 54 pt: traffic lights, бренд, статус, кнопки
+    RootView.swift          # только WebContentView + WindowAccessor
+    WebView.swift           # WKWebView: byokdock://app, мост, тема, drag-зона, навигация
+    LocalUISchemeHandler.swift # WKURLSchemeHandler: белый список public, MIME, CSP, 404
+    AppBridge.swift         # JS-мост byokdock: команды, валидация, снимки, прокси API
     NativeTheme.swift       # токены темы/акцентов (ui.css), геометрия, JS-мост-спецификация
-    ThemeSync.swift         # синхронизация темы/акцента с веб-UI (WKScriptMessageHandler)
-    NativeControls.swift    # кнопки/переключатель/поля/карточки/логотип в стиле веб-UI
-    SettingsView.swift      # порт, LAN, Keychain, «О приложении» в стиле веб-UI
+    ThemeSync.swift         # синхронизация темы/акцента с окном (WKScriptMessageHandler)
+    MenuBarController.swift # минимальное меню: открыть, статус, выйти полностью
     RemoteProfile.swift     # профиль SSH (alias/manual), ServerMode, UserDefaults
     SSHCommandBuilder.swift # argv ssh, валидация, экранирование, remote-скрипты, ошибки
     RemoteServerController.swift # удалённый сервер: проверка, serve в фоне, туннель, health
-    RemoteSettingsView.swift # «Настройки → Удалённый сервер (SSH)»
-    RemoteStatusBadge.swift # переключатель «Локальный/Удалённый» и SSH-бейдж
-    WebView.swift           # WKWebView, запрет не-локальных переходов, JS-мост темы
-    MenuBarController.swift # NSStatusItem и меню (режимы, действия активного сервера)
-    WindowAccessor.swift    # доступ к NSWindow + область перетаскивания панели
+    WindowAccessor.swift    # доступ к NSWindow из SwiftUI
   Tests/
     NativeThemeSelfTest.swift # Swift self-тесты палитры, контраста, геометрии, JS-моста
     RemoteSelfTest.swift    # Swift self-тесты SSH-режима с фейковым ssh
+    AppBridgeSelfTest.swift # Swift self-тесты моста, локальной схемы, офлайн-состояний
   Resources/
     AppIcon.icns            # иконка (генерируется scripts/make-macos-icon.swift)
 scripts/
   stage-runtime.sh          # официальный Node tar + app files → macos/Resources
   build-macos.sh            # staging → xcodegen → xcodebuild → codesign → проверки → /Applications
   verify-macos-bundle.sh    # 44 проверки бандла (plutil/codesign/otool/ресурсы)
-  test-macos-ui.sh          # Swift self-тесты темы/панели + структурные проверки оболочки
+  test-macos-ui.sh          # структурные проверки + NativeThemeSelfTest + AppBridgeSelfTest
   test-macos-remote.sh      # структурные проверки SSH-режима + RemoteSelfTest (фейковый ssh)
   make-macos-icon.swift     # генератор иконки 1024×1024
 ```
@@ -131,17 +131,18 @@ scripts/build-macos.sh`.
 bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"
 ```
 
-Проверить оболочку (тема/панель) без запуска приложения:
+Проверить оболочку (локальный UI/мост) без запуска приложения:
 
 ```bash
 bash scripts/test-macos-ui.sh
 ```
 
-Скрипт компилирует `NativeTheme.swift` с `macos/Tests/NativeThemeSelfTest.swift`
-и проверяет палитры/акценты/контраст/геометрию/JS-мост (129 проверок), а также
-структуру исходников (57 проверок): `fullSizeContentView` + скрытый titlebar +
-`toolbar = nil`, резерв 84 pt под `traffic lights`, отсутствие `ToolbarView` и
-системных серых кнопок, наличие JS-моста темы.
+Скрипт проверяет структуру исходников (216 shell-проверок: локальная схема,
+мост, удаление нативной шапки/настроек, веб-UI, версии), компилирует
+`NativeTheme.swift` с `NativeThemeSelfTest.swift` (129 проверок палитры,
+контраста, геометрии, JS-моста темы) и `AppBridgeSelfTest.swift` с
+исходниками моста (185 проверок команд моста, белого списка/404 локальной
+схемы, офлайн-состояний и отсутствия пароля в ответах).
 
 **Приложение при сборке не запускается:** нет `open`, нет прямого запуска
 `.app`, не открываются окна, не используется Keychain. Встроенный Node
@@ -163,7 +164,8 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
 
 ### Запуск сервера
 
-- При открытии приложения сервер стартует автоматически.
+- При открытии приложения сервер стартует автоматически (если пароль есть в
+  Keychain) или веб-UI показывает карточку ввода пароля.
 - Процесс: `Contents/Resources/node Contents/Resources/app/bin/byokdock.mjs serve
   --password-stdin --port <порт> [--lan]`, рабочая папка —
   `Contents/Resources/app`.
@@ -171,8 +173,10 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
   закрывается); в argv, логи, `UserDefaults`, HTML и сеть он не попадает.
 - Готовность определяется опросом `GET http://127.0.0.1:<порт>/health` до 15 с.
 - Статусы: «остановлен», «нужен пароль», «запуск…», «работает», «остановка…»,
-  «ошибка». В окне — кнопки «Запустить», «Остановить», «Перезапустить»,
-  «В браузере», «Журнал», «Настройки».
+  «ошибка». Управление и статусы — в веб-UI: панель «Сервер» на «Обзоре»
+  (режим, статус, порт, LAN, «Запустить», «Остановить», «Перезапустить»,
+  «В браузере», «Настройки»), офлайн-карточки в разделах, карточка пароля,
+  карточка ошибки с полями «Порт»/«Повторить».
 - Остановка: `SIGTERM`, ожидание до 5 с, затем `SIGKILL`; порт освобождается.
 - Понятные ошибки: занятый порт («Порт N уже занят…»), неверный пароль,
   отсутствующее хранилище (`byokdock init`), отсутствующие файлы бандла.
@@ -183,17 +187,18 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
 
 - Сервис `ru.byokdock.app`, аккаунт `vault-password`, класс generic password,
   `kSecAttrAccessibleWhenUnlocked`.
-- Первый запуск без сохранённого пароля: нативное окно с `SecureField` (скрытый
-  ввод). Пароль сохраняется в Keychain **только после успешного старта сервера**
-  и ответа `/health`.
+- Первый запуск без сохранённого пароля: веб-карточка «Введите пароль
+  хранилища» (`type=password`, значение сразу очищается и уходит в Swift →
+  stdin Node). Пароль сохраняется в Keychain **только после успешного старта
+  сервера** и ответа `/health`.
 - Следующие запуски: пароль читается из Keychain и передаётся серверу; при
   успехе — авто-разблокировка без ввода.
 - Если сервер отверг сохранённый пароль (изменился vault): запись удаляется из
   Keychain, показывается ошибка, пароль запрашивается снова.
-- «Забыть пароль» в настройках удаляет запись из Keychain и пароль из памяти
-  приложения. Уже запущенный сервер продолжает работать; после остановки или
-  перезапуска сервера (и при следующем запуске приложения) пароль нужно ввести
-  снова.
+- «Забыть пароль» в веб-настройках («Keychain») удаляет запись из Keychain и
+  пароль из памяти приложения. Уже запущенный сервер продолжает работать; после
+  остановки или перезапуска сервера (и при следующем запуске приложения) пароль
+  нужно ввести снова.
 - Keychain не используется при сборке и в автотестах; пароль не логируется.
 - **Ограничение ad-hoc подписи:** после пересборки приложения macOS может
   запросить доступ к созданной ранее записи Keychain или отказать в нём
@@ -203,11 +208,12 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
 ### Удалённый сервер по SSH (v0.5.0)
 
 - **Режим:** `ServerMode` (`local`/`remote`) в `AppSettings` (`server.mode`);
-  активен один сервер. Переключатель — в шапке, в «Настройки → Активный сервер»
-  и в меню иконки. `AppState.switchMode`: local → remote останавливает локальный
-  сервер и подключает удалённый; remote → local закрывает туннель и запускает
-  локальный заново. `ServerController` не стартует локальный сервер в удалённом
-  режиме (`guard isLocalMode`). Локальные порт/LAN/Keychain не изменились.
+  активен один сервер. Переключатель — в веб-UI («Обзор» и «Настройки →
+  Активный сервер»), через мост `mode.set`. `AppState.switchModeAsync`:
+  local → remote останавливает локальный сервер и подключает удалённый;
+  remote → local закрывает туннель и запускает локальный заново. `ServerController`
+  не стартует локальный сервер в удалённом режиме (`guard isLocalMode`).
+  Локальные порт/LAN/Keychain не изменились.
 - **Профиль:** один `RemoteProfile` в `UserDefaults` (`remote.profile`): alias из
   `~/.ssh/config` **или** ручные `host`/`port`/`user`/`identityFile`; `remotePort`
   (8787), `command`/`byokdockPath` (`byokdock`), `localPort` (0 = свободный
@@ -226,8 +232,9 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
   путь/команда валидируются.
 - **Запуск/переиспользование:** если remote `/health` уже отвечает — второй
   `serve` не запускается, поднимается только туннель (`remoteWasReused`).
-  Иначе спрашивается пароль удалённого vault (скрытый ввод) и через stdin ssh
-  выполняется `IFS= read -r BYOKDOCK_REMOTE_PASSWORD`, затем
+  Иначе пароль удалённого vault запрашивается в веб-карточке (`type=password`,
+  только в памяти) и через stdin ssh выполняется
+  `IFS= read -r BYOKDOCK_REMOTE_PASSWORD`, затем
   `printf '%s\n' "$BYOKDOCK_REMOTE_PASSWORD" | nohup <byokdock> serve
   --password-stdin --port <remotePort> >/dev/null 2>&1 &`; переменная
   очищается. Пароль не попадает в argv/файлы/логи; при пустом пароле — код 42.
@@ -235,9 +242,11 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
   просьбой запустить вручную, без «полузапуска».
 - **Туннель:** `ssh -N -o ExitOnForwardFailure=yes -L
   127.0.0.1:<localPort>:127.0.0.1:<remotePort> <host>` — только loopback.
-  `WKWebView` и «В браузере» используют `http://127.0.0.1:<localPort>/`;
-  готовность — `/health` через туннель до 20 с. Падение туннеля → `error` с
-  классификацией stderr; `restartTunnel` переподнимает только туннель.
+  Веб-UI в приложении загружается из бандла и ходит к удалённому API через
+  мост-прокси на `http://127.0.0.1:<localPort>`; «В браузере» открывает
+  `http://127.0.0.1:<localPort>/`, когда туннель активен. Готовность —
+  `/health` через туннель до 20 с. Падение туннеля → `error` с классификацией
+  stderr; `restartTunnel` переподнимает только туннель.
 - **Отключение и остановка:** «Отключить» закрывает только туннель (удалённый
   сервер может остаться работать, это видно в статусе). «Остановить удалённый
   сервер» доступна только для процесса, запущенного этим приложением: по
@@ -249,7 +258,7 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
   только после успешного подключения и при включённом переключателе (по
   умолчанию включён). «Забыть пароль» удаляет запись и пароль из памяти.
   Пароль не логируется.
-- **Тесты:** `scripts/test-macos-remote.sh` — 66 структурных проверок + 192
+- **Тесты:** `scripts/test-macos-remote.sh` — 61 структурная проверка + 192
   Swift-проверки (`RemoteSelfTest`) с фейковым `ssh` во временных каталогах:
   health уже отвечает → только туннель; down + пароль → stdin/argv/лог;
   ошибки host key/нет byokdock/start_fail/туннель упал/таймаут; stop только
@@ -260,43 +269,48 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
   через stdin ssh и переживание процессом закрытия SSH-сессии; перед
   использованием на реальном устройстве нужен ручной прогон.
 
-### Визуал v0.4.0
+### Визуал v0.6.0: локальный UI из бандла
 
-- **Одна верхняя панель** высотой 54 pt вместо отдельной системной titlebar-строки:
-  `fullSizeContentView`, `titleVisibility = .hidden`,
-  `titlebarAppearsTransparent = true`, `toolbar = nil`, `titlebarSeparatorStyle = .none`.
-  Нативные `traffic lights` остаются слева; под них зарезервировано 84 pt, затем
-  логотип-ключ и «BYOK Dock / local key dock». Справа — точка и текст статуса,
-  LAN-бейдж «LAN · без шифрования», компактные кнопки «Запустить», «Остановить»,
-  «Перезапустить», «В браузере», «Журнал», «Настройки». Панель тянется за окно
-  (`WindowDragView` + `isMovableByWindowBackground`); под кнопками нет отдельной линии.
-- **Стиль веб-UI:** нейтральная палитра из `public/ui.css` (тёмная/светлая),
-  акценты neutral/amber/blue/mint/violet, скругления 9–20 pt, тонкие бордеры,
-  собственные кнопки/переключатель/поля/карточки (`NativeControls.swift`).
-- **Синхронизация темы:** при загрузке веб-UI и при смене темы/акцента в нём
-  (`MutationObserver` на `data-theme`/`data-accent`) JS-мост `byokTheme` шлёт
-  `resolved`, `accent`, `pref`, `accentPref` и CSS-переменные; `ThemeSync`
-  обновляет `NativeTheme`, панель, окно настроек и `NSWindow.appearance`.
-  Ключи — `byokdock_theme` (`light`/`dark`/`system`) и `byokdock_accent`
-  (`neutral`/`amber`/`blue`/`mint`/`violet`), как в `public/ui.js`.
-  До загрузки UI — системная светлая/тёмная тема с нейтральным акцентом;
-  последняя синхронизированная тема сохраняется в `UserDefaults`, чтобы окно не
-  мигало при следующем запуске. Смена системной темы macOS при пресете
-  «системная» подхватывается по `AppleInterfaceThemeChangedNotification`.
-- **Экраны пароля/ошибок/запуска:** центрированная карточка на фоне с мягким
-  акцентным свечением, иконка-плитка, кастомное поле пароля с видимым фокусом,
-  одна акцентная кнопка. **Настройки** и **журнал** — карточки/поля того же стиля;
-  большие предупреждения LAN и смены порта сохранены. Логика `ServerController`,
-  `KeychainStore`, `ServerConfig`, меню-бара и порта не менялась.
+- **Единственное окно** — `WKWebView` на всё окно с локальным веб-UI по схеме
+  `byokdock://app/index.html`. Нативной панели `AppHeaderView`, окна настроек
+  `SettingsView`, `NativeControls`, `RemoteSettingsView` и `RemoteStatusBadge`
+  больше нет; нативные экраны пароля/ошибок/журнала удалены.
+- **Локальная схема:** `LocalUISchemeHandler` (`WKURLSchemeHandler`) отдаёт
+  только белый список файлов из `Contents/Resources/app/public/`: `/` и
+  `/index.html`, `/ui.css`, `/ui.js`. Любой другой путь, `..`, percent-encoding,
+  обратный слэш, NUL → 404. MIME-типы с `charset=utf-8`, CSP только `'self'`.
+- **JS-мост `byokdock`:** `WKScriptMessageHandlerWithReply` через
+  `addScriptMessageHandler(_:contentWorld:.page,name:)`, доступен только
+  main frame с origin `byokdock://app`. Команды: `status`,
+  `server.start/stop/restart`, `password.submit/forget`, `settings.get/set`,
+  `mode.set`, `remote.check/connect/disconnect/stop/restart`, `api.request`
+  (прокси к `/api/*` и `/health` на loopback), `open.browser`, `log.get`.
+  Пароль/токен не возвращаются и не логируются; shell-строк из JS нет; CORS не
+  открывается.
+- **`traffic lights` и верхняя зона:** окно сохраняет `fullSizeContentView`,
+  прозрачный titlebar, `toolbar = nil`; нативные `traffic lights` остаются
+  поверх. В CSS приложения `--app-top-safe: 40px` (`html[data-app="1"]`):
+  сайдбар и `.main` получают дополнительный верхний отступ, фиксированная
+  полоса `.app-top-safe` закрывает верхнюю зону фоном. `WindowDragHandleView`
+  (NSView над `WKWebView` от x = 84 pt, высота 40 pt) тянет окно за свободную
+  часть верхней полосы, не перехватывая кнопки. `isMovableByWindowBackground`
+  сохранён.
+- **Тема:** нейтральная палитра из `public/ui.css`, акценты
+  neutral/amber/blue/mint/violet. `byokTheme` (`MutationObserver` на
+  `data-theme`/`data-accent`) шлёт resolved/accent/pref/accents и CSS-переменные;
+  `ThemeSync` обновляет `NativeTheme` и `NSWindow.appearance`. Ключи —
+  `byokdock_theme`, `byokdock_accent`. До загрузки UI — системная тема;
+  последняя сохранена в `UserDefaults` (`native.lastTheme`,
+  `native.lastAccent`, `native.lastThemePreference`). `ThemeSync.setPreferences`
+  доступен из `settings.set`.
 
 ### Окно, меню-бар и жизненный цикл
 
 - Обычное окно (минимум 1000×720) + иконка `key.fill` в строке меню; иконка
   видна всё время, пока процесс запущен.
-- Меню иконки: «Открыть BYOK Dock», строка статуса, «Режим: Локальный»,
-  «Режим: Удалённый (SSH)», «Запустить/Остановить/Перезапустить» (в удалённом
-  режиме — «Подключить/Отключить/Переподнять туннель»), «Настройки…»,
-  «Выйти полностью».
+- Минимальное меню иконки: «Открыть BYOK Dock», строка статуса (локальный или
+  удалённый), «Выйти полностью». Все действия сервера, режимы, настройки и
+  журналы — в веб-UI.
 - Красная кнопка окна и ⌘Q **не завершают** приложение: окно скрывается
   (`orderOut`), сервер и иконка продолжают работать. `applicationShouldTerminate`
   возвращает `.terminateCancel`, пока не запрошен полный выход.
@@ -311,52 +325,57 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
 - Клик по иконке в Dock при скрытом окне снова показывает окно
   (`applicationShouldHandleReopen`).
 
-### Настройки
+### Настройки (в веб-UI)
 
-- **Активный сервер:** переключатель «Локальный / Удалённый», статусы обоих
-  серверов; описание последствий переключения.
+- **Доступ:** в локальном UI приложения настройки подключения доступны без
+  ключа хаба (через мост); в браузере/LAN они требуют ключ, без ключа — только
+  тема/акцент.
+- **Оформление:** тема (светлая/тёмная/системная) и акцент — `localStorage`,
+  без ключа.
+- **Активный сервер:** переключатель «Локальный / Удалённый (SSH)», статусы
+  обоих серверов; описание последствий переключения.
+- **Локальный сервер:** порт (по умолчанию 8787, 1…65535; предупреждение, что
+  нужно повторить Hermes-sync; применение перезапускает сервер, если он
+  работает/в ошибке), LAN-доступ (по умолчанию выключен; большое подтверждение:
+  только локальная сеть, HTTP без шифрования, доступ по ключу хаба; красное
+  предупреждение и LAN-адреса при включении; выключение возвращает `127.0.0.1`),
+  статус, «Запустить/Остановить/Перезапустить», «В браузере»; карточка пароля
+  при `needsPassword`; при ошибке — текст и поле «Порт».
 - **Удалённый сервер (SSH):** профиль (alias или ручные host/порт/пользователь/
   ключ), порт BYOK Dock, команда/путь, локальный порт туннеля; «Сохранить
   профиль», «Проверить подключение», «Подключить»; состояние туннеля,
   «Отключить туннель», «Переподнять туннель», «Остановить удалённый сервер» с
-  подтверждением; пароль удалённого vault, переключатель Keychain, «Забыть
-  пароль»; предупреждения про SSH/known_hosts/ssh-agent и loopback-туннель.
-  В удалённом режиме порт и LAN локального сервера помечены как неактивные.
-- **Порт** (по умолчанию 8787, допустимо 1…65535). При изменении показывается
-  предупреждение: нужно повторить Hermes-sync, потому что в записях Hermes
-  остались адреса со старым портом. Применение перезапускает сервер, если он
-  работает (или был в ошибке запуска); веб-UI перезагружается с новым портом.
-  Автоматически записи Hermes не меняются: `byokdock hermes-sync --port N` или
-  синхронизация из веб-UI (сервер сам передаёт актуальный порт).
-- **LAN-доступ** (по умолчанию выключен). При включении — большое модальное
-  предупреждение: сервер станет доступен другим устройствам в локальной сети;
-  трафик идёт по HTTP и **не шифруется**; включать только в доверенной домашней
-  сети; доступ по-прежнему требует ключ хаба `byokdock_…` (без него 401), но это
-  не защищает трафик от перехвата. Кнопка «Включить LAN» — только после
-  подтверждения. При включённом LAN в окне и настройках висит красное
-  предупреждение, показываются LAN-адреса. Выключение возвращает `127.0.0.1`.
-  Применение перезапускает сервер с `--lan` / без него.
-- **Keychain:** статус «пароль сохранён / не сохранён», кнопка «Забыть пароль».
-- **О приложении:** версия, папка данных (`~/.config/byokdock`), кнопка
-  «Открыть в браузере» для локального UI, пояснения.
+  подтверждением; чекбокс сохранения пароля удалённого vault в Keychain;
+  предупреждения про SSH/known_hosts/ssh-agent, пароль только через stdin и
+  loopback-туннель.
+- **Keychain:** статус локального и удалённого пароля, «Забыть пароль» (мост
+  `password.forget`).
+- **Models:** формат ID в `/v1/models` (`alias/model` ↔ `[провайдер] название`) —
+  требует запущенный сервер и ключ хаба.
+- **О приложении:** версия/сборка, `byokdock://app/index.html`, адрес сервера,
+  папка данных (`~/.config/byokdock`), журналы сервера/SSH (`log.get`), кнопка
+  «Открыть в браузере» (только loopback, если сервер запущен).
 
 ### WKWebView и ATS
 
-- `WKWebView` загружает только `http://127.0.0.1:<порт>/` (loopback). Даже при
-  включённом LAN веб-UI в приложении открывается с loopback; LAN-адреса
-  добавляются в allowlist только при активном LAN.
-- `WKNavigationDelegate` отменяет любой переход, кроме `http` на разрешённый хост
-  и текущий порт (внешние сайты, `https`, `file:`, `javascript:`, другой порт —
-  блокируются и пишутся строкой в журнал). `WKUIDelegate` не создаёт новых окон.
+- `WKWebView` загружает только локальный UI из бандла: `byokdock://app/index.html`.
+  Навигационный делегат разрешает только `byokdock://app/…`
+  (`LocalUIScheme.isAppURL`), всё остальное (`http(s)`, `file:`, `javascript:`,
+  другой host/схема) отменяет и пишет строкой в журнал. `WKUIDelegate` не
+  создаёт новых окон; внешние ссылки не открываются.
+- CORS не нужен: в приложении API-запросы идут через мост-прокси
+  `api.request` к `http://127.0.0.1:<порт>` (локальный `URLSession`), в
+  браузере/LAN — same-origin `fetch`. Заголовок `Access-Control-Allow-Origin`
+  сервер не добавляет.
 - `Info.plist`: `NSAppTransportSecurity` = `NSAllowsLocalNetworking: true` +
   `NSExceptionDomains` только для `localhost` и `127.0.0.1`
   (`NSExceptionAllowsInsecureHTTPLoads: true`). `NSAllowsArbitraryLoads` и
   `NSAllowsArbitraryLoadsInWebContent` **не** используются.
-- Внешние ссылки из приложения не открываются. Кнопка «В браузере» открывает
-  только локальный `http://127.0.0.1:<порт>/`.
-- При остановленном сервере вместо веб-UI показывается нативная заглушка
-  (статус, ошибка или ввод пароля); `WKWebView` остаётся в иерархии, чтобы не
-  терять сессию UI.
+- Внешние ссылки из приложения не открываются. Кнопка «В браузере»/
+  `open.browser` открывает только `http://127.0.0.1:<порт>/` активного сервера.
+- При остановленном сервере `WKWebView` остаётся загруженным: веб-UI сам
+  показывает офлайн-карточки (статус, пароль, ошибка с портом), а не нативную
+  заглушку. `webViewWebContentProcessDidTerminate` перезагружает локальный UI.
 
 ### Подпись, entitlements, ограничения
 
@@ -395,6 +414,34 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
 8. Проверить, что `~/.config/byokdock` и `~/.hermes/config.yaml` не сломаны.
 9. Внешние ссылки в веб-UI не открываются; при остановленном сервере —
    заглушка.
+
+### Ручной чек-лист v0.6.0 (НЕ выполнялся)
+
+GUI не запускался, `.app` не открывался, Keychain и реальный сервер не
+использовались; установка в `/Applications` — на координаторе.
+
+1. Запуск `macos/build/BYOK Dock.app`: окно с веб-UI из бандла, нативной
+   шапки/окна настроек нет; `traffic lights` не перекрывают логотип/кнопки на
+   1000 px и при увеличении; окно тянется за верхнюю полосу, кнопки работают.
+2. Сервер остановлен: сайдбар и разделы видны; «Провайдеры»/«Модели»/Hermes
+   показывают «Сервер остановлен» + «Запустить»; «Настройки» открываются;
+   «Обзор» показывает панель сервера.
+3. Ввод пароля vault в веб-карточке: сервер стартует, данные грузятся, пароль
+   в Keychain; перезапуск приложения — автостарт без вопроса. Неверный пароль
+   и занятый порт — сообщение, поля «Порт»/«Повторить».
+4. Без byok-ключа: «Провайдеры»/«Модели»/Hermes показывают карточку «Введите
+   byok-ключ»; после ввода данные загружаются; ключ в `sessionStorage`;
+   «Забыть ключ вкладки» очищает.
+5. «Настройки» в приложении: тема/акцент, порт (перезапуск/предупреждение),
+   LAN (большое подтверждение), SSH-профиль, Keychain, «О приложении»,
+   журналы — всё через мост, без ключа.
+6. Браузер/LAN: настройки подключения требуют ключ; без ключа только тема и
+   акцент; мост `byokdock` в браузере отсутствует.
+7. Остановка сервера: UI остаётся, показывает офлайн; повторный запуск.
+8. Remote-режим: переключение из веб-UI, пароль удалённого vault в карточке,
+   туннель, remote-данные через мост, отключение/остановка, возврат local.
+9. Закрытие окна/⌘Q/полный выход, меню-бар, single instance — как в v0.5.0;
+   `~/.config/byokdock` и `~/.hermes/config.yaml` не сломаны.
 
 ### Ручной чек-лист v0.4.0 (не выполнялся)
 
@@ -450,5 +497,6 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
   `codesign --verify --strict Contents/Resources/node`; при необходимости
   пересобрать staging (`stage-runtime.sh` подпишет Node ad-hoc только если
   официальная подпись недействительна).
-- Blocker’ов сборки/подписи/ATS на этапе D не возникло: все 44 проверки бандла
-  пройдены для `macos/build/BYOK Dock.app` и `/Applications/BYOK Dock.app`.
+- Blocker’ов сборки/подписи/ATS не возникло: 44 проверки бандла пройдены для
+  `macos/build/BYOK Dock.app` (v0.6.0); установка в `/Applications` не
+  выполнялась (координатор).

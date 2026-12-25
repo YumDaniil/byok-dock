@@ -1,6 +1,8 @@
 import SwiftUI
 import AppKit
 
+/// Единственное окно приложения: локальный веб-UI из бандла в WKWebView.
+/// Нативной шапки и окна настроек больше нет — всё в веб-UI и JS-мосте `byokdock`.
 @main
 struct BYOKDockApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -10,13 +12,5 @@ struct BYOKDockApp: App {
             RootView(state: AppState.shared)
         }
         .defaultSize(width: 1180, height: 800)
-        .commands {
-            CommandGroup(replacing: .appSettings) {
-                Button("Настройки…") {
-                    AppState.shared.openSettings()
-                }
-                .keyboardShortcut(",", modifiers: .command)
-            }
-        }
     }
 }
