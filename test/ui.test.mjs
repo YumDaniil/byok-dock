@@ -169,12 +169,12 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
   assert.equal(summary.json.version, '0.3.0');
 });
 
-test('ui: HTML содержит основные экраны и элементы управления (v0.6.0)', () => {
+test('ui: HTML содержит основные экраны и элементы управления (v0.7.0, 18 интеграций)', () => {
   const html = files.html;
-  for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Hermes', 'Настройки', 'Забыть ключ вкладки', 'app-top-safe']) {
+  for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Интеграции', 'Настройки', 'Забыть ключ вкладки', 'app-top-safe']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
-  for (const id of ['app', 'sidebarKeyState', 'sidebarKeyText', 'logoutBtn', 'providerForm', 'providerAlias', 'providerBaseUrl', 'providerModels', 'providerKey', 'providerDrawer', 'modalBackdrop', 'overviewContent', 'providersContent', 'modelsContent', 'hermesContent', 'settingsContent']) {
+  for (const id of ['app', 'sidebarKeyState', 'sidebarKeyText', 'logoutBtn', 'providerForm', 'providerAlias', 'providerBaseUrl', 'providerModels', 'providerKey', 'providerDrawer', 'modalBackdrop', 'overviewContent', 'providersContent', 'modelsContent', 'integrationsContent', 'settingsContent']) {
     assert.ok(html.includes(`id="${id}"`), `в HTML нет id: ${id}`);
   }
   assert.match(html, /type="password"[^>]*id="providerKey"|id="providerKey"[^>]*type="password"/);
@@ -201,7 +201,34 @@ test('ui: HTML содержит основные экраны и элемент�
     'Включить LAN',
     'Вернуться в локальный режим',
     'byokdock://app/',
+    'function renderIntegrations',
+    'const INTEGRATIONS = [',
+    'integration-filter',
+    'integrationSearch',
+    'integrationModelSelect',
+    'data-action="integration-connect"',
+    'data-action="integration-restore"',
+    'data-action="integration-copy"',
+    "bridgeCall('integrations.list'",
+    "bridgeCall('integrations.preview'",
+    "bridgeCall('integrations.apply'",
+    "bridgeCall('integrations.restore'",
   ]) {
     assert.ok(files.js.includes(text), `в ui.js нет: ${text}`);
   }
+  // 11 auto + 7 copy = 18 карточек; Hermes первая; Claude Code/Codex CLI вне v0.7.
+  const autoCount = (files.js.match(/kind: 'auto'/g) || []).length;
+  const copyCount = (files.js.match(/kind: 'copy'/g) || []).length;
+  assert.equal(autoCount, 11, 'в каталоге должно быть 11 auto-карточек');
+  assert.equal(copyCount, 7, 'в каталоге должно быть 7 copy-карточек');
+  for (const name of [
+    'Hermes Agent', 'OpenCode', 'Aider', 'Goose', 'Crush', 'Qwen Code', 'Continue',
+    'Cline', 'Roo Code', 'Kilo Code', 'LibreChat',
+    'OpenHands', 'Open WebUI', 'LobeChat', 'Msty', 'Jan', 'Chatbox', 'Cherry Studio',
+  ]) {
+    assert.ok(files.js.includes(`name: '${name}'`), `в каталоге нет карточки: ${name}`);
+  }
+  assert.ok(files.js.includes("id: 'hermes', name: 'Hermes Agent'"), 'Hermes Agent — первая карточка');
+  assert.ok(!/Claude Code|Codex CLI/.test(files.js), 'Claude Code/Codex CLI не входят в v0.7.0');
+  assert.ok(!/Claude Code|Codex CLI/.test(files.html), 'Claude Code/Codex CLI не упомянуты в HTML');
 });

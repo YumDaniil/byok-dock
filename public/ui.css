@@ -2479,3 +2479,150 @@ html[data-app="1"] .sidebar {
   font-size: 10px;
   padding: 0 3px;
 }
+
+/* ------------------------------------------------------------------ */
+/* Интеграции v0.7.0                                                  */
+/* ------------------------------------------------------------------ */
+
+.integrations-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+
+.integrations-toolbar .search-wrap {
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+
+.integration-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.integration-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 16px;
+  min-width: 0;
+}
+
+.integration-card.is-selected {
+  grid-column: 1 / -1;
+  border-color: var(--accent-border);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .18);
+}
+
+.integration-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.integration-card-title {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.integration-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.integration-path {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.integration-detail {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.integration-detail .hermes-grid {
+  margin: 0;
+}
+
+.integration-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.integration-fields .meta-list {
+  margin: 0;
+}
+
+.integration-copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.integration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.integration-snippet {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: 12px;
+}
+
+.integration-snippet .fragment-box {
+  margin-top: 8px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.integration-preview-text {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.integration-steps h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  letter-spacing: .01em;
+}
+
+.integration-warnings .callout {
+  margin: 0;
+}
+
+.integration-detail .callout--spaced {
+  margin-top: 0;
+}
+
+@media (max-width: 940px) {
+  .integration-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .integration-card.is-selected {
+    grid-column: auto;
+  }
+}

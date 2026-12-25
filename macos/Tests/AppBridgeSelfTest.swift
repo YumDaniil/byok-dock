@@ -16,6 +16,11 @@ final class BridgeRecorder {
     var lastRequest: BridgeAPIRequest?
     var logKind: String?
     var openBrowserCount = 0
+    var integrationListCount = 0
+    var integrationPreviewRequest: IntegrationRequest?
+    var integrationApplyRequest: IntegrationRequest?
+    var integrationRestoreID: String?
+    var integrationStatusID: String?
 }
 
 @main
@@ -59,7 +64,7 @@ struct AppBridgeSelfTest {
             "ok": true,
             "isApp": true,
             "mode": mode,
-            "app": ["name": "BYOK Dock", "version": "0.6.0", "build": "6"],
+            "app": ["name": "BYOK Dock", "version": "0.7.0", "build": "7"],
             "server": server,
             "remote": [
                 "state": "disconnected",
@@ -87,8 +92,8 @@ struct AppBridgeSelfTest {
                 "remoteKeychainSaved": false,
                 "addresses": [],
                 "dataDir": "/tmp/byokdock-test-config",
-                "version": "0.6.0",
-                "bundleVersion": "6",
+                "version": "0.7.0",
+                "bundleVersion": "7",
                 "remote": ["profile": [:], "target": "alias не задан", "savePasswordToKeychain": true],
             ],
             "status": snapshot,
@@ -164,6 +169,31 @@ struct AppBridgeSelfTest {
                     return ["ok": true, "status": 0, "offline": true, "error": "Сервер остановлен. Запустите сервер."]
                 }
                 return ["ok": true, "status": 200, "body": "{\"ok\":true}", "contentType": "application/json"]
+            },
+            integrationsList: {
+                recorder.calls.append("integrations.list")
+                recorder.integrationListCount += 1
+                return ["ok": true, "integrations": [["id": "opencode", "state": "notConnected"]]]
+            },
+            integrationsPreview: { request in
+                recorder.calls.append("integrations.preview")
+                recorder.integrationPreviewRequest = request
+                return ["ok": true, "id": request.id, "supported": true, "changed": true, "files": [], "warnings": []]
+            },
+            integrationsApply: { request in
+                recorder.calls.append("integrations.apply")
+                recorder.integrationApplyRequest = request
+                return ["ok": true, "id": request.id, "changed": true, "state": "restartRequired", "files": [], "backups": [], "warnings": []]
+            },
+            integrationsRestore: { id in
+                recorder.calls.append("integrations.restore")
+                recorder.integrationRestoreID = id
+                return ["ok": true, "id": id, "changed": true, "restored": [], "warnings": []]
+            },
+            integrationsStatus: { id in
+                recorder.calls.append("integrations.status")
+                recorder.integrationStatusID = id
+                return ["ok": true, "id": id, "state": "connected"]
             },
             openBrowser: {
                 recorder.calls.append("open.browser")
@@ -408,7 +438,13 @@ struct AppBridgeSelfTest {
         check(!AppBridge.isTrusted(originProtocol: "byokdock", originHost: "evil"), "чужой host недоверенный")
         check(!AppBridge.isTrusted(originProtocol: "http", originHost: "127.0.0.1"), "http origin недоверенный")
         check(!AppBridge.isTrusted(originProtocol: "https", originHost: "app"), "https origin недоверенный")
-        check(!AppBridge.isTrusted(originProtocol: "file", originHost: ""), "file origin недоверенный")
+        check(!AppBridge.isTrusted(originProtocol: "file", originHost: ""), "file origin без URL недоверенный")
+        let publicDir = URL(fileURLWithPath: "/tmp/byokdock-ui-public-test", isDirectory: true)
+        check(AppBridge.isTrusted(originProtocol: "file", originHost: "", fileURL: URL(fileURLWithPath: "/tmp/byokdock-ui-public-test/index.html"), localUIPublicDirectory: publicDir), "file index.html внутри public доверенный")
+        check(!AppBridge.isTrusted(originProtocol: "file", originHost: "", fileURL: URL(fileURLWithPath: "/tmp/byokdock-ui-public-test/ui.js"), localUIPublicDirectory: publicDir), "file другой файл в public недоверенный")
+        check(!AppBridge.isTrusted(originProtocol: "file", originHost: "", fileURL: URL(fileURLWithPath: "/etc/passwd"), localUIPublicDirectory: publicDir), "file вне public недоверенный")
+        check(!AppBridge.isTrusted(originProtocol: "file", originHost: "", fileURL: URL(fileURLWithPath: "/tmp/byokdock-ui-public-test/../index.html"), localUIPublicDirectory: publicDir), "file traversal недоверенный")
+        check(!AppBridge.isTrusted(originProtocol: "file", originHost: "", fileURL: URL(fileURLWithPath: "/tmp/byokdock-ui-public-test/index.html"), localUIPublicDirectory: nil), "file без настроенного public недоверенный")
     }
 
     static func testStateMapping() {
@@ -565,6 +601,53 @@ struct AppBridgeSelfTest {
             check(reply["ok"] as? Bool == false, "api.request: отклонён \(payload["path"] ?? "без пути")")
         }
         check(recorder.apiCount == apiBefore, "api.request: backend не вызван для плохих запросов")
+
+        // Интеграции: allowlist, валидация, ключ не возвращается.
+        let listReply = await bridge.handle(payload: ["command": "integrations.list"])
+        check(listReply["ok"] as? Bool == true && recorder.integrationListCount == 1, "integrations.list вызван")
+        let previewReply = await bridge.handle(payload: [
+            "command": "integrations.preview",
+            "id": "opencode",
+            "alias": "mock",
+            "model": "mock/model-one",
+            "apiKey": "byokdock_test_key_1234567890abcdef",
+            "port": 8787,
+        ])
+        check(previewReply["ok"] as? Bool == true && recorder.integrationPreviewRequest?.id == "opencode", "integrations.preview разобран")
+        checkEqual(recorder.integrationPreviewRequest?.model ?? "", "mock/model-one", "integrations.preview: model")
+        check(recorder.integrationPreviewRequest?.port == 8787, "integrations.preview: порт")
+        check(!jsonString(previewReply).contains("byokdock_test_key_1234567890abcdef"), "integrations.preview: ключ не в ответе")
+        let applyReply = await bridge.handle(payload: [
+            "command": "integrations.apply",
+            "id": "aider",
+            "alias": "mock",
+            "model": "mock/model-two",
+            "apiKey": "byokdock_test_key_1234567890abcdef",
+            "port": 9000,
+        ])
+        check(applyReply["ok"] as? Bool == true && recorder.integrationApplyRequest?.id == "aider" && recorder.integrationApplyRequest?.port == 9000, "integrations.apply разобран")
+        let restoreReply = await bridge.handle(payload: ["command": "integrations.restore", "id": "kilo"])
+        check(restoreReply["ok"] as? Bool == true && recorder.integrationRestoreID == "kilo", "integrations.restore: id")
+        let statusReply = await bridge.handle(payload: ["command": "integrations.status", "id": "cline"])
+        check(statusReply["ok"] as? Bool == true && recorder.integrationStatusID == "cline", "integrations.status: id")
+        let beforeIntegrations = recorder.calls.filter { $0.hasPrefix("integrations.") }.count
+        let badIntegrationPayloads: [[String: Any]] = [
+            ["command": "integrations.apply", "id": "copycard", "alias": "mock", "model": "mock/model", "apiKey": "byokdock_test_key_1234567890abcdef"],
+            ["command": "integrations.apply", "id": "opencode", "alias": "mock", "model": "mock/model"],
+            ["command": "integrations.apply", "id": "opencode", "alias": "mock", "model": "mock/model", "apiKey": 42],
+            ["command": "integrations.apply", "id": "opencode", "alias": "mock", "model": "mock/model", "apiKey": "byokdock_test_key_1234567890abcdef", "port": 70000],
+            ["command": "integrations.preview", "id": "hermes", "alias": "mock", "model": "mock/model", "apiKey": "byokdock_test_key_1234567890abcdef"],
+            ["command": "integrations.restore", "id": "../evil"],
+            ["command": "integrations.status", "id": "unknown"],
+            ["command": "integrations.status"],
+        ]
+        for payload in badIntegrationPayloads {
+            let reply = await bridge.handle(payload: payload)
+            check(reply["ok"] as? Bool == false, "integrations: отклонён \(payload["command"] ?? "") id=\(payload["id"] ?? "—")")
+        }
+        check(recorder.calls.filter { $0.hasPrefix("integrations.") }.count == beforeIntegrations, "integrations: backend не вызван для плохих запросов")
+        let badApply = await bridge.handle(payload: ["command": "integrations.apply", "id": "opencode", "alias": "mock", "model": "mock/model", "apiKey": "byokdock_test_key_1234567890abcdef", "port": 70000])
+        check(!jsonString(badApply).contains("byokdock_test_key_1234567890abcdef"), "integrations: ошибка не содержит ключ")
 
         let unknown = await bridge.handle(payload: ["command": "shell.exec", "cmd": "rm -rf /"])
         check(unknown["ok"] as? Bool == false, "неизвестная команда отклонена")

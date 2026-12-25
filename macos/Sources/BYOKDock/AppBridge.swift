@@ -180,6 +180,49 @@ struct BridgeAPIRequest {
     let token: String?
 }
 
+/// Разбор команд `integrations.*`: allowlist id, только известные поля, без путей от JS.
+enum BridgeIntegrationParser {
+    static let allowedIDs = Set(IntegrationWriter.autoIDs)
+
+    static func parseID(_ payload: [String: Any], allowHermes: Bool = true) throws -> String {
+        guard let id = payload["id"] as? String, !id.isEmpty else {
+            throw BridgeCommandError("Не указана интеграция.")
+        }
+        guard allowedIDs.contains(id) else {
+            throw BridgeCommandError("Неизвестная интеграция.")
+        }
+        if !allowHermes && id == "hermes" {
+            throw BridgeCommandError("Hermes Agent настраивается через синхронизацию Hermes.")
+        }
+        return id
+    }
+
+    static func parseRequest(_ payload: [String: Any]) throws -> IntegrationRequest {
+        let id = try parseID(payload, allowHermes: false)
+        guard let alias = payload["alias"] as? String else {
+            throw BridgeCommandError("Не указан alias провайдера.")
+        }
+        guard let model = payload["model"] as? String else {
+            throw BridgeCommandError("Не указана модель.")
+        }
+        guard let apiKey = payload["apiKey"] as? String, !apiKey.isEmpty else {
+            throw BridgeCommandError("Не указан byok-ключ.")
+        }
+        var port = ServerConfig.defaultPort
+        if let raw = payload["port"], !(raw is NSNull) {
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
+                throw BridgeCommandError("Порт должен быть целым числом от 1 до 65535.")
+            }
+            let value = number.intValue
+            guard number.doubleValue == Double(value), ServerConfig.validate(port: value) else {
+                throw BridgeCommandError("Порт должен быть целым числом от 1 до 65535.")
+            }
+            port = value
+        }
+        return IntegrationRequest(id: id, alias: alias, model: model, apiKey: apiKey, port: port)
+    }
+}
+
 /// Зависимости моста. Для self-тестов подменяются замыканиями без AppState/Keychain.
 struct AppBridgeBackend {
     var status: () async -> [String: Any]
@@ -197,6 +240,11 @@ struct AppBridgeBackend {
     var remoteStop: () async -> [String: Any]
     var remoteRestartTunnel: () async -> [String: Any]
     var apiRequest: (BridgeAPIRequest) async -> [String: Any]
+    var integrationsList: () async throws -> [String: Any]
+    var integrationsPreview: (IntegrationRequest) async throws -> [String: Any]
+    var integrationsApply: (IntegrationRequest) async throws -> [String: Any]
+    var integrationsRestore: (_ id: String) async throws -> [String: Any]
+    var integrationsStatus: (_ id: String) async throws -> [String: Any]
     var openBrowser: () async -> [String: Any]
     var logs: (_ kind: String) async -> [String: Any]
 }
@@ -219,9 +267,21 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
         super.init()
     }
 
-    nonisolated static func isTrusted(originProtocol: String, originHost: String) -> Bool {
+    nonisolated static func isTrusted(
+        originProtocol: String,
+        originHost: String,
+        fileURL: URL? = nil,
+        localUIPublicDirectory: URL? = ServerConfig.localUIPublicDirectory
+    ) -> Bool {
         let proto = originProtocol.lowercased()
-        if proto == "file" { return true }
+        if proto == "file" {
+            // file-origin разрешён только для index.html локального UI из бандла приложения.
+            guard let fileURL, fileURL.isFileURL,
+                  let dir = localUIPublicDirectory?.standardizedFileURL else { return false }
+            let path = fileURL.standardizedFileURL.path
+            let base = dir.path.hasSuffix("/") ? dir.path : dir.path + "/"
+            return path == base + "index.html"
+        }
         return proto == LocalUIScheme.scheme && originHost.lowercased() == LocalUIScheme.host
     }
 
@@ -232,7 +292,7 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
     ) {
         let frame = message.frameInfo
         let origin = frame.securityOrigin
-        guard frame.isMainFrame, Self.isTrusted(originProtocol: origin.`protocol`, originHost: origin.host) else {
+        guard frame.isMainFrame, Self.isTrusted(originProtocol: origin.`protocol`, originHost: origin.host, fileURL: frame.request.url) else {
             replyHandler(["ok": false, "error": "Мост доступен только локальному UI приложения."], nil)
             return
         }
@@ -337,6 +397,20 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return await backend.remoteStop()
             case "remote.restart":
                 return await backend.remoteRestartTunnel()
+            case "integrations.list":
+                return try await backend.integrationsList()
+            case "integrations.preview":
+                let request = try BridgeIntegrationParser.parseRequest(payload)
+                return try await backend.integrationsPreview(request)
+            case "integrations.apply":
+                let request = try BridgeIntegrationParser.parseRequest(payload)
+                return try await backend.integrationsApply(request)
+            case "integrations.restore":
+                let id = try BridgeIntegrationParser.parseID(payload)
+                return try await backend.integrationsRestore(id)
+            case "integrations.status":
+                let id = try BridgeIntegrationParser.parseID(payload)
+                return try await backend.integrationsStatus(id)
             case "open.browser":
                 return await backend.openBrowser()
             case "log.get":
@@ -364,7 +438,7 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
 
 enum BridgeSnapshots {
     static func appVersion() -> String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.0"
     }
 
     static func appBuild() -> String {
@@ -676,6 +750,21 @@ extension AppBridgeBackend {
                     ]
                 }
                 return await AppBridgeBackend.performAPIRequest(request, port: port)
+            },
+            integrationsList: {
+                IntegrationWriter().list()
+            },
+            integrationsPreview: { request in
+                try IntegrationWriter().preview(request)
+            },
+            integrationsApply: { request in
+                try IntegrationWriter().apply(request)
+            },
+            integrationsRestore: { id in
+                try IntegrationWriter().restore(id: id)
+            },
+            integrationsStatus: { id in
+                try IntegrationWriter().status(id: id)
             },
             openBrowser: {
                 let url: URL?

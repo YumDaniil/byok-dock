@@ -5,7 +5,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$ROOT/macos/build/BYOK Dock.app}"
-EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.6.0}"
+EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.7.0}"
 EXPECTED_BUNDLE_ID="ru.byokdock.app"
 EXPECTED_DISPLAY_NAME="BYOK Dock"
 EXPECTED_NODE_VERSION="v${BYOKDOCK_NODE_VERSION:-26.13.0}"

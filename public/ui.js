@@ -33,10 +33,10 @@
       title: 'Модели',
       subtitle: 'Модели подключённых провайдеров и формат ID для клиентов',
     },
-    hermes: {
-      eyebrow: 'Интеграция',
-      title: 'Hermes',
-      subtitle: 'Отдельные провайдеры BYOK Dock — <alias> через /p/<alias>/v1',
+    integrations: {
+      eyebrow: 'Подключение',
+      title: 'Интеграции',
+      subtitle: '18 сервисов: 11 с автонастройкой и 7 с готовыми карточками копирования',
     },
     settings: {
       eyebrow: 'Конфигурация',
@@ -53,6 +53,143 @@
     key: '<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="12" cy="15" r="3.4"/><path d="M15.4 15H25v3.2h-2.4V21h-2.6v-2.8h-4.6"/></svg>',
     models: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16M4 12h16M4 17.5h10"/><circle cx="18.5" cy="17.5" r="1.8"/></svg>',
   };
+
+  /* Каталог 18 интеграций v0.7.0. Swift хранит только allowlist auto-id. */
+  const INTEGRATIONS = [
+    {
+      id: 'hermes', name: 'Hermes Agent', kind: 'auto', special: 'hermes', endpointMode: 'perProvider',
+      description: 'Синхронизация провайдеров BYOK Dock с ~/.hermes/config.yaml через существующий hermes-sync.',
+      configPaths: ['~/.hermes/config.yaml'], restartName: 'Hermes Agent',
+      warnings: [
+        'Перед записью создаётся резервная копия config.yaml.bak-…; чужие провайдеры не изменяются.',
+        'Синхронизация не переключает активную model Hermes автоматически.',
+      ],
+      steps: [
+        'Для каждого alias создаётся провайдер «BYOK Dock — <alias>» с base URL /p/<alias>/v1.',
+        'Ключ хаба хранится в $HERMES_HOME/.env как BYOKDOCK_HUB_KEY; API key провайдеров в Hermes не попадают.',
+        'Повторная синхронизация идемпотентна; --prune удаляет записи byok-dock-* без alias в BYOK Dock.',
+      ],
+    },
+    {
+      id: 'opencode', name: 'OpenCode', kind: 'auto', endpointMode: 'v1', snippetType: 'generic',
+      description: 'Провайдер byokdock в ~/.config/opencode/opencode.json(c), baseURL и model.',
+      configPaths: ['~/.config/opencode/opencode.json(c)'], restartName: 'OpenCode',
+      warnings: ['Ключ записывается в конфиг открытым текстом.', 'Поддерживаются форматы V1 (provider) и V2 (providers); JSONC-комментарии сохраняются.'],
+      steps: ['Провайдер byokdock с OpenAI-compatible baseURL /v1.', 'Чужие провайдеры и комментарии сохраняются.', 'После записи перезапустите OpenCode вручную.'],
+    },
+    {
+      id: 'aider', name: 'Aider', kind: 'auto', endpointMode: 'v1', snippetType: 'generic',
+      description: 'YAML-блок в ~/.aider.conf.yml: model, openai-api-base, openai-api-key.',
+      configPaths: ['~/.aider.conf.yml'], restartName: 'Aider',
+      warnings: ['Ключ записывается в .aider.conf.yml открытым текстом.', 'Файл .env в проекте может перекрывать переменные окружения Aider.'],
+      steps: ['model: openai/<alias/model>, openai-api-base: /v1.', 'Чужие ключи YAML и комментарии сохраняются.', 'Запускайте Aider в git-репозитории; модель должна поддерживать инструменты.'],
+    },
+    {
+      id: 'goose', name: 'Goose', kind: 'auto', experimental: true, endpointMode: 'v1', snippetType: 'generic',
+      description: 'Экспериментально: ~/.config/goose/config.yaml и custom_providers/byokdock.json.',
+      configPaths: ['~/.config/goose/config.yaml', '~/.config/goose/custom_providers/byokdock.json'], restartName: 'Goose',
+      warnings: ['Ключ НЕ записывается в конфиги Goose: задайте BYOKDOCK_API_KEY в окружении или через goose configure (keyring).', 'Схема может отличаться в вашей версии — тогда карточка переключится в копирование.'],
+      steps: ['active_provider: byokdock и запись providers.byokdock в config.yaml.', 'Custom provider byokdock с base_url /v1/chat/completions и api_key_env BYOKDOCK_API_KEY.', 'Экспортируйте BYOKDOCK_API_KEY и перезапустите Goose.'],
+    },
+    {
+      id: 'crush', name: 'Crush', kind: 'auto', endpointMode: 'v1', snippetType: 'generic',
+      description: 'Исполняемый Bash-блок в ~/.config/crush/crushrc, тип completions.',
+      configPaths: ['~/.config/crush/crushrc'], restartName: 'Crush',
+      warnings: ['crushrc — исполняемый Bash; блок проверяется через bash -n перед записью.', 'Ключ записывается в файл открытым текстом.'],
+      steps: ['provider add byokdock --type completions --base-url /v1 --discover-models true.', 'model add byokdock/<alias/model>.', 'Чужие команды и комментарии сохраняются; перезапустите Crush.'],
+    },
+    {
+      id: 'qwen', name: 'Qwen Code', kind: 'auto', endpointMode: 'v1', snippetType: 'generic',
+      description: 'JSON ~/.qwen/settings.json: modelProviders.openai, env, security.auth, model.',
+      configPaths: ['~/.qwen/settings.json'], restartName: 'Qwen Code',
+      warnings: ['Ключ записывается в env.BYOKDOCK_API_KEY открытым текстом.', 'Комментарии JSONC не сохраняются — файл переписывается как JSON, бэкап остаётся.'],
+      steps: ['Запись modelProviders.openai с baseUrl /v1, envKey BYOKDOCK_API_KEY, wireApi chat-completions.', 'security.auth.selectedType: openai и model.name.', 'Чужие провайдеры и переменные env сохраняются.'],
+    },
+    {
+      id: 'continue', name: 'Continue', kind: 'auto', endpointMode: 'v1', snippetType: 'generic',
+      description: 'Запись в models[] файла ~/.continue/config.yaml (IDE и CLI cn).',
+      configPaths: ['~/.continue/config.yaml'], restartName: 'Continue',
+      warnings: ['Ключ записывается в YAML открытым текстом.', 'Для gpt-5/o-series добавляется useResponsesApi: false.', 'Чужие модели и комментарии сохраняются.'],
+      steps: ['provider: openai, apiBase /v1, apiKey, roles [chat, edit, apply], capabilities [tool_use].', 'Повторная запись обновляет только блок BYOK Dock.', 'Перезапустите IDE или CLI Continue.'],
+    },
+    {
+      id: 'cline', name: 'Cline', kind: 'auto', experimental: true, endpointMode: 'v1', snippetType: 'generic',
+      description: 'Экспериментально: ~/.cline/data/settings/providers.json, провайдер openai-compatible.',
+      configPaths: ['~/.cline/data/settings/providers.json'], restartName: 'Cline',
+      warnings: ['Схема providers.json неофициальная: при несовпадении версии/схемы запись не выполняется, карточка переходит в копирование.', 'Ключ хранится в JSON открытым текстом.', 'Модель должна поддерживать tool calling.'],
+      steps: ['providers["openai-compatible"].settings: provider, baseUrl /v1, apiKey, model.', 'lastUsedProvider: openai-compatible; чужие провайдеры и modes сохраняются.', 'Перезапустите VS Code / Cline вручную.'],
+    },
+    {
+      id: 'roo', name: 'Roo Code', kind: 'auto', experimental: true, endpointMode: 'v1', snippetType: 'generic',
+      description: 'Экспериментально: roo-code-settings.json + roo-cline.autoImportSettingsPath в settings.json VS Code.',
+      configPaths: ['~/.config/roo-code/roo-code-settings.json', '~/Library/Application Support/Code/User/settings.json'], restartName: 'VS Code / Roo Code',
+      warnings: ['Экспорт содержит API-ключ открытым текстом.', 'Изменяется settings.json VS Code: только ключ roo-cline.autoImportSettingsPath, остальные настройки и комментарии сохраняются.', 'При несовпадении схемы запись не выполняется — используется копирование.'],
+      steps: ['Профиль «BYOK Dock» с apiProvider openai, openAiBaseUrl /v1, openAiApiKey, openAiModelId.', 'В settings.json VS Code добавляется абсолютный путь к экспорту.', 'Перезапустите VS Code вручную.'],
+    },
+    {
+      id: 'kilo', name: 'Kilo Code', kind: 'auto', experimental: true, endpointMode: 'v1', snippetType: 'generic',
+      description: 'Экспериментально: ~/.config/kilo/kilo.jsonc, provider.openai-compatible.',
+      configPaths: ['~/.config/kilo/kilo.jsonc'], restartName: 'Kilo Code',
+      warnings: ['JSONC-комментарии сохраняются; ключ записывается открытым текстом.', 'Base URL указывается только до /v1 — Kilo сама добавляет /chat/completions.', 'При несовпадении схемы запись не выполняется (копирование).'],
+      steps: ['model: openai-compatible/<alias/model>.', 'provider.openai-compatible.options.baseURL и apiKey, models с лимитами контекста.', 'Чужие провайдеры и комментарии сохраняются.'],
+    },
+    {
+      id: 'librechat', name: 'LibreChat', kind: 'auto', endpointMode: 'v1', snippetType: 'generic',
+      description: 'librechat.yaml endpoints.custom[] и .env (BYOKDOCK_KEY) в ~/.config/librechat.',
+      configPaths: ['~/.config/librechat/librechat.yaml', '~/.config/librechat/.env'], restartName: 'LibreChat',
+      warnings: ['Файлы записываются в ~/.config/librechat: для Docker смонтируйте их в контейнер.', 'В Docker 127.0.0.1 — это контейнер: нужен host.docker.internal и LAN-режим BYOK Dock (HTTP без шифрования).', 'Ключ хранится в .env открытым текстом; требуется перезапуск LibreChat.'],
+      steps: ['endpoints.custom[]: name BYOK Dock, apiKey ${BYOKDOCK_KEY}, baseURL /v1, models.default и fetch.', '.env: BYOKDOCK_KEY=<byok-ключ>.', 'Чужие endpoints и переменные .env сохраняются.'],
+    },
+    {
+      id: 'openhands', name: 'OpenHands', kind: 'copy', endpointMode: 'v1', modelPrefix: 'openai/', snippetType: 'openhands',
+      description: 'Settings → LLM → Advanced: OpenAI-compatible endpoint, модель и ключ.',
+      restartName: 'OpenHands',
+      warnings: ['Ключ может храниться открытым текстом (legacy CLI ~/.openhands/agent_settings.json).', 'В Docker 127.0.0.1 — контейнер: используйте host.docker.internal и LAN-режим.'],
+      steps: ['Model: openai/<alias/model>.', 'Base URL: /v1, API key: byok-ключ.', 'Для Agent Canvas вручную в Settings → LLM → Advanced; перезапустите OpenHands.'],
+    },
+    {
+      id: 'openwebui', name: 'Open WebUI', kind: 'copy', endpointMode: 'v1', snippetType: 'openwebui', docker: true,
+      description: 'Admin → Settings → Connections → OpenAI-Compatible; env до первого старта.',
+      restartName: 'Open WebUI',
+      warnings: ['Переменные OPENAI_API_BASE_URL/OPENAI_API_KEY сохраняются в webui.db при первом старте; поздние правки env без сброса persistent config не действуют.', 'Docker: 127.0.0.1 — контейнер, нужен host.docker.internal:порт и LAN-режим BYOK Dock (трафик не шифруется).', 'Кнопка Verify может ругаться на /models, чат при этом работает; модель должна поддерживать tools.'],
+      steps: ['Admin → Settings → Connections → + → OpenAI-Compatible (Chat Completions).', 'URL: /v1, API Key: byok-ключ, модель: alias/model.', 'Для нового инстанса задайте env до первого запуска; затем перезапустите Open WebUI.'],
+    },
+    {
+      id: 'lobechat', name: 'LobeChat', kind: 'copy', endpointMode: 'v1', snippetType: 'lobechat', docker: true,
+      description: 'UI OpenAI provider или env OPENAI_PROXY_URL, OPENAI_API_KEY, OPENAI_MODEL_LIST.',
+      restartName: 'LobeChat',
+      warnings: ['Desktop-клиент настраивается только через UI; для self-hosted используйте .env и рестарт.', 'Docker: нужен host.docker.internal и LAN-режим BYOK Dock (HTTP без шифрования).', 'Проверьте суффикс /v1 в OPENAI_PROXY_URL — возможны разночтения версий.'],
+      steps: ['Settings → AI Service Provider → OpenAI: API Key и Proxy URL (/v1).', 'Либо env: OPENAI_PROXY_URL, OPENAI_API_KEY, OPENAI_MODEL_LIST=+<model>.', 'Перезапустите LobeChat после изменения env.'],
+    },
+    {
+      id: 'msty', name: 'Msty', kind: 'copy', endpointMode: 'v1', snippetType: 'msty',
+      description: 'Settings → Model Providers → OpenAI-compatible: endpoint и API key.',
+      restartName: 'Msty',
+      warnings: ['Часть типов провайдеров/опций может требовать платный Aurum — для OpenAI-compatible не подтверждено.', 'Ключ хранится локально в workspace приложения (возможен plaintext).'],
+      steps: ['Add Provider → OpenAI-compatible.', 'Inference endpoint: /v1, API key: byok-ключ, модель: alias/model.', 'Сохраните провайдера и при необходимости перезапустите Msty.'],
+    },
+    {
+      id: 'jan', name: 'Jan', kind: 'copy', endpointMode: 'v1', snippetType: 'jan',
+      description: 'Settings → Model Providers → Add Provider → OpenAI-compatible.',
+      restartName: 'Jan',
+      warnings: ['Base URL обязан включать /v1, иначе 404.', 'Ключ обязателен даже для локального сервера — можно указать byok-ключ.', 'Capabilities (tools/vision) у custom provider задаются вручную; desktop-настройка только через UI.'],
+      steps: ['Add Provider → API format OpenAI-compatible.', 'Base URL: /v1, API key: byok-ключ, модель: alias/model.', 'Jan сам запросит /models; при необходимости добавьте модель вручную и перезапустите.'],
+    },
+    {
+      id: 'chatbox', name: 'Chatbox', kind: 'copy', endpointMode: 'v1', snippetType: 'chatbox',
+      description: 'Settings → Model Provider → Add Custom Provider (OpenAI API Compatible).',
+      restartName: 'Chatbox',
+      warnings: ['API Host — только /v1, Path — /chat/completions; не вставляйте полный путь в Host.', 'Ключ хранится локально в настройках приложения.'],
+      steps: ['Add Custom Provider → API mode OpenAI API Compatible.', 'API Host: /v1, API Path: /chat/completions, API Key: byok-ключ.', 'Models → New: Model ID alias/model и контекст вручную; перезапустите Chatbox.'],
+    },
+    {
+      id: 'cherry', name: 'Cherry Studio', kind: 'copy', endpointMode: 'root', snippetType: 'cherry',
+      description: 'Settings → Model Provider → Add Provider → OpenAI: API Host — корень без /v1.',
+      restartName: 'Cherry Studio',
+      warnings: ['Cherry Studio сама добавляет /v1/chat/completions: API Host должен быть корнем без /v1.', 'Provider type OpenAI подходит для чата; Cherry Agent требует Anthropic-совместимый тип.', 'Ключ хранится в настройках приложения; Model Check может не пройти, чат работает.'],
+      steps: ['Add Provider → OpenAI, API Key: byok-ключ.', 'API Host: корень http://127.0.0.1:порт (без /v1).', 'Model Management → Sync models или добавьте alias/model вручную; перезапустите Cherry Studio.'],
+    },
+  ];
 
   const state = {
     key: null,
@@ -88,6 +225,22 @@
     remoteDraft: null,
     logs: {},
     logsKind: null,
+    /* v0.7.0: интеграции */
+    integrationFilter: 'all',
+    integrationSearch: '',
+    integrationSelected: 'hermes',
+    integrationModels: null,
+    integrationModelsError: null,
+    integrationList: null,
+    integrationListError: null,
+    integrationPreviews: {},
+    integrationResults: {},
+    integrationErrors: {},
+    integrationFallback: {},
+    integrationPending: {},
+    integrationRestoreResults: {},
+    integrationDisplayState: {},
+    integrationModelChoice: {},
   };
 
   class ApiError extends Error {
@@ -258,7 +411,11 @@
           return;
         }
         if (reply.ok === false) {
-          reject(new Error(reply.error || 'Ошибка моста приложения.'));
+          const error = new Error(reply.error || 'Ошибка моста приложения.');
+          error.payload = reply;
+          error.fallback = reply.fallback === true;
+          error.reason = typeof reply.reason === 'string' ? reply.reason : null;
+          reject(error);
           return;
         }
         resolve(reply);
@@ -325,7 +482,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.6.0';
+    return '0.7.0';
   }
 
   function activePortNumber() {
@@ -592,7 +749,7 @@
   }
 
   function clearDynamicContent() {
-    for (const id of ['overviewContent', 'providersContent', 'modelsContent', 'hermesContent', 'settingsContent']) {
+    for (const id of ['overviewContent', 'providersContent', 'modelsContent', 'integrationsContent', 'settingsContent']) {
       const el = $(id);
       if (el) el.innerHTML = '';
     }
@@ -613,6 +770,17 @@
     state.hermesSyncPending = false;
     state.hermesSyncError = null;
     state.hubKeyRevealed = false;
+    state.integrationModels = null;
+    state.integrationModelsError = null;
+    state.integrationList = null;
+    state.integrationListError = null;
+    state.integrationPreviews = {};
+    state.integrationResults = {};
+    state.integrationErrors = {};
+    state.integrationFallback = {};
+    state.integrationPending = {};
+    state.integrationRestoreResults = {};
+    state.integrationDisplayState = {};
     state.hint = null;
     state.lastError = null;
     state.providerSaving = false;
@@ -717,15 +885,20 @@
   /* Навигация и загрузка данных                                        */
   /* ------------------------------------------------------------------ */
 
+  function normalizeView(view) {
+    return view === 'hermes' ? 'integrations' : view;
+  }
+
   function viewFromHash() {
-    const raw = String(location.hash || '').replace(/^#\/?/, '');
+    const raw = normalizeView(String(location.hash || '').replace(/^#\/?/, ''));
     return Object.prototype.hasOwnProperty.call(VIEW_META, raw) ? raw : 'overview';
   }
 
   function navigate(view, { updateHash = true } = {}) {
+    view = normalizeView(view);
     if (!Object.prototype.hasOwnProperty.call(VIEW_META, view)) view = 'overview';
     state.view = view;
-    if (view !== 'hermes') state.hubKeyRevealed = false;
+    if (view !== 'integrations') state.hubKeyRevealed = false;
     if (view !== 'settings') {
       state.remoteDraft = null;
       state.logsKind = null;
@@ -824,6 +997,11 @@
         return;
       }
 
+      if (view === 'integrations') {
+        await loadIntegrations(token, view, silent);
+        return;
+      }
+
       if (isApp && !appActiveReady()) {
         if (view === 'overview') {
           state.summary = null;
@@ -886,16 +1064,6 @@
         if (state.summary) state.summary = { ...state.summary, modelDisplayMode: state.models.modelDisplayMode };
         state.lastError = null;
         renderModels();
-      } else if (view === 'hermes') {
-        const previewPath = `/api/hermes/preview${state.hermesPrune ? '?prune=1' : ''}`;
-        const [summary, preview] = await Promise.all([api('/api/summary'), api(previewPath)]);
-        if (token !== state.loadToken || state.view !== view) return;
-        state.summary = summary;
-        state.hermesPreview = preview;
-        state.hermesSyncError = null;
-        state.lastError = null;
-        updateChrome();
-        renderHermes();
       }
     } catch (err) {
       if (token !== state.loadToken || state.view !== view) return;
@@ -920,6 +1088,83 @@
     } finally {
       if (token === state.loadToken && refreshButton) refreshButton.classList.remove('is-busy');
     }
+  }
+
+  async function loadIntegrations(token, view, silent) {
+    let summary = null;
+    let models = null;
+    let modelsError = null;
+    let preview = null;
+    let list = null;
+    let listError = null;
+    const canApi = (!isApp || appActiveReady()) && Boolean(state.key);
+    if (canApi) {
+      try {
+        const [summaryRes, modelsRes] = await Promise.all([api('/api/summary'), api('/api/models')]);
+        if (token !== state.loadToken || state.view !== view) return;
+        summary = summaryRes;
+        const groups = Array.isArray(modelsRes.groups) ? modelsRes.groups : [];
+        const flat = [];
+        for (const group of groups) {
+          const groupModels = Array.isArray(group.models) ? group.models : [];
+          for (const model of groupModels) {
+            if (!model || typeof model.id !== 'string') continue;
+            flat.push({
+              id: model.id,
+              alias: group.alias,
+              upstreamModel: model.upstreamModel,
+              name: model.name,
+              displayId: model.displayId,
+            });
+          }
+        }
+        models = flat;
+        state.lastError = null;
+      } catch (err) {
+        if (err && err.status === 401) return;
+        modelsError = err && err.message ? err.message : 'Не удалось загрузить модели.';
+        if (isApp && err && err.status === 0) await refreshStatusSilent();
+      }
+      if (token === state.loadToken && state.view === view) {
+        try {
+          preview = await api(`/api/hermes/preview${state.hermesPrune ? '?prune=1' : ''}`);
+        } catch (err) {
+          if (err && err.status === 401) return;
+          preview = {
+            available: false,
+            changed: false,
+            providers: [],
+            stale: [],
+            fragment: null,
+            error: err && err.message ? err.message : 'Не удалось получить предпросмотр Hermes',
+          };
+        }
+      }
+    }
+    if (isApp) {
+      try {
+        const reply = await bridgeCall('integrations.list');
+        const map = {};
+        const items = Array.isArray(reply.integrations) ? reply.integrations : [];
+        for (const entry of items) {
+          if (entry && typeof entry.id === 'string') map[entry.id] = entry;
+        }
+        list = map;
+      } catch (err) {
+        listError = err && err.message ? err.message : 'Мост интеграций недоступен.';
+      }
+    }
+    if (token !== state.loadToken || state.view !== view) return;
+    if (canApi && summary) state.summary = summary;
+    if (!canApi) state.summary = null;
+    state.integrationModels = models;
+    state.integrationModelsError = modelsError;
+    state.hermesPreview = preview;
+    state.hermesSyncError = null;
+    state.integrationList = list;
+    state.integrationListError = listError;
+    updateChrome();
+    renderIntegrations();
   }
 
   function renderViewError(view, message) {
@@ -979,7 +1224,7 @@
     const meta = {
       providers: ['Провайдеры', 'API-ключи провайдеров, base URL и модели.'],
       models: ['Модели', 'Каталог моделей подключённых провайдеров.'],
-      hermes: ['Hermes', 'Синхронизация провайдеров и ключа хаба с Hermes.'],
+      integrations: ['Интеграции', 'Подключение сервисов к локальному шлюзу.'],
     }[view] || ['Данные', ''];
     return `<div class="section-head">
       <div>
@@ -1009,7 +1254,7 @@
     const el = $(`${view}Content`);
     if (!el) return;
     const html = keyGateHtml(view);
-    el.innerHTML = view === 'hermes' ? `<div class="hermes-stack">${html}</div>` : html;
+    el.innerHTML = view === 'integrations' ? `<div class="hermes-stack">${html}</div>` : html;
   }
 
   function keyPromptCardHtml() {
@@ -1292,7 +1537,7 @@
         </div>`;
       }
     }
-    el.innerHTML = view === 'hermes' ? `<div class="hermes-stack">${card}</div>` : card;
+    el.innerHTML = view === 'integrations' ? `<div class="hermes-stack">${card}</div>` : card;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1867,9 +2112,352 @@ hermes config set model.base_url ""</pre>`;
     return `${html}</div>`;
   }
 
-  function renderHermes() {
-    const el = $('hermesContent');
-    if (!el) return;
+  /* ------------------------------------------------------------------ */
+  /* Интеграции: каталог, карточки, автонастройка, копирование           */
+  /* ------------------------------------------------------------------ */
+
+  function integrationById(id) {
+    return INTEGRATIONS.find((item) => item.id === id) || null;
+  }
+
+  function gatewayPort() {
+    if (isApp) {
+      const server = appServerInfo() || {};
+      const remote = appRemoteInfo() || {};
+      const settings = state.appSettings || {};
+      if (appMode() === 'remote') {
+        return Number(remote.activeLocalPort || remote.localPort || remote.remotePort || 8787);
+      }
+      return Number(server.activePort || server.port || settings.port || 8787);
+    }
+    const fromLocation = Number(location.port);
+    return Number.isInteger(fromLocation) && fromLocation > 0 ? fromLocation : 8787;
+  }
+
+  function integrationModelsList() {
+    return Array.isArray(state.integrationModels) ? state.integrationModels : [];
+  }
+
+  function defaultModelFor(id) {
+    const models = integrationModelsList();
+    if (!models.length) return null;
+    if (!state.integrationModelChoice || typeof state.integrationModelChoice !== 'object') state.integrationModelChoice = {};
+    const chosen = state.integrationModelChoice[id];
+    let hit = models.find((model) => model.id === chosen);
+    if (!hit) {
+      hit = models[0];
+      state.integrationModelChoice[id] = hit.id;
+    }
+    return hit;
+  }
+
+  function integrationBaseUrl(item, model, { docker = false, lan = false } = {}) {
+    const port = gatewayPort();
+    let host = '127.0.0.1';
+    if (lan) {
+      const addresses = state.appSettings && Array.isArray(state.appSettings.addresses) ? state.appSettings.addresses : [];
+      host = addresses.length ? addresses[0] : '<IP-этого-Mac>';
+    } else if (docker) {
+      host = 'host.docker.internal';
+    }
+    const root = LOOPBACK_HTTP + host + ':' + port;
+    if (item.endpointMode === 'root') return root;
+    if (item.endpointMode === 'perProvider') {
+      const alias = model && model.alias ? model.alias : '<alias>';
+      return `${root}/p/${alias}/v1`;
+    }
+    return `${root}/v1`;
+  }
+
+  function integrationKeyRowHtml() {
+    const value = state.key ? (state.hubKeyRevealed ? state.key : maskHubKey(state.key)) : '—';
+    return `<div class="key-row">
+      <code class="key-value" id="hubKeyDisplay">${esc(value)}</code>
+      <button class="btn btn-small" type="button" data-action="toggle-hub-key" ${state.key ? '' : 'disabled'}>${state.hubKeyRevealed ? 'Скрыть' : 'Показать'}</button>
+      <button class="btn btn-small" type="button" data-action="copy-hub-key" ${state.key ? '' : 'disabled'}>Копировать</button>
+    </div>`;
+  }
+
+  function integrationModelSelectHtml(id) {
+    const models = integrationModelsList();
+    const selected = defaultModelFor(id);
+    if (!models.length) {
+      const message = state.integrationModelsError
+        ? `Модели недоступны: ${state.integrationModelsError}`
+        : 'Запустите сервер и введите byok-ключ, чтобы выбрать модель из /api/models.';
+      return `<div class="field-block">
+        <label class="field" for="integrationModelSelect"><span>Модель</span></label>
+        <select class="select" id="integrationModelSelect" disabled><option value="">—</option></select>
+        <p class="field-hint">${esc(message)}</p>
+      </div>`;
+    }
+    const options = models.map((model) => {
+      const label = model.name ? `${model.id} — ${model.name}` : model.id;
+      return `<option value="${esc(model.id)}" ${selected && selected.id === model.id ? 'selected' : ''}>${esc(label)}</option>`;
+    }).join('');
+    return `<div class="field-block">
+      <label class="field" for="integrationModelSelect"><span>Модель (из /api/models)</span></label>
+      <select class="select" id="integrationModelSelect" data-integration-model="${esc(id)}">${options}</select>
+      <p class="field-hint">ID записывается как <code>alias/model</code>; для маршрута /p/&lt;alias&gt;/v1 используется выбранный alias.</p>
+    </div>`;
+  }
+
+  function integrationStatusInfo(item) {
+    if (item.special === 'hermes') {
+      const hermes = state.summary && state.summary.hermes ? state.summary.hermes : null;
+      if (!hermes) return { label: state.key ? 'нет данных' : 'нужен ключ', tone: '' };
+      if (!hermes.available) return { label: 'config.yaml не найден', tone: 'badge--prune' };
+      if (hermes.synced) return { label: 'синхронизировано', tone: 'badge--success' };
+      return { label: 'не синхронизировано', tone: '' };
+    }
+    if (item.kind === 'copy') return { label: 'копирование', tone: 'badge--unchanged' };
+    if (state.integrationFallback && state.integrationFallback[item.id]) {
+      return { label: 'режим копирования', tone: 'badge--prune' };
+    }
+    const overlay = state.integrationDisplayState ? state.integrationDisplayState[item.id] : null;
+    if (overlay === 'restartRequired') return { label: 'готово · нужен перезапуск', tone: 'badge--success' };
+    if (overlay === 'connected') return { label: 'подключено', tone: 'badge--success' };
+    const entry = state.integrationList && state.integrationList[item.id];
+    if (!entry) return { label: isApp ? 'статус не загружен' : 'только в приложении', tone: '' };
+    if (entry.state === 'connected') return { label: 'подключено', tone: 'badge--success' };
+    if (entry.state === 'fallback') return { label: 'нужно копирование', tone: 'badge--prune' };
+    if (entry.state === 'error') return { label: 'ошибка', tone: 'badge--prune' };
+    return { label: 'не подключено', tone: 'badge--unchanged' };
+  }
+
+  function integrationSnippetText(item, model, keyValue) {
+    const base = integrationBaseUrl(item, model);
+    const modelId = model ? model.id : '<alias/model>';
+    const key = keyValue || '<byok-ключ>';
+    const json = (value) => JSON.stringify(value, null, 2);
+    switch (item.snippetType) {
+      case 'openhands':
+        return json({
+          llm: {
+            model: `${item.modelPrefix || 'openai/'}${modelId}`,
+            base_url: base,
+            api_key: key,
+          },
+        });
+      case 'openwebui':
+        return `OPENAI_API_BASE_URL=${base}\nOPENAI_API_KEY=${key}`;
+      case 'lobechat':
+        return `OPENAI_PROXY_URL=${base}\nOPENAI_API_KEY=${key}\nOPENAI_MODEL_LIST=+${modelId}`;
+      case 'msty':
+        return json({ provider: 'openai-compatible', endpoint: base, apiKey: key, model: modelId });
+      case 'jan':
+        return json({ apiFormat: 'openai-compatible', baseUrl: base, apiKey: key, model: modelId });
+      case 'chatbox':
+        return json({ apiMode: 'OpenAI API Compatible', apiHost: base, apiPath: '/chat/completions', apiKey: key, model: modelId });
+      case 'cherry':
+        return json({ provider: 'OpenAI', apiHost: base, apiKey: key, model: modelId });
+      default:
+        return `baseURL: ${base}\nmodel: ${modelId}\napiKey: ${key}`;
+    }
+  }
+
+  function integrationSnippetBlockHtml(item, model) {
+    const snippet = integrationSnippetText(item, model, '<byok-ключ>');
+    let html = `<div class="integration-snippet">
+      <div class="card-head-row">
+        <div><p class="eyebrow">Сниппет</p><h3>${esc(item.name)}</h3></div>
+        <button class="btn btn-small" type="button" data-action="integration-copy" data-kind="snippet" data-id="${esc(item.id)}">Скопировать сниппет</button>
+      </div>
+      <pre class="fragment-box" id="integrationSnippet">${esc(snippet)}</pre>`;
+    if (item.docker) {
+      const dockerBase = integrationBaseUrl(item, model, { docker: true });
+      const lanBase = integrationBaseUrl(item, model, { lan: true });
+      html += `<p class="field-hint">Docker: <code>${esc(dockerBase)}</code> (host.docker.internal + LAN-режим). LAN: <code>${esc(lanBase)}</code> — трафик не шифруется, ключ хаба всё равно требуется.</p>`;
+    } else if (item.id === 'librechat') {
+      const dockerBase = integrationBaseUrl(item, model, { docker: true });
+      html += `<p class="field-hint">Docker: <code>${esc(dockerBase)}</code> и LAN-режим BYOK Dock; смонтируйте librechat.yaml и .env в контейнер.</p>`;
+    } else if (item.kind === 'copy') {
+      const dockerBase = integrationBaseUrl(item, model, { docker: true });
+      const lanBase = integrationBaseUrl(item, model, { lan: true });
+      html += `<p class="field-hint">Docker: <code>${esc(dockerBase)}</code> + LAN-режим (host.docker.internal). LAN: <code>${esc(lanBase)}</code>. Смена порта BYOK Dock ломает сохранённые URL.</p>`;
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function integrationCopyFieldsHtml(item, model, baseUrl) {
+    const displayModel = model ? model.id : '—';
+    return `<div class="integration-fields">
+      <dl class="meta-list">
+        <div><dt>Base URL</dt><dd class="integration-copy-row"><code>${esc(baseUrl)}</code>
+          <button class="btn btn-small" type="button" data-action="integration-copy" data-kind="base" data-id="${esc(item.id)}">Скопировать base URL</button></dd></div>
+        <div><dt>Model</dt><dd class="integration-copy-row"><code>${esc(displayModel)}</code>
+          <button class="btn btn-small" type="button" data-action="integration-copy" data-kind="model" data-id="${esc(item.id)}" ${model ? '' : 'disabled'}>Скопировать модель</button></dd></div>
+        <div><dt>Byok-ключ</dt><dd>${integrationKeyRowHtml()}</dd></div>
+        <div><dt>Тип</dt><dd>Копирование · поля и сниппет для ручной настройки</dd></div>
+      </dl>
+    </div>`;
+  }
+
+  function integrationStepsWarningsHtml(item) {
+    const steps = Array.isArray(item.steps) ? item.steps : [];
+    const warnings = Array.isArray(item.warnings) ? item.warnings : [];
+    let html = '';
+    if (steps.length) {
+      html += `<div class="integration-steps"><h4>Как подключить</h4>
+        <ol class="plain-list">${steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ol></div>`;
+    }
+    const allWarnings = warnings.concat([
+      'Ключ byokdock_... может храниться в конфиге или приложении открытым текстом: не публикуйте конфиги и не пересылайте ключ.',
+      `BYOK Dock не перезапускает сторонние приложения — перезапустите ${item.restartName || item.name} вручную.`,
+    ]);
+    html += calloutHtml('warning', `<strong>Предупреждения.</strong><ul class="plain-list">${allWarnings.map((warning) => `<li>${esc(warning)}</li>`).join('')}</ul>`, 'warning');
+    return html;
+  }
+
+  function integrationPreviewHtml(preview) {
+    if (!preview || preview.ok !== true) return '';
+    if (preview.fallback) {
+      return calloutHtml('warning', `<strong>Экспериментальная схема не совпала.</strong><br>${esc(preview.reason || 'Используйте копирование.')}`, 'warning');
+    }
+    const files = Array.isArray(preview.files) ? preview.files : [];
+    let html = `<div class="card preview-card integration-preview">
+      <div class="preview-head"><div><p class="eyebrow">Проверка</p><h3>${preview.changed ? 'Будут изменены файлы' : 'Изменений нет'}</h3></div></div>`;
+    if (!files.length) html += '<p class="card-text">Файлы не изменяются.</p>';
+    for (const file of files) {
+      const actionLabel = file.action === 'update'
+        ? (file.backupWillBeCreated ? 'обновить · бэкап 0600' : 'обновить')
+        : (file.action === 'unchanged' ? 'без изменений' : 'создать');
+      const badgeClass = file.action === 'update' ? 'badge--update' : (file.action === 'unchanged' ? 'badge--unchanged' : 'badge--create');
+      html += `<div class="preview-row">
+        <div class="preview-row-main">
+          <div class="preview-name">${esc(file.displayPath || file.path || '')}</div>
+          <div class="preview-sub">${esc(file.summary || '')}</div>
+        </div>
+        <div class="preview-side"><span class="badge ${badgeClass}">${actionLabel}</span></div>
+      </div>`;
+      if (typeof file.preview === 'string' && file.preview) {
+        html += `<pre class="fragment-box integration-preview-text">${esc(file.preview.slice(0, 1400))}</pre>`;
+      }
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function integrationResultHtml(item, result) {
+    if (!result) return '';
+    const backups = Array.isArray(result.backups) ? result.backups : [];
+    const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+    let inner = `<strong>${result.changed ? 'Готово' : 'Без изменений'}: ${esc(item.name)}</strong><br>${esc(result.message || 'Перезапустите приложение вручную.')}`;
+    if (backups.length) {
+      inner += `<br>Бэкапы (0600): ${backups.map((path) => `<code>${esc(path)}</code>`).join(' ')}`;
+    }
+    if (warnings.length) {
+      inner += `<ul class="plain-list">${warnings.map((warning) => `<li>${esc(warning)}</li>`).join('')}</ul>`;
+    }
+    inner += `<br>Перезапустите ${esc(item.restartName || item.name)} вручную.`;
+    return `<div class="callout callout--success callout--spaced"><span class="callout-icon">${ICONS.success}</span><div>${inner}</div></div>`;
+  }
+
+  function integrationRestoreHtml(result) {
+    if (!result) return '';
+    const restored = Array.isArray(result.restored) ? result.restored : [];
+    const items = restored.map((item) => `<li><code>${esc(item.displayPath || item.path || '')}</code> ← <code>${esc(item.backup || '')}</code></li>`).join('');
+    return `<div class="callout callout--success callout--spaced"><span class="callout-icon">${ICONS.success}</span><div><strong>Файлы восстановлены из последнего бэкапа.</strong><ul class="plain-list">${items}</ul>Перезапустите приложение вручную.</div></div>`;
+  }
+
+  function integrationFallbackHtml(item, reason) {
+    const model = defaultModelFor(item.id);
+    const baseUrl = integrationBaseUrl(item, model);
+    let html = calloutHtml('warning', `<strong>Автонастройка недоступна — режим копирования.</strong><br>${esc(reason)}<br>Файлы не изменялись. Скопируйте поля и сниппет вручную.`, 'warning');
+    html += integrationModelSelectHtml(item.id);
+    html += integrationCopyFieldsHtml(item, model, baseUrl);
+    html += integrationSnippetBlockHtml(item, model);
+    html += integrationStepsWarningsHtml(item);
+    return html;
+  }
+
+  function autoIntegrationDetailHtml(item) {
+    const id = item.id;
+    if (!isApp) {
+      return integrationFallbackHtml(item, 'Автонастройка работает только в локальном приложении BYOK Dock (локальный UI/файл). В браузере и по LAN доступно только копирование.');
+    }
+    const models = integrationModelsList();
+    const model = defaultModelFor(id);
+    const baseUrl = integrationBaseUrl(item, model);
+    const ready = appActiveReady();
+    const hasKey = Boolean(state.key);
+    const fallbackReason = state.integrationFallback ? state.integrationFallback[id] : null;
+    if (fallbackReason) return integrationFallbackHtml(item, fallbackReason);
+    const pending = Boolean(state.integrationPending[id]);
+    const entry = state.integrationList && state.integrationList[id];
+    const hasBackup = Boolean(entry && entry.hasBackup);
+    const canApply = ready && hasKey && Boolean(model) && !pending;
+    let html = '';
+    if (!ready) {
+      html += calloutHtml('warning', 'Сервер остановлен. Карточка видна, но подключение требует запущенного сервера и byok-ключа.', 'warning');
+      html += '<div class="integration-actions"><button class="btn btn-primary btn-small" type="button" data-action="server-start">Запустить сервер</button></div>';
+    }
+    if (!hasKey) {
+      html += calloutHtml('info', 'Введите byok-ключ в разделе «Провайдеры» — он нужен для записи конфигурации и проверки сервера.', 'info');
+      html += '<div class="integration-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="providers">Ввести ключ</button></div>';
+    }
+    const typeLabel = item.experimental
+      ? 'Авто · экспериментально (при несовпадении схемы — fallback в копирование)'
+      : 'Авто · запись конфигурации с бэкапом и маркером BYOK_DOCK';
+    html += `<div class="integration-fields">
+      ${integrationModelSelectHtml(id)}
+      <dl class="meta-list">
+        <div><dt>Тип</dt><dd>${esc(typeLabel)}</dd></div>
+        <div><dt>Base URL</dt><dd><code>${esc(baseUrl)}</code></dd></div>
+        <div><dt>Model</dt><dd>${model ? `<code>${esc(model.id)}</code>` : '<span class="muted">—</span>'}</dd></div>
+        <div><dt>Файлы</dt><dd>${(item.configPaths || []).map((path) => `<code>${esc(path)}</code>`).join(' ')}</dd></div>
+      </dl>
+      <div class="field-block"><label class="field"><span>Byok-ключ</span></label>${integrationKeyRowHtml()}</div>
+    </div>`;
+    html += `<div class="integration-actions">
+      <button class="btn btn-small" type="button" data-action="integration-preview" data-id="${esc(id)}" ${(!ready || !hasKey || !model || pending) ? 'disabled' : ''}>Проверить</button>
+      <button class="btn btn-primary btn-small" type="button" data-action="integration-connect" data-id="${esc(id)}" ${canApply ? '' : 'disabled'}>${pending ? 'Подключаем…' : 'Подключить'}</button>
+      ${hasBackup ? `<button class="btn btn-ghost btn-small" type="button" data-action="integration-restore" data-id="${esc(id)}" ${pending ? 'disabled' : ''}>Восстановить из бэкапа</button>` : ''}
+    </div>`;
+    if (state.integrationErrors && state.integrationErrors[id]) {
+      html += calloutHtml('error', `<strong>Ошибка:</strong> ${esc(state.integrationErrors[id].message || 'Не удалось выполнить действие.')}`, 'error');
+    }
+    if (state.integrationPreviews && state.integrationPreviews[id]) {
+      html += integrationPreviewHtml(state.integrationPreviews[id]);
+    }
+    if (state.integrationResults && state.integrationResults[id]) {
+      html += integrationResultHtml(item, state.integrationResults[id]);
+    }
+    if (state.integrationRestoreResults && state.integrationRestoreResults[id]) {
+      html += integrationRestoreHtml(state.integrationRestoreResults[id]);
+    }
+    html += integrationStepsWarningsHtml(item);
+    return html;
+  }
+
+  function copyIntegrationDetailHtml(item) {
+    const model = defaultModelFor(item.id);
+    const baseUrl = integrationBaseUrl(item, model);
+    let html = '<div class="callout callout--info callout--spaced"><div><strong>Копирование.</strong> Настройте провайдера в интерфейсе приложения; BYOK Dock не изменяет файлы этого сервиса.</div></div>';
+    html += integrationModelSelectHtml(item.id);
+    html += integrationCopyFieldsHtml(item, model, baseUrl);
+    html += integrationSnippetBlockHtml(item, model);
+    html += integrationStepsWarningsHtml(item);
+    return html;
+  }
+
+  function integrationDetailHtml(item) {
+    if (item.special === 'hermes') return hermesDetailHtml();
+    if (item.kind === 'copy') return copyIntegrationDetailHtml(item);
+    return autoIntegrationDetailHtml(item);
+  }
+
+  function hermesDetailHtml() {
+    const canApi = (!isApp || appActiveReady()) && Boolean(state.key);
+    if (!canApi) {
+      let html = calloutHtml('warning', 'Чтобы синхронизировать Hermes Agent, нужны запущенный сервер и byok-ключ. Карточка и описание доступны без них.', 'warning');
+      html += '<div class="integration-actions">';
+      if (isApp && !appActiveReady()) html += '<button class="btn btn-primary btn-small" type="button" data-action="server-start">Запустить сервер</button>';
+      if (!state.key) html += '<button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="providers">Ввести ключ</button>';
+      html += '</div>';
+      return html;
+    }
     const summary = state.summary;
     const hermes = summary && summary.hermes ? summary.hermes : null;
     const available = Boolean(hermes && hermes.available);
@@ -1878,8 +2466,7 @@ hermes config set model.base_url ""</pre>`;
       : '';
     const managed = hermes && Array.isArray(hermes.managed) ? hermes.managed : [];
 
-    let html = '<div class="hermes-stack">';
-    html += `<div class="hermes-grid">
+    let html = `<div class="hermes-grid">
       <div class="card card-pad">
         <div class="card-head"><h3>Статус Hermes</h3>${statusBadge}</div>
         <p class="card-text">${available
@@ -1894,23 +2481,18 @@ hermes config set model.base_url ""</pre>`;
       <div class="card card-pad">
         <div class="card-head"><h3>Ключ хаба</h3><span class="badge">sessionStorage</span></div>
         <p class="card-text">Один ключ для всех провайдеров Hermes. Значение хранится в <code>$HERMES_HOME/.env</code> как <code>BYOKDOCK_HUB_KEY</code>; API key провайдеров в Hermes не попадают.</p>
-        <div class="key-row">
-          <code class="key-value" id="hubKeyDisplay">${esc(state.hubKeyRevealed ? (state.key || '—') : maskHubKey(state.key))}</code>
-          <button class="btn btn-small" type="button" data-action="toggle-hub-key">${state.hubKeyRevealed ? 'Скрыть' : 'Показать'}</button>
-          <button class="btn btn-small" type="button" data-action="copy-hub-key">Копировать</button>
-        </div>
+        ${integrationKeyRowHtml()}
         <p class="field-hint">Ключ исчезнет из этой вкладки после выхода или закрытия. В HTML и localStorage он не записывается.</p>
       </div>
     </div>`;
 
     html += `<div class="card card-pad">
       <div class="card-head"><h3>Как подключается Hermes</h3><span class="badge">per-provider</span></div>
-      <p class="card-text">Для каждого alias с ключом создаётся отдельный провайдер <strong>BYOK Dock — &lt;alias&gt;</strong> (имя <code>byok-dock-&lt;alias&gt;</code>) с base URL <code>/p/&lt;alias&gt;/v1</code> на <code>127.0.0.1:8787</code> и общим <code>key_env: BYOKDOCK_HUB_KEY</code>.</p>
+      <p class="card-text">Для каждого alias с ключом создаётся отдельный провайдер <strong>BYOK Dock — &lt;alias&gt;</strong> (имя <code>byok-dock-&lt;alias&gt;</code>) с base URL <code>/p/&lt;alias&gt;/v1</code> на <code>127.0.0.1</code> и общим <code>key_env: BYOKDOCK_HUB_KEY</code>.</p>
       <ul class="plain-list">
         <li>Старый провайдер <code>byok-dock</code> и чужие записи не изменяются.</li>
         <li>Перед записью создаётся резервная копия <code>config.yaml.bak-…</code>; активная <code>model</code> в Hermes не переключается автоматически.</li>
         <li>Повторная синхронизация идемпотентна; <code>--prune</code> удаляет провайдеров BYOK Dock для alias, которых больше нет.</li>
-        <li>Сейчас используется режим <code>per-provider</code>; режим <code>single-prefix</code> (один провайдер с префиксными моделями) — задел на следующее обновление.</li>
       </ul>
     </div>`;
 
@@ -1920,19 +2502,341 @@ hermes config set model.base_url ""</pre>`;
 
     html += renderHermesPreviewCard(state.hermesPreview);
     if (state.hermesResult) html += renderHermesResult(state.hermesResult);
-    html += '</div>';
+    return html;
+  }
+
+  function renderHermes() {
+    renderIntegrations();
+  }
+
+  function renderIntegrations() {
+    const el = $('integrationsContent');
+    if (!el) return;
+    const autoCount = INTEGRATIONS.filter((item) => item.kind === 'auto').length;
+    const copyCount = INTEGRATIONS.filter((item) => item.kind === 'copy').length;
+    const currentFilter = ['all', 'auto', 'copy'].includes(state.integrationFilter) ? state.integrationFilter : 'all';
+    const filterButton = (value, label) => `<button type="button" class="${currentFilter === value ? 'is-active' : ''}" data-action="integration-filter" data-filter="${value}" aria-pressed="${currentFilter === value}">${esc(label)}</button>`;
+    let html = `<div class="section-head">
+      <div>
+        <h2>Интеграции</h2>
+        <p class="section-sub">Быстрое подключение BYOK Dock к сервисам: автонастройка с бэкапом и маркером BYOK_DOCK или готовые поля и сниппеты для копирования.</p>
+      </div>
+    </div>`;
+    html += `<div class="card integrations-toolbar">
+      <div class="segmented" role="group" aria-label="Фильтр интеграций">
+        ${filterButton('all', `Все · ${INTEGRATIONS.length}`)}
+        ${filterButton('auto', `Авто · ${autoCount}`)}
+        ${filterButton('copy', `Копирование · ${copyCount}`)}
+      </div>
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
+        <input id="integrationSearch" class="input" type="search" placeholder="Поиск по сервису или описанию" aria-label="Поиск интеграций" value="${esc(state.integrationSearch)}">
+      </div>
+    </div>`;
+    if (state.integrationListError) {
+      html += calloutHtml('warning', `<strong>Мост интеграций недоступен.</strong><br>${esc(state.integrationListError)}`, 'warning');
+    }
+    html += '<div id="integrationCards" class="integration-grid"></div>';
     el.innerHTML = html;
+    renderIntegrationCards();
+  }
+
+  function integrationCardHtml(item) {
+    const selected = state.integrationSelected === item.id;
+    const status = integrationStatusInfo(item);
+    const kindLabel = item.kind === 'auto'
+      ? (item.experimental ? 'Авто · эксперимент' : 'Авто')
+      : 'Копирование';
+    const kindBadge = item.kind === 'copy' ? 'badge--unchanged' : (item.experimental ? 'badge--update' : 'badge--success');
+    const buttonLabel = selected ? 'Свернуть' : (item.kind === 'auto' ? 'Настроить' : 'Открыть');
+    const path = Array.isArray(item.configPaths) && item.configPaths.length ? item.configPaths[0] : '';
+    return `<article class="integration-card ${selected ? 'is-selected' : ''}" data-integration="${esc(item.id)}">
+      <div class="integration-card-head">
+        <div class="integration-card-title">
+          <div class="integration-name-row">
+            <h3>${esc(item.name)}</h3>
+            <span class="badge ${kindBadge}">${esc(kindLabel)}</span>
+            <span class="badge ${status.tone}">${esc(status.label)}</span>
+          </div>
+          <p class="card-text">${esc(item.description)}</p>
+          ${path ? `<p class="integration-path"><code>${esc(path)}</code></p>` : ''}
+        </div>
+        <button class="btn btn-small ${selected ? 'btn-ghost' : ''}" type="button" data-action="integration-select" data-id="${esc(item.id)}">${buttonLabel}</button>
+      </div>
+      ${selected ? `<div class="integration-detail">${integrationDetailHtml(item)}</div>` : ''}
+    </article>`;
+  }
+
+  function renderIntegrationCards() {
+    const el = $('integrationCards');
+    if (!el) return;
+    const query = String(state.integrationSearch || '').trim().toLowerCase();
+    const filter = state.integrationFilter;
+    const visible = INTEGRATIONS.filter((item) => {
+      if (filter === 'auto' && item.kind !== 'auto') return false;
+      if (filter === 'copy' && item.kind !== 'copy') return false;
+      if (!query) return true;
+      const haystack = [item.id, item.name, item.description, ...(item.configPaths || []), ...(item.warnings || [])]
+        .join(' ').toLowerCase();
+      return haystack.includes(query);
+    });
+    if (!visible.length) {
+      el.innerHTML = '<div class="card"><div class="empty-inline">По запросу ничего не найдено.</div></div>';
+      return;
+    }
+    el.innerHTML = visible.map((item) => integrationCardHtml(item)).join('');
+  }
+
+  async function refreshIntegrationsList() {
+    if (!isApp) return;
+    try {
+      const reply = await bridgeCall('integrations.list');
+      const map = {};
+      const items = Array.isArray(reply.integrations) ? reply.integrations : [];
+      for (const entry of items) {
+        if (entry && typeof entry.id === 'string') map[entry.id] = entry;
+      }
+      state.integrationList = map;
+      state.integrationListError = null;
+    } catch (err) {
+      state.integrationListError = err && err.message ? err.message : 'Мост интеграций недоступен.';
+    }
+  }
+
+  function integrationPayload(id) {
+    const item = integrationById(id);
+    const model = defaultModelFor(id);
+    if (!item || !model) return null;
+    return {
+      id,
+      alias: model.alias,
+      model: model.id,
+      apiKey: state.key || '',
+      port: gatewayPort(),
+    };
+  }
+
+  async function runIntegrationPreview(id) {
+    const item = integrationById(id);
+    if (!item) return;
+    if (!isApp) {
+      toast('Проверка и автонастройка доступны только в приложении BYOK Dock.', 'error');
+      return;
+    }
+    const payload = integrationPayload(id);
+    if (!appActiveReady()) {
+      toast('Сначала запустите сервер.', 'error');
+      return;
+    }
+    if (!state.key) {
+      toast('Введите byok-ключ.', 'error');
+      return;
+    }
+    if (!payload) {
+      toast('Модель недоступна — запустите сервер и введите ключ.', 'error');
+      return;
+    }
+    try {
+      const preview = await bridgeCall('integrations.preview', payload);
+      if (preview.fallback) {
+        state.integrationFallback[id] = preview.reason || 'Схема конфигурации не совпадает — используйте копирование.';
+        state.integrationErrors[id] = null;
+        toast('Схема не совпала — карточка переключена в копирование', 'info');
+      } else {
+        state.integrationPreviews[id] = preview;
+        state.integrationErrors[id] = null;
+        toast(preview.changed ? 'Проверка пройдена: файлы будут изменены' : 'Проверка пройдена: изменений нет', 'success');
+      }
+    } catch (err) {
+      if (err && err.fallback) {
+        state.integrationFallback[id] = err.reason || err.message || 'Схема конфигурации не совпадает.';
+      } else {
+        state.integrationErrors[id] = { message: err && err.message ? err.message : 'Не удалось проверить конфигурацию.' };
+      }
+      toast('Проверка не удалась', 'error');
+    }
+    renderIntegrationCards();
+  }
+
+  async function askConnectIntegration(id) {
+    const item = integrationById(id);
+    if (!item) return;
+    if (!isApp) {
+      toast('Автонастройка доступна только в приложении BYOK Dock.', 'error');
+      return;
+    }
+    if (!appActiveReady()) {
+      toast('Сначала запустите сервер.', 'error');
+      return;
+    }
+    if (!state.key) {
+      toast('Введите byok-ключ.', 'error');
+      return;
+    }
+    const payload = integrationPayload(id);
+    if (!payload) {
+      toast('Модель недоступна — запустите сервер и введите ключ.', 'error');
+      return;
+    }
+    let preview;
+    try {
+      preview = await bridgeCall('integrations.preview', payload);
+    } catch (err) {
+      if (err && err.fallback) {
+        state.integrationFallback[id] = err.reason || err.message || 'Схема конфигурации не совпадает.';
+      } else {
+        state.integrationErrors[id] = { message: err && err.message ? err.message : 'Не удалось получить предпросмотр.' };
+      }
+      renderIntegrationCards();
+      toast('Не удалось проверить конфигурацию', 'error');
+      return;
+    }
+    if (preview.fallback) {
+      state.integrationFallback[id] = preview.reason || 'Схема конфигурации не совпадает — используйте копирование.';
+      renderIntegrationCards();
+      toast('Схема не совпала — карточка переключена в копирование', 'info');
+      return;
+    }
+    state.integrationPreviews[id] = preview;
+    renderIntegrationCards();
+    const files = Array.isArray(preview.files) ? preview.files : [];
+    const pathsHtml = files.map((file) => {
+      const action = file.action === 'update'
+        ? 'обновить (перед записью будет создан бэкап *.byokdock.bak-…, 0600)'
+        : (file.action === 'unchanged' ? 'без изменений' : 'создать');
+      return `<li><code>${esc(file.displayPath || file.path || '')}</code> — ${action}</li>`;
+    }).join('');
+    const warnings = Array.isArray(preview.warnings) ? preview.warnings : [];
+    const bodyHtml = `<p>${preview.changed ? 'Будут изменены файлы:' : 'Изменений нет — конфигурация уже соответствует BYOK Dock:'}</p>
+      <ul class="plain-list">${pathsHtml || '<li>файлы не изменяются</li>'}</ul>
+      <p class="muted">Перед изменением существующего файла создаётся бэкап с правами 0600. Чужие записи и комментарии сохраняются, где возможно.</p>
+      ${warnings.length ? `<ul class="plain-list">${warnings.map((warning) => `<li>${esc(warning)}</li>`).join('')}</ul>` : ''}
+      <p class="muted">Ключ не показывается и не логируется. После записи перезапустите ${esc(item.restartName || item.name)} вручную.</p>`;
+    openConfirm({
+      title: `Подключить ${item.name}?`,
+      bodyHtml,
+      confirmLabel: preview.changed ? 'Подключить' : 'Проверить',
+      danger: false,
+      onConfirm: () => performIntegrationApply(id, payload),
+    });
+  }
+
+  async function performIntegrationApply(id, payload) {
+    if (state.integrationPending[id]) return;
+    const item = integrationById(id);
+    state.integrationPending[id] = true;
+    state.integrationErrors[id] = null;
+    state.integrationRestoreResults[id] = null;
+    renderIntegrationCards();
+    try {
+      const result = await bridgeCall('integrations.apply', payload);
+      state.integrationResults[id] = result;
+      state.integrationPreviews[id] = null;
+      state.integrationFallback[id] = null;
+      state.integrationDisplayState[id] = result.state || (result.changed ? 'restartRequired' : 'connected');
+      toast(result.changed
+        ? `Готово: ${item.name}. Перезапустите ${item.restartName || item.name} вручную.`
+        : 'Конфигурация уже соответствует BYOK Dock', 'success');
+      await refreshIntegrationsList();
+    } catch (err) {
+      if (err && err.fallback) {
+        state.integrationFallback[id] = err.reason || err.message || 'Схема конфигурации не совпадает.';
+        state.integrationErrors[id] = null;
+        toast('Схема не совпала — карточка переключена в копирование', 'error');
+      } else {
+        state.integrationErrors[id] = { message: err && err.message ? err.message : 'Не удалось записать конфигурацию. Файлы не изменены.' };
+        toast('Не удалось подключить интеграцию', 'error');
+      }
+    } finally {
+      state.integrationPending[id] = false;
+      renderIntegrationCards();
+    }
+  }
+
+  function askRestoreIntegration(id) {
+    const item = integrationById(id);
+    if (!item) return;
+    if (!isApp) {
+      toast('Восстановление доступно только в приложении BYOK Dock.', 'error');
+      return;
+    }
+    const entry = state.integrationList && state.integrationList[id];
+    if (!entry || !entry.hasBackup) {
+      toast('Резервных копий BYOK Dock для этой интеграции нет.', 'info');
+      return;
+    }
+    const latest = typeof entry.latestBackup === 'string' ? entry.latestBackup : '';
+    openConfirm({
+      title: `Восстановить ${item.name} из бэкапа?`,
+      bodyHtml: `<p>Файлы интеграции будут заменены содержимым последних резервных копий BYOK Dock.</p>
+        <p>Последний бэкап: <code>${esc(latest || '*.byokdock.bak-…')}</code></p>
+        <p class="muted">Текущая управляемая запись BYOK Dock будет удалена. После восстановления перезапустите ${esc(item.restartName || item.name)} вручную.</p>`,
+      confirmLabel: 'Восстановить',
+      danger: true,
+      onConfirm: async () => {
+        state.integrationPending[id] = true;
+        state.integrationErrors[id] = null;
+        renderIntegrationCards();
+        try {
+          const result = await bridgeCall('integrations.restore', { id });
+          state.integrationRestoreResults[id] = result;
+          state.integrationResults[id] = null;
+          state.integrationPreviews[id] = null;
+          state.integrationFallback[id] = null;
+          state.integrationDisplayState[id] = null;
+          toast('Файлы восстановлены из последнего бэкапа', 'success');
+          await refreshIntegrationsList();
+        } catch (err) {
+          state.integrationErrors[id] = { message: err && err.message ? err.message : 'Не удалось восстановить бэкап.' };
+          toast('Не удалось восстановить бэкап', 'error');
+        } finally {
+          state.integrationPending[id] = false;
+          renderIntegrationCards();
+        }
+      },
+    });
+  }
+
+  function copyIntegrationField(id, kind) {
+    const item = integrationById(id);
+    if (!item) return;
+    const model = defaultModelFor(id);
+    const baseUrl = integrationBaseUrl(item, model);
+    if (kind === 'base') {
+      copyText(baseUrl, 'Base URL скопирован');
+      return;
+    }
+    if (kind === 'model') {
+      if (!model) {
+        toast('Модель недоступна — запустите сервер и введите ключ.', 'error');
+        return;
+      }
+      copyText(model.id, 'Модель скопирована');
+      return;
+    }
+    if (kind === 'key') {
+      if (!state.key) {
+        toast('byok-ключ не введён.', 'error');
+        return;
+      }
+      copyText(state.key, 'Ключ скопирован');
+      return;
+    }
+    if (kind === 'snippet') {
+      const snippet = integrationSnippetText(item, model, state.key || '<byok-ключ>');
+      copyText(snippet, state.key ? 'Сниппет скопирован' : 'Сниппет скопирован (без ключа — вставлен placeholder)');
+    }
   }
 
   async function refreshHermesPreview({ silent = false } = {}) {
     try {
       const preview = await api(`/api/hermes/preview${state.hermesPrune ? '?prune=1' : ''}`);
       state.hermesPreview = preview;
-      if (state.view === 'hermes') renderHermes();
+      if (state.view === 'integrations') renderHermes();
     } catch (err) {
       if (err && err.status === 401) return;
       if (!silent) toast(err && err.message ? err.message : 'Не удалось обновить предпросмотр', 'error');
-      if (state.view === 'hermes') {
+      if (state.view === 'integrations') {
         state.hermesPreview = {
           available: false,
           changed: false,
@@ -1976,13 +2880,13 @@ hermes config set model.base_url ""</pre>`;
     state.hermesSyncPending = true;
     state.hermesSyncError = null;
     state.hermesResult = null;
-    if (state.view === 'hermes') renderHermes();
+    if (state.view === 'integrations') renderHermes();
     try {
       const result = await api('/api/hermes/sync', { method: 'POST', body: { prune: state.hermesPrune } });
       state.hermesResult = result;
       state.hermesSyncPending = false;
       toast(result && result.changed ? 'Hermes синхронизирован' : 'Hermes уже синхронизирован', 'success');
-      await loadView('hermes', { silent: true });
+      await loadView('integrations', { silent: true });
     } catch (err) {
       state.hermesSyncPending = false;
       if (err && err.status === 401) return;
@@ -1991,7 +2895,7 @@ hermes config set model.base_url ""</pre>`;
         message: err && err.message ? err.message : 'Не удалось синхронизировать Hermes.',
         fragment,
       };
-      if (state.view === 'hermes') renderHermes();
+      if (state.view === 'integrations') renderHermes();
       toast('Не удалось синхронизировать Hermes', 'error');
     }
   }
@@ -2251,9 +3155,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.6.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.7.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.6.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.7.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -2360,7 +3264,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.6.0')}
+          ${localityCardHtml('0.7.0')}
         </div>
       </div>`;
       return;
@@ -2369,7 +3273,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.6.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.7.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -2916,6 +3820,23 @@ hermes config set model.base_url ""</pre>`;
         || (state.hermesSyncError && state.hermesSyncError.fragment)
         || '';
       copyText(fragment, 'Фрагмент скопирован');
+    } else if (action === 'integration-select') {
+      const id = actionEl.dataset.id || '';
+      state.integrationSelected = state.integrationSelected === id ? null : id;
+      renderIntegrationCards();
+    } else if (action === 'integration-filter') {
+      const filter = actionEl.dataset.filter || 'all';
+      if (!['all', 'auto', 'copy'].includes(filter)) return;
+      state.integrationFilter = filter;
+      renderIntegrations();
+    } else if (action === 'integration-preview') {
+      runIntegrationPreview(actionEl.dataset.id || '');
+    } else if (action === 'integration-connect') {
+      askConnectIntegration(actionEl.dataset.id || '');
+    } else if (action === 'integration-restore') {
+      askRestoreIntegration(actionEl.dataset.id || '');
+    } else if (action === 'integration-copy') {
+      copyIntegrationField(actionEl.dataset.id || '', actionEl.dataset.kind || '');
     } else if (action === 'set-mode') {
       changeDisplayMode(actionEl.dataset.mode);
     } else if (action === 'set-theme') {
@@ -2976,7 +3897,15 @@ hermes config set model.base_url ""</pre>`;
     document.addEventListener('change', (event) => {
       const target = event.target;
       if (!target || !target.id) return;
-      if (target.id === 'hermesPrune') {
+      if (target.id === 'integrationModelSelect') {
+        const id = target.dataset.integrationModel;
+        if (id) {
+          if (!state.integrationModelChoice) state.integrationModelChoice = {};
+          state.integrationModelChoice[id] = target.value;
+          renderIntegrationCards();
+        }
+        return;
+      } else if (target.id === 'hermesPrune') {
         state.hermesPrune = Boolean(target.checked);
         refreshHermesPreview();
       } else if (target.id === 'firstRunHints') {
@@ -3001,6 +3930,11 @@ hermes config set model.base_url ""</pre>`;
       if (target.dataset && target.dataset.remoteField) {
         if (!state.remoteDraft) state.remoteDraft = {};
         state.remoteDraft[target.dataset.remoteField] = target.value;
+        return;
+      }
+      if (target.id === 'integrationSearch') {
+        state.integrationSearch = target.value || '';
+        renderIntegrationCards();
         return;
       }
       if (target.id !== 'modelSearch') return;

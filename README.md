@@ -7,10 +7,10 @@
 
 Всё работает на вашей машине. Нет облака, аккаунтов, телеметрии и чужих
 серверов. Ключи провайдеров лежат только в зашифрованном виде. Управлять
-провайдерами, моделями и Hermes можно из локального веб-интерфейса на
+провайдерами, моделями, Hermes и 18 интеграциями можно из локального веб-интерфейса на
 `http://127.0.0.1:8787/`.
 
-- Версия: **0.6.0** (macOS-приложение) · **0.3.0** (встроенный сервер)
+- Версия: **0.7.0** (macOS-приложение) · **0.3.0** (встроенный сервер)
 - Node.js: **22+**, ESM, **без сторонних runtime-зависимостей**
 - Лицензия: **MIT**
 - Сервер слушает **только `127.0.0.1`** (LAN-доступ — только явным флагом `--lan`)
@@ -177,7 +177,7 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
 - `/v1/chat/completions` принимает те же поля, что OpenAI; шлюз меняет только
   `model` (убирает alias). Поля запроса не переписываются.
 
-## Веб-интерфейс (v0.6.0)
+## Веб-интерфейс (v0.7.0)
 
 В приложении веб-UI загружается из бандла (`byokdock://app/`) и работает даже
 при остановленном сервере; в браузере/LAN он открывается с
@@ -186,8 +186,8 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
 `byokdock` к локальному API; в браузере — напрямую на тот же origin.
 
 - **Без полноэкранного логина:** сайдбар и разделы «Обзор», «Провайдеры»,
-  «Модели», «Hermes», «Настройки» видны сразу.
-- **Ключ хаба:** в «Провайдерах»/«Моделях»/«Hermes» показывается карточка
+  «Модели», «Интеграции», «Настройки» видны сразу.
+- **Ключ хаба:** в «Провайдерах»/«Моделях»/«Интеграциях» показывается карточка
   «Введите byok-ключ» (`byokdock_...`); после проверки через `/api/summary`
   ключ хранится только в `sessionStorage` вкладки, не в URL и не в
   `localStorage`. «Забыть ключ вкладки» очищает сессию.
@@ -198,7 +198,10 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
   запуска/остановки/перезапуска/«В браузере», затем статистика и провайдеры),
   «Провайдеры» (таблица и drawer добавления, удаление с подтверждением),
   «Модели» (группировка по alias, поиск, `alias/model` ↔ `[провайдер] название`),
-  «Hermes» (статус, предпросмотр, синхронизация с подтверждением, ключ хаба),
+  «Интеграции» (18 карточек: 11 auto и 7 copy; Hermes Agent — первая карточка
+  с прежней синхронизацией, предпросмотром и ключом хаба; фильтры
+  «Все/Авто/Копирование», поиск, выбор модели из `/api/models`, подтверждение
+  с путями и бэкапом, восстановление из бэкапа, сниппеты копирования),
   «Настройки» (тема/акцент, активный сервер, локальный порт/LAN, удалённый SSH,
   Keychain, журналы, «О приложении»).
 - **Настройки без ключа:** в локальном UI приложения доступны тема/акцент, порт,
@@ -210,11 +213,21 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
   нативной оболочкой (`byokTheme`).
 - **Первый запуск:** если провайдеров нет, на «Обзоре» показывается карточка
   «Добавьте первый API-ключ».
+- **Интеграции v0.7.0:** 11 auto (Hermes Agent, OpenCode, Aider, Goose, Crush,
+  Qwen Code, Continue, Cline, Roo Code, Kilo Code, LibreChat) пишут конфиг
+  через `IntegrationWriter` с бэкапом `*.byokdock.bak-…` (0600), маркером
+  `BYOK_DOCK`, идемпотентностью, откатом при ошибке и `restore`; Cline/Roo/
+  Kilo/Goose экспериментальные с fallback в копирование. 7 copy (OpenHands,
+  Open WebUI, LobeChat, Msty, Jan, Chatbox, Cherry Studio) дают поля, base URL
+  (Cherry Studio — корень без `/v1`), модель, ключ и сниппеты с предупреждениями
+  Docker/LAN/plaintext/перезапуск. Автонастройка доступна только в локальном
+  приложении (мост `integrations.*`, file/byokdock origin). Claude Code и
+  Codex CLI вне v0.7.0.
 - Полные API key провайдеров в браузер не передаются — только маска; ключ
-  хаба в HTML не попадает. Подробнее: [docs/v0.6.0.md](docs/v0.6.0.md),
-  [docs/v0.2.0.md](docs/v0.2.0.md).
+  хаба в HTML не попадает. Подробнее: [docs/v0.7.0.md](docs/v0.7.0.md),
+  [docs/v0.6.0.md](docs/v0.6.0.md), [docs/v0.2.0.md](docs/v0.2.0.md).
 
-## macOS-приложение (v0.6.0)
+## macOS-приложение (v0.7.0)
 
 Нативное приложение **BYOK Dock** (SwiftUI-оболочка + `WKWebView` + встроенный
 Node, не Electron) лежит в `macos/` и собирается в `/Applications/BYOK Dock.app`:
@@ -224,17 +237,19 @@ bash scripts/build-macos.sh          # staging Node → xcodegen → xcodebuild 
 bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # только проверки, без запуска
 ```
 
-- **Локальный UI из бандла:** `WKWebView` открывает `byokdock://app/index.html`
-  через `WKURLSchemeHandler` (`LocalUISchemeHandler`). Белый список — только
-  `index.html`, `ui.css`, `ui.js` из `Contents/Resources/app/public/`; любой
+- **Локальный UI из бандла:** `WKWebView` загружает `index.html` из
+  `Contents/Resources/app/public/` (с резервной схемой `byokdock://app/`);
+  `LocalUISchemeHandler` отдаёт только `index.html`, `ui.css`, `ui.js`, любой
   другой путь, `..`, percent-encoding или обратный слэш → 404. Внешние переходы
   и новые окна заблокированы. Интерфейс работает без Node-сервера.
-- **JS-мост `byokdock`:** `WKScriptMessageHandlerWithReply` только для origin
-  `byokdock://app`; команды `status`, `server.start/stop/restart`,
+- **JS-мост `byokdock`:** `WKScriptMessageHandlerWithReply` только для
+  локального UI (`byokdock://app` или `file`-origin `index.html` из public
+  бандла); команды `status`, `server.start/stop/restart`,
   `password.submit/forget`, `settings.get/set`, `mode.set`,
   `remote.check/connect/disconnect/stop/restart`, `api.request` (мост-прокси к
-  `/api/*` и `/health`), `open.browser`, `log.get`. Ответы не содержат паролей и
-  токенов; аргументы валидируются; shell-строк из JS нет. CORS не открывается.
+  `/api/*` и `/health`), `integrations.list/preview/apply/restore/status`,
+  `open.browser`, `log.get`. Ответы не содержат паролей, ключей и токенов;
+  аргументы валидируются; shell-строк и путей из JS нет. CORS не открывается.
 - **Нативная оболочка минимальна:** удалены `AppHeaderView`, `SettingsView`,
   `NativeControls`, `RemoteSettingsView`, `RemoteStatusBadge` и нативные экраны
   пароля/ошибок. Остались окно с `WKWebView`, мост, `AppState` и минимальное
@@ -256,7 +271,7 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
   окно, сервер и иконка продолжают работать. Полный выход — только «Выйти
   полностью» (останавливает сервер/туннель и завершает приложение). Повторный
   запуск активирует уже открытое окно.
-- **Настройки v0.6.0 (в веб-UI):** тема/акцент без ключа; порт (по умолчанию
+- **Настройки v0.7.0 (в веб-UI):** тема/акцент без ключа; порт (по умолчанию
   8787; предупреждение о повторном Hermes-sync), LAN-доступ (по умолчанию
   выключен; большое подтверждение: только локальная сеть, HTTP без шифрования,
   доступ по ключу хаба), статус Keychain и «Забыть пароль», «О приложении»,
@@ -291,7 +306,7 @@ bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"   # тольк
   Приложение не нотаризовано; на другом Mac Gatekeeper предупредит.
 - Сборка и проверка бандла выполняются **без запуска** приложения. Ручной
   запуск GUI, Keychain и LAN — отдельный этап ручной проверки.
-- Подробности: [macos/README.md](macos/README.md), [docs/v0.6.0.md](docs/v0.6.0.md), [docs/v0.5.0.md](docs/v0.5.0.md), [docs/v0.4.0.md](docs/v0.4.0.md), [docs/v0.3.0.md](docs/v0.3.0.md).
+- Подробности: [macos/README.md](macos/README.md), [docs/v0.7.0.md](docs/v0.7.0.md), [docs/v0.6.0.md](docs/v0.6.0.md), [docs/v0.5.0.md](docs/v0.5.0.md), [docs/v0.4.0.md](docs/v0.4.0.md), [docs/v0.3.0.md](docs/v0.3.0.md).
 
 ## Backend v0.2.0: режимы и `/api/*`
 
@@ -425,13 +440,15 @@ npm run check   # node --check всех .mjs и public/ui.js
 macOS-приложение проверяется отдельно, без запуска GUI и без Keychain:
 `bash scripts/build-macos.sh` (сборка, подпись, 44 проверки бандла),
 `bash scripts/test-macos-ui.sh` (структурные проверки локального UI/моста,
-`NativeThemeSelfTest` — 129 проверок, `AppBridgeSelfTest` — 185 проверок моста,
-локальной схемы и офлайн-состояний), `bash scripts/test-macos-remote.sh`
+`NativeThemeSelfTest` — 129 проверок, `AppBridgeSelfTest` — 208 проверок моста,
+локальной схемы, офлайн-состояний и `integrations.*`),
+`bash scripts/test-macos-integrations.sh` (`IntegrationSelfTest` — 349 проверок
+на временном HOME), `bash scripts/test-macos-remote.sh`
 (структурные проверки SSH-режима + Swift self-тесты с фейковым `ssh`; реальный
 `~/.ssh/config`, ключи и хосты не используются) и
 `bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"`.
-Версия macOS-приложения — `0.6.0`; серверная часть не менялась (`0.3.0`,
-`package.json` и `src/config.mjs` прежние, 78 Node-тестов).
+Версия macOS-приложения — `0.7.0` (build 7); серверная часть не менялась
+(`0.3.0`, `package.json` и `src/config.mjs` прежние, 78 Node-тестов).
 
 ## License
 

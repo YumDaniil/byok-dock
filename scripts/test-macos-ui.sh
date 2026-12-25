@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.6.0:
+# Self-тесты оболочки v0.7.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,10 +34,10 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.6.0 (локальный UI + мост)"
+echo "Структурные проверки оболочки v0.7.0 (локальный UI + мост + интеграции)"
 
 # --- Файлы оболочки ---
-for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift; do
+for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift; do
   check "есть Sources/BYOKDock/$file" test -f "$SRC_DIR/$file"
 done
 for file in AppHeaderView.swift SettingsView.swift NativeControls.swift RemoteSettingsView.swift RemoteStatusBadge.swift ToolbarView.swift; do
@@ -74,7 +74,7 @@ BRIDGE="$SRC_DIR/AppBridge.swift"
 contains "AppBridge: WKScriptMessageHandlerWithReply" "$BRIDGE" 'WKScriptMessageHandlerWithReply'
 contains "AppBridge: имя моста byokdock" "$BRIDGE" 'static let handlerName = "byokdock"'
 contains "AppBridge: проверка origin" "$BRIDGE" 'originProtocol: origin.`protocol`'
-contains "AppBridge: isTrusted" "$BRIDGE" 'originProtocol.lowercased() == LocalUIScheme.scheme'
+contains "AppBridge: isTrusted" "$BRIDGE" 'proto == LocalUIScheme.scheme'
 contains "AppBridge: frame.isMainFrame" "$BRIDGE" 'frame.isMainFrame'
 contains "AppBridge: команда status" "$BRIDGE" 'case "status":'
 contains "AppBridge: server.start" "$BRIDGE" 'case "server.start":'
@@ -92,6 +92,13 @@ contains "AppBridge: remote.disconnect" "$BRIDGE" 'case "remote.disconnect":'
 contains "AppBridge: remote.stop" "$BRIDGE" 'case "remote.stop":'
 contains "AppBridge: open.browser" "$BRIDGE" 'case "open.browser":'
 contains "AppBridge: log.get" "$BRIDGE" 'case "log.get":'
+contains "AppBridge: integrations.list" "$BRIDGE" 'case "integrations.list":'
+contains "AppBridge: integrations.preview" "$BRIDGE" 'case "integrations.preview":'
+contains "AppBridge: integrations.apply" "$BRIDGE" 'case "integrations.apply":'
+contains "AppBridge: integrations.restore" "$BRIDGE" 'case "integrations.restore":'
+contains "AppBridge: integrations.status" "$BRIDGE" 'case "integrations.status":'
+contains "AppBridge: allowlist интеграций" "$BRIDGE" 'static let allowedIDs = Set(IntegrationWriter.autoIDs)'
+contains "AppBridge: file-origin только index.html local UI" "$BRIDGE" 'path == base + "index.html"'
 contains "AppBridge: validateAPIPath" "$BRIDGE" 'static func validateAPIPath'
 contains "AppBridge: только /api/* и /health" "$BRIDGE" 'pathPart.hasPrefix("/api/")'
 contains "AppBridge: запрет %2e" "$BRIDGE" '!lowered.contains("%2e")'
@@ -197,13 +204,14 @@ contains "NativeTheme: ключ акцента ui.js" "$THEME" 'byokdock_accent'
 contains "NativeTheme: MutationObserver" "$THEME" 'MutationObserver'
 contains "NativeTheme: окно 1000x720" "$THEME" 'windowMinWidth: CGFloat = 1000'
 
-# --- Веб-UI v0.6.0 ---
+# --- Веб-UI v0.7.0 ---
 INDEX="$UI_DIR/index.html"
 UIJS="$UI_DIR/ui.js"
 UICSS="$UI_DIR/ui.css"
-for needle in 'app-top-safe' 'sidebarKeyState' 'sidebarKeyText' 'logoutBtn' 'sessionStorage' 'data-action="nav" data-view="overview"' 'data-action="nav" data-view="providers"' 'data-action="nav" data-view="models"' 'data-action="nav" data-view="hermes"' 'data-action="nav" data-view="settings"'; do
+for needle in 'app-top-safe' 'sidebarKeyState' 'sidebarKeyText' 'logoutBtn' 'sessionStorage' 'data-action="nav" data-view="overview"' 'data-action="nav" data-view="providers"' 'data-action="nav" data-view="models"' 'data-action="nav" data-view="integrations"' 'data-action="nav" data-view="settings"' 'Интеграции' 'integrationsContent'; do
   contains "index.html: $needle" "$INDEX" "$needle"
 done
+not_contains_file "index.html: нет старой вкладки Hermes" "$INDEX" 'data-view="hermes"'
 not_contains_file "index.html: нет полноэкранного логина" "$INDEX" 'loginScreen'
 not_contains_file "index.html: нет loginForm" "$INDEX" 'loginForm'
 contains "ui.js: детектор __BYOK_APP__" "$UIJS" 'window.__BYOK_APP__'
@@ -233,6 +241,25 @@ contains "ui.js: обработчик __byokStatusChanged" "$UIJS" 'window.__byo
 contains "ui.js: порт-форма ошибки" "$UIJS" 'function handlePortFixSubmit'
 contains "ui.js: порт в настройках" "$UIJS" 'function handlePortSettingsSubmit'
 contains "ui.js: офлайн-ошибка порта" "$UIJS" 'Порт должен быть целым числом от 1 до 65535.'
+contains "ui.js: каталог INTEGRATIONS" "$UIJS" 'const INTEGRATIONS = ['
+contains "ui.js: Hermes Agent первая" "$UIJS" "id: 'hermes', name: 'Hermes Agent'"
+contains "ui.js: OpenCode" "$UIJS" "name: 'OpenCode'"
+contains "ui.js: Open WebUI" "$UIJS" "name: 'Open WebUI'"
+contains "ui.js: Cherry Studio" "$UIJS" "name: 'Cherry Studio'"
+contains "ui.js: renderIntegrations" "$UIJS" 'function renderIntegrations'
+contains "ui.js: фильтр интеграций" "$UIJS" 'integration-filter'
+contains "ui.js: поиск интеграций" "$UIJS" 'integrationSearch'
+contains "ui.js: выбор модели интеграции" "$UIJS" 'integrationModelSelect'
+contains "ui.js: модалка подключения" "$UIJS" 'Подключить ${item.name}?'
+contains "ui.js: восстановление из бэкапа" "$UIJS" 'integration-restore'
+contains "ui.js: копирование полей" "$UIJS" 'integration-copy'
+contains "ui.js: bridge integrations.list" "$UIJS" "bridgeCall('integrations.list'"
+contains "ui.js: bridge integrations.preview" "$UIJS" "bridgeCall('integrations.preview'"
+contains "ui.js: bridge integrations.apply" "$UIJS" "bridgeCall('integrations.apply'"
+contains "ui.js: bridge integrations.restore" "$UIJS" "bridgeCall('integrations.restore'"
+contains "ui.js: Hermes sync сохранён" "$UIJS" '/api/hermes/sync'
+not_contains_file "ui.js: Claude Code не добавлен" "$UIJS" 'Claude Code'
+not_contains_file "ui.js: Codex CLI не добавлен" "$UIJS" 'Codex CLI'
 not_contains_file "ui.js: нет полноэкранного showLogin" "$UIJS" 'function showLogin'
 not_contains_file "ui.js: нет completeLogin" "$UIJS" 'function completeLogin'
 contains "ui.css: --app-top-safe" "$UICSS" '--app-top-safe: 0px'
@@ -249,12 +276,12 @@ contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
 contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
 
 # --- Версии ---
-check "Info.plist: версия 0.6.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.6.0'"
-check "Info.plist: build 6" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '6'"
-check "project.yml: MARKETING_VERSION 0.6.0" bash -c "grep -q 'MARKETING_VERSION: \"0.6.0\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 6" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"6\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.6.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.6.0' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.6.0" bash -c "grep -q '^VERSION=\"0.6.0\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.7.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.7.0'"
+check "Info.plist: build 7" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '7'"
+check "project.yml: MARKETING_VERSION 0.7.0" bash -c "grep -q 'MARKETING_VERSION: \"0.7.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 7" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"7\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.7.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.7.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.7.0" bash -c "grep -q '^VERSION=\"0.7.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'
@@ -292,6 +319,9 @@ if xcrun swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos1
   "$SRC_DIR/ThemeSync.swift" \
   "$SRC_DIR/AppState.swift" \
   "$SRC_DIR/LocalUISchemeHandler.swift" \
+  "$SRC_DIR/IntegrationFormats.swift" \
+  "$SRC_DIR/IntegrationWriter.swift" \
+  "$SRC_DIR/IntegrationBuilders.swift" \
   "$SRC_DIR/AppBridge.swift" \
   "$BRIDGE_TEST" -o "$TMP_DIR/app-bridge-test" >"$TMP_DIR/bridge-compile.log" 2>&1; then
   pass "AppBridgeSelfTest компилируется"

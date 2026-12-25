@@ -1,7 +1,7 @@
-# BYOK Dock для macOS (v0.6.0)
+# BYOK Dock для macOS (v0.7.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
-локальным веб-UI из бандла (`byokdock://app/`, v0.6.0) + **встроенный
+локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
 Node-сервер** и JS-мост `byokdock`. Это не Electron: оболочка лёгкая, а Node и
 файлы сервера лежат внутри `.app`, поэтому установленный Node.js пользователю не
 нужен. Нативной шапки и окна настроек больше нет: веб-UI — единственное рабочее
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.6.0` (встроенный сервер не менялся — `0.3.0`)
+- Версия приложения: `0.7.0` (build 7; встроенный сервер не менялся — `0.3.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.6.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.7.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -38,11 +38,15 @@ macos/
     RemoteProfile.swift     # профиль SSH (alias/manual), ServerMode, UserDefaults
     SSHCommandBuilder.swift # argv ssh, валидация, экранирование, remote-скрипты, ошибки
     RemoteServerController.swift # удалённый сервер: проверка, serve в фоне, туннель, health
+    IntegrationFormats.swift # JSONC/YAML/Bash-хелперы, формат планов интеграций
+    IntegrationWriter.swift # allowlist 11 auto, пути HOME, бэкапы 0600, атомарная запись, restore
+    IntegrationBuilders.swift # writer-ы OpenCode/Aider/Goose/Crush/Qwen/Continue/Cline/Roo/Kilo/LibreChat
     WindowAccessor.swift    # доступ к NSWindow из SwiftUI
   Tests/
     NativeThemeSelfTest.swift # Swift self-тесты палитры, контраста, геометрии, JS-моста
     RemoteSelfTest.swift    # Swift self-тесты SSH-режима с фейковым ssh
-    AppBridgeSelfTest.swift # Swift self-тесты моста, локальной схемы, офлайн-состояний
+    AppBridgeSelfTest.swift # Swift self-тесты моста, локальной схемы, офлайн-состояний, integrations.*
+    IntegrationSelfTest.swift # Swift self-тесты 10 auto-писателей на временном HOME
   Resources/
     AppIcon.icns            # иконка (генерируется scripts/make-macos-icon.swift)
 scripts/
@@ -50,6 +54,7 @@ scripts/
   build-macos.sh            # staging → xcodegen → xcodebuild → codesign → проверки → /Applications
   verify-macos-bundle.sh    # 44 проверки бандла (plutil/codesign/otool/ресурсы)
   test-macos-ui.sh          # структурные проверки + NativeThemeSelfTest + AppBridgeSelfTest
+  test-macos-integrations.sh # структурные проверки + IntegrationSelfTest (временный HOME)
   test-macos-remote.sh      # структурные проверки SSH-режима + RemoteSelfTest (фейковый ssh)
   make-macos-icon.swift     # генератор иконки 1024×1024
 ```
@@ -498,5 +503,22 @@ GUI не запускался, `.app` не открывался, Keychain и р�
   пересобрать staging (`stage-runtime.sh` подпишет Node ad-hoc только если
   официальная подпись недействительна).
 - Blocker’ов сборки/подписи/ATS не возникло: 44 проверки бандла пройдены для
-  `macos/build/BYOK Dock.app` (v0.6.0); установка в `/Applications` не
+  `macos/build/BYOK Dock.app` (v0.7.0); установка в `/Applications` не
   выполнялась (координатор).
+
+## Интеграции v0.7.0
+
+В разделе «Интеграции» 18 карточек: 11 auto (Hermes Agent, OpenCode, Aider,
+Goose, Crush, Qwen Code, Continue, Cline, Roo Code, Kilo Code, LibreChat) и 7
+copy (OpenHands, Open WebUI, LobeChat, Msty, Jan, Chatbox, Cherry Studio).
+Auto пишут конфиги через `IntegrationWriter` с бэкапом `*.byokdock.bak-…`
+(0600), маркером `BYOK_DOCK`, идемпотентностью, откатом при ошибке и
+восстановлением из последнего бэкапа; Cline/Roo/Kilo/Goose — экспериментальные
+с fallback в копирование при несовпадении схемы. Пути только от HOME по
+allowlist id, symlink за пределы HOME запрещён. Мост дополнен командами
+`integrations.list/preview/apply/restore/status` (только локальный UI:
+`byokdock://app` или `file`-origin `index.html` из public бандла); браузер/LAN
+их не имеют. Ключ не логируется и не возвращается в ответах. Подробности:
+`docs/v0.7.0.md`, `docs/security.md`. Проверки: `scripts/test-macos-integrations.sh`
+(349 проверок на временном HOME), `scripts/test-macos-ui.sh` (248 PASS),
+`xcodebuild Release` без Swift-предупреждений, `verify-macos-bundle.sh` (44 PASS).

@@ -1,5 +1,57 @@
 # Changelog
 
+## v0.7.0
+
+**Раздел «Интеграции»: 18 сервисов.** Вкладка «Hermes» заменена на
+**«Интеграции»** (hash `#hermes` перенаправляется на `#integrations`); Hermes
+Agent — первая карточка, существующий `hermes-sync` и `/api/hermes/*`
+сохранены. Добавлены **11 auto-карточек** (Hermes Agent, OpenCode, Aider,
+Goose, Crush, Qwen Code, Continue, Cline, Roo Code, Kilo Code, LibreChat) и
+**7 copy-карточек** (OpenHands, Open WebUI, LobeChat, Msty, Jan, Chatbox,
+Cherry Studio). Claude Code и Codex CLI в v0.7.0 не входят. API `/v1`,
+провайдеры/модели/настройки и SSH не менялись.
+
+Автонастройка вынесена в Swift `IntegrationWriter` (`IntegrationFormats.swift`,
+`IntegrationWriter.swift`, `IntegrationBuilders.swift`): пути только от HOME по
+allowlist id, проверка `..`/symlink (выход за HOME запрещён), бэкап
+`*.byokdock.bak-YYYYMMDD-HHMMSS` с правами `0600`, маркер `BYOK_DOCK`
+(`# BYOK_DOCK_BEGIN/END` или JSON `_byokdock`), идемпотентность, атомарная
+запись с откатом транзакции, `restore` из последнего бэкапа, сохранение чужих
+записей и комментариев (JSONC surgical-патч, YAML/Bash/env-блоки). Crush
+проверяется `bash -n` на временной копии; для Goose ключ не пишется в YAML/JSON
+(используется `BYOKDOCK_API_KEY`); Cline/Roo/Kilo/Goose — экспериментальные auto
+с fallback в копирование при несовпадении версии/схемы (файл не изменяется).
+Ключ не логируется и не возвращается в ответах/ошибках, в preview маскируется.
+
+JS-мост `byokdock` дополнен командами `integrations.list`, `preview`, `apply`,
+`restore`, `status` (только локальный UI: `byokdock://app` или `file`-origin
+`index.html` из `Contents/Resources/app/public`; браузер/LAN — недоступны).
+Валидируются allowlist id, строки `id/alias/model/apiKey` и целый `port`;
+пути и shell-строки из JS не принимаются.
+
+Веб-UI: фильтры «Все/Авто/Копирование», поиск, сетка 18 карточек, выбор
+модели из `/api/models`, маска/показать/копировать byok-ключ, модалка
+подтверждения с путями/бэкапом/предупреждениями, статусы
+готово/нужен перезапуск/ошибка, восстановление из бэкапа; copy-карточки с base
+URL (включая корень для Cherry Studio и Host `/v1` + Path для Chatbox),
+моделью, ключом, JSON/env-сниппетами и предупреждениями Docker/LAN/plaintext/
+перезапуска. Без ключа/при остановленном сервере карточки видны, подключение
+требует сервер и ключ.
+
+Новые файлы: `macos/Sources/BYOKDock/IntegrationFormats.swift`,
+`IntegrationWriter.swift`, `IntegrationBuilders.swift`,
+`macos/Tests/IntegrationSelfTest.swift`, `scripts/test-macos-integrations.sh`,
+`docs/v0.7.0.md`. Изменены `AppBridge.swift` (команды, file-origin, версия),
+`AppBridgeSelfTest.swift`, `public/index.html`, `public/ui.js`, `public/ui.css`,
+`macos/project.yml`, `macos/Info.plist`, скрипты сборки/тестов,
+`test/ui.test.mjs`, README, `macos/README.md`, `docs/security.md`.
+Версия приложения — **0.7.0** (build 7); серверная часть не менялась
+(`0.3.0`, 78 Node-тестов). Проверки: `IntegrationSelfTest` — 349 PASS,
+`test-macos-ui.sh` — 248 PASS, `test-macos-remote.sh` — 192 PASS,
+`verify-macos-bundle.sh` — 44 PASS, `xcodebuild Release` — 0 Swift-warnings;
+GUI не запускался, реальные конфиги не затрагивались. Полный отчёт:
+[docs/v0.7.0.md](docs/v0.7.0.md).
+
 ## v0.6.0
 
 **Интерфейс отдельно от сервера, веб-UI — единственное рабочее окно
