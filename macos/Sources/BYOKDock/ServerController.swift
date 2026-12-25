@@ -73,6 +73,14 @@ final class ServerController: NSObject, ObservableObject {
     /// Есть ли разблокированный пароль в памяти (без раскрытия значения).
     var hasUnlockedPassword: Bool { unlockedPassword != nil }
 
+    /// Пароль vault только для локального stdio-runtime устройств (sync):
+    /// из памяти или Keychain. В LAN, веб-UI и журналы не передаётся.
+    func deviceSyncPassword() -> String? {
+        if let unlockedPassword { return unlockedPassword }
+        if passwordSavedInKeychain, let saved = keychain.readPassword() { return saved }
+        return nil
+    }
+
     /// В удалённом режиме локальный сервер не запускается (активен один сервер).
     private var isLocalMode: Bool { settings.mode == .local }
 

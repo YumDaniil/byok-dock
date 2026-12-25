@@ -1,6 +1,6 @@
 import Foundation
 
-// Self-тесты v0.8.0: белый список и валидация команд устройств в JS-мосте,
+// Self-тесты v0.9.0: белый список и валидация команд устройств в JS-мосте,
 // QR-код спаривания (CoreImage), маршрутизация device.* / team.* / remote.*
 // в AppBridge. Сеть и реальный runtime не используются: backend — фейковый.
 
@@ -83,13 +83,17 @@ struct DeviceSelfTest {
             "team.create", "team.rename", "team.role.set", "team.permission.set",
             "team.owner.transfer", "device.revoke",
             "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open",
+            "keys.create", "keys.personal.set", "keys.reveal", "keys.receive", "keys.settings.set",
+            "vote.start", "vote.cast", "vote.settings.set", "sync.now", "sync.resolve",
         ]
         for command in required {
             check(BridgeDeviceParser.allowedCommands.contains(command), "в allowlist: \(command)")
         }
         check(BridgeDeviceParser.allowedCommands.count == required.count, "allowlist без лишних команд")
+        check(!BridgeDeviceParser.allowedCommands.contains("vault.setPassword"), "vault.setPassword недоступен из JS-моста")
         check(BridgeDeviceParser.timeout(for: "device.pair") == 180, "таймаут спаривания 180с")
         check(BridgeDeviceParser.timeout(for: "remote.start") == 75, "таймаут запуска 75с")
+        check(BridgeDeviceParser.timeout(for: "sync.now") == 120, "таймаут синхронизации 120с")
         check(BridgeDeviceParser.timeout(for: "device.status") == 25, "обычный таймаут 25с")
         check(BridgeDeviceParser.validPermissions.count == 8, "8 прав v0.8")
     }
@@ -118,6 +122,22 @@ struct DeviceSelfTest {
             ["command": "remote.stop"],
             ["command": "remote.restart"],
             ["command": "remote.open"],
+            ["command": "keys.create", "type": "team", "label": "Общий"],
+            ["command": "keys.create", "type": "personal", "deviceId": deviceId],
+            ["command": "keys.create", "type": "personal"],
+            ["command": "keys.personal.set", "value": "byokdock_my_own_key_0123456789abcdef", "label": "Свой"],
+            ["command": "keys.reveal"],
+            ["command": "keys.reveal", "keyId": "key_0123456789abcdef"],
+            ["command": "keys.receive"],
+            ["command": "keys.settings.set", "personalRequired": false],
+            ["command": "keys.settings.set", "deviceId": deviceId, "exempt": true],
+            ["command": "vote.start", "keyKind": "provider", "keyId": "openai", "keyLabel": "OpenAI"],
+            ["command": "vote.start", "keyKind": "byok", "keyId": "key_0123456789abcdef", "durationHours": 2],
+            ["command": "vote.start", "keyKind": "provider", "keyId": "openai", "deadlineKind": "datetime", "deadlineAt": "2027-01-01T12:00:00.000Z"],
+            ["command": "vote.cast", "proposalId": "vote_0123456789abcdef", "choice": "yes"],
+            ["command": "vote.settings.set", "membersAllowed": true, "defaultDurationHours": 24],
+            ["command": "sync.now"],
+            ["command": "sync.resolve", "id": "provider:openai", "choice": "local"],
         ]
         for payload in validPayloads {
             do {
@@ -180,6 +200,23 @@ struct DeviceSelfTest {
             ["command": "device.revoke", "deviceId": deviceId, "force": true],
             ["command": "remote.start", "force": true],
             ["command": "remote.open", "url": "http://evil.test"],
+            ["command": "keys.create", "type": "root"],
+            ["command": "keys.create", "type": "team", "value": "byokdock_x"],
+            ["command": "keys.personal.set", "value": "not-a-key"],
+            ["command": "keys.personal.set", "value": "byokdock_short"],
+            ["command": "keys.reveal", "keyId": "bad"],
+            ["command": "keys.settings.set"],
+            ["command": "keys.settings.set", "deviceId": deviceId],
+            ["command": "vote.start", "keyKind": "root", "keyId": "x"],
+            ["command": "vote.start", "keyKind": "provider"],
+            ["command": "vote.start", "keyKind": "provider", "keyId": "x", "durationHours": 0],
+            ["command": "vote.cast", "proposalId": "bad", "choice": "yes"],
+            ["command": "vote.cast", "proposalId": "vote_0123456789abcdef", "choice": "maybe"],
+            ["command": "vote.settings.set"],
+            ["command": "vote.settings.set", "membersAllowed": "yes"],
+            ["command": "sync.resolve", "id": "provider:openai"],
+            ["command": "sync.resolve", "id": "provider:openai", "choice": "other"],
+            ["command": "vault.setPassword", "password": "secret"],
         ]
         for payload in badPayloads {
             do {

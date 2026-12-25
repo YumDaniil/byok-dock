@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.8.0:
+# Self-тесты оболочки v0.9.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,7 +34,7 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.8.0 (локальный UI + мост + интеграции + устройства)"
+echo "Структурные проверки оболочки v0.9.0 (локальный UI + мост + интеграции + устройства)"
 
 # --- Файлы оболочки ---
 for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
@@ -120,7 +120,7 @@ contains "AppBridge: open.browser только loopback" "$BRIDGE" 'ServerConfig
 not_contains_file "AppBridge: не возвращает token в ответе" "$BRIDGE" '"token": token'
 not_contains_file "AppBridge: не логирует пароль" "$BRIDGE" 'print('
 
-# --- Устройства и команда v0.8.0 ---
+# --- Устройства, BYOK-ключи и голосование v0.9.0 ---
 DEVICE_CTRL="$SRC_DIR/DeviceAgentController.swift"
 STATE="$SRC_DIR/AppState.swift"
 UIJS="$UI_DIR/ui.js"
@@ -136,7 +136,7 @@ contains "DeviceAgentController: BridgeQR CoreImage" "$DEVICE_CTRL" 'CIFilter(na
 contains "DeviceAgentController: device.pair поля" "$DEVICE_CTRL" 'case "device.pair":'
 contains "DeviceAgentController: team.role.set" "$DEVICE_CTRL" 'case "team.role.set":'
 contains "DeviceAgentController: team.owner.transfer" "$DEVICE_CTRL" 'case "team.owner.transfer":'
-contains "DeviceAgentController: remote.start/stop/restart/open" "$DEVICE_CTRL" 'case "device.status", "device.control.code", "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open":'
+contains "DeviceAgentController: remote.start/stop/restart/open + keys.receive/sync.now" "$DEVICE_CTRL" 'case "device.status", "device.control.code", "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open", "keys.receive", "sync.now":'
 check "есть DeviceAgentController.swift" test -f "$DEVICE_CTRL"
 contains "DeviceAgentController: runtime --stdio" "$DEVICE_CTRL" '"device", "runtime", "--stdio"'
 contains "DeviceAgentController: stdin JSON" "$DEVICE_CTRL" 'stdinHandle.write(contentsOf:'
@@ -157,6 +157,36 @@ contains "ui.js: bridgeCall device.pair" "$UIJS" "bridgeCall('device.pair'"
 contains "ui.js: bridgeCall remote через verb" "$UIJS" '`remote.${verb}`'
 contains "ui.css: .device-section" "$UICSS" '.device-section {'
 contains "ui.css: .pair-code" "$UICSS" '.pair-code {'
+# v0.9.0: BYOK-ключи, голосование, синхронизация vault
+contains "ui.js: карточка BYOK-ключей" "$UIJS" 'function deviceKeysCardHtml'
+contains "ui.js: карточка голосования" "$UIJS" 'function deviceVoteSettingsCardHtml'
+contains "ui.js: карточка синхронизации vault" "$UIJS" 'function deviceSyncCardHtml'
+contains "ui.js: оверлей голосования" "$UIJS" 'function renderVoteOverlay'
+contains "ui.js: экран «не можете удалить сами»" "$UIJS" 'Вы не можете удалить ключ сами'
+contains "ui.js: Да/Нет/Пропустить" "$UIJS" 'data-choice="skip"'
+contains "ui.js: bridgeCall keys.create" "$UIJS" "bridgeCall('keys.create'"
+contains "ui.js: bridgeCall vote.cast" "$UIJS" "bridgeCall('vote.cast'"
+contains "ui.js: bridgeCall vote.start" "$UIJS" "bridgeCall('vote.start'"
+contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
+contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
+not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
+contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
+contains "index.html: версия 0.9.0" "$UI_DIR/index.html" 'v0.9.0'
+contains "ui.css: .vote-overlay" "$UICSS" '.vote-overlay {'
+contains "ui.css: .vote-panel" "$UICSS" '.vote-panel {'
+contains "ui.css: .vote-actions" "$UICSS" '.vote-actions {'
+contains "ui.css: .key-row" "$UICSS" '.key-row,'
+contains "DeviceAgentController: keys.create поля" "$DEVICE_CTRL" 'case "keys.create":'
+contains "DeviceAgentController: keys.personal.set" "$DEVICE_CTRL" 'case "keys.personal.set":'
+contains "DeviceAgentController: keys.reveal" "$DEVICE_CTRL" 'case "keys.reveal":'
+contains "DeviceAgentController: keys.settings.set" "$DEVICE_CTRL" 'case "keys.settings.set":'
+contains "DeviceAgentController: vote.start" "$DEVICE_CTRL" 'case "vote.start":'
+contains "DeviceAgentController: vote.cast" "$DEVICE_CTRL" 'case "vote.cast":'
+contains "DeviceAgentController: vote.settings.set" "$DEVICE_CTRL" 'case "vote.settings.set":'
+contains "DeviceAgentController: sync.resolve" "$DEVICE_CTRL" 'case "sync.resolve":'
+contains "DeviceAgentController: sync.now timeout" "$DEVICE_CTRL" 'case "sync.now": return 120'
+contains "ServerController: пароль vault только локальному агенту" "$SRC_DIR/ServerController.swift" 'func deviceSyncPassword() -> String?'
+contains "DeviceAgentController: vault.setPassword в stdin runtime" "$DEVICE_CTRL" '"command": "vault.setPassword"'
 
 # --- WebView ---
 WEBVIEW="$SRC_DIR/WebView.swift"
@@ -314,12 +344,12 @@ contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
 contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
 
 # --- Версии ---
-check "Info.plist: версия 0.8.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.8.0'"
-check "Info.plist: build 8" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '8'"
-check "project.yml: MARKETING_VERSION 0.8.0" bash -c "grep -q 'MARKETING_VERSION: \"0.8.0\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 8" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"8\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.8.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.8.0' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.8.0" bash -c "grep -q '^VERSION=\"0.8.0\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.9.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.9.0'"
+check "Info.plist: build 9" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '9'"
+check "project.yml: MARKETING_VERSION 0.9.0" bash -c "grep -q 'MARKETING_VERSION: \"0.9.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 9" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"9\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.9.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.9.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.9.0" bash -c "grep -q '^VERSION=\"0.9.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'

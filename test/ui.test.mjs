@@ -166,10 +166,10 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.8.0');
+  assert.equal(summary.json.version, '0.9.0');
 });
 
-test('ui: HTML содержит основные экраны и элементы управления (v0.8.0, 18 интеграций + устройства)', () => {
+test('ui: HTML содержит основные экраны и элементы управления (v0.9.0, 18 интеграций + устройства)', () => {
   const html = files.html;
   for (const text of ['Обзор', 'Провайдеры', 'Модели', 'Интеграции', 'Настройки', 'Забыть ключ вкладки', 'app-top-safe']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
@@ -249,9 +249,50 @@ test('ui: HTML содержит основные экраны и элемент�
     '`remote.${verb}`',
     'Ожидаем подтверждения',
     'LAN-MVP',
+    /* v0.9.0: BYOK-ключи, голосование, оверлей, синхронизация */
+    'function deviceKeysCardHtml',
+    'function deviceVoteSettingsCardHtml',
+    'function deviceSyncCardHtml',
+    'function renderVoteOverlay',
+    'function openVoteScreen',
+    "bridgeCall('keys.create'",
+    "bridgeCall('keys.personal.set'",
+    "bridgeCall('keys.reveal'",
+    "bridgeCall('keys.receive'",
+    "bridgeCall('vote.cast'",
+    "bridgeCall('vote.start'",
+    "bridgeCall('vote.settings.set'",
+    "bridgeCall('sync.now'",
+    "bridgeCall('keys.settings.set'",
+    'data-action="vote-cast"',
+    'data-action="vote-request"',
+    'data-action="sync-now"',
+    'Вы не можете удалить ключ сами',
+    'Голосование за удаление',
+    'Синхронизация vault',
+    'BYOK-ключи',
+    'Показать ключ',
+    'Заменить мой ключ',
+    'Задать свой byokdock_-ключ',
+    'Требовать личный ключ при вступлении',
+    'Участники тоже голосуют',
+    'Удаление ключа',
   ]) {
     assert.ok(files.js.includes(text), `в ui.js нет: ${text}`);
   }
+  // Оверлей голосования — в index.html, кнопки Да/Нет/Пропустить строятся в ui.js.
+  assert.ok(files.html.includes('id="voteOverlay"'));
+  assert.ok(files.js.includes('data-choice="yes"') && files.js.includes('data-choice="no"') && files.js.includes('data-choice="skip"'));
+  assert.ok(files.js.includes('>Да</button>') && files.js.includes('>Нет</button>') && files.js.includes('>Пропустить</button>'));
+  // Нет утечек хешей/секретов в разметке и статике UI.
+  assert.ok(!files.js.includes('keyHash'));
+  assert.ok(!files.js.includes('keySalt'));
+  assert.ok(!files.html.includes('secretKey'));
+  // Вставляемые значения экранируются (оверлей и карточки используют esc()).
+  assert.match(files.js, /esc\(vote\.keyLabel \|\| vote\.keyId\)/);
+  assert.match(files.js, /esc\(record\.label\)/);
+  assert.match(files.js, /esc\(secretKey\)/);
+  assert.ok(!/innerHTML\s*=\s*[^;]*secretKey(?!\s*\))/.test(files.js));
   // 11 auto + 7 copy = 18 карточек; Hermes первая; Claude Code/Codex CLI вне v0.7.
   const autoCount = (files.js.match(/kind: 'auto'/g) || []).length;
   const copyCount = (files.js.match(/kind: 'copy'/g) || []).length;

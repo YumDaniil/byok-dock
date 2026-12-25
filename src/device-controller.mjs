@@ -14,7 +14,7 @@ import { TeamError, TeamStore, TEAM_LABELS } from './team.mjs';
 export class DeviceController extends EventEmitter {
   constructor({
     home,
-    version = '0.8.0',
+    version = '0.9.0',
     store = null,
     agentOptions = {},
     serverController = null,
@@ -35,6 +35,9 @@ export class DeviceController extends EventEmitter {
     this.agent.on('pairingPending', (pending) => this.emit('pairingPending', pending));
     this.agent.on('paired', (info) => this.emit('paired', info));
     this.agent.on('teamCleared', () => this.emit('teamCleared'));
+    for (const event of ['keysChanged', 'votesChanged', 'syncChanged', 'vaultChanged']) {
+      this.agent.on(event, (info) => this.emit(event, info));
+    }
   }
 
   _field(value, max = 48) {
@@ -71,7 +74,7 @@ export class DeviceController extends EventEmitter {
     if (!member || member.revokedAt || !member.pin || !member.address) return false;
     try {
       const session = this._session(deviceId);
-      await session.request('team.sync', { snapshot: this.store.buildTeamSyncPayload() }, { timeoutMs: 8000 });
+      await session.request('team.sync', { snapshot: this.agent.buildTeamSyncSnapshot() }, { timeoutMs: 8000 });
       return true;
     } catch (err) {
       this.logger(`team.sync ${deviceId}: ${err && err.code ? err.code : 'ошибка'}`);
@@ -88,6 +91,166 @@ export class DeviceController extends EventEmitter {
       result[member.deviceId] = await this.syncTeamToRemote(member.deviceId, { bestEffort: true });
     }
     return result;
+  }
+
+  async _pushToPeers(method, params, { timeoutMs = 8000 } = {}) {
+    const result = {};
+    const localId = this.store.ensureIdentity().deviceId;
+    for (const member of this.store.activeMembers()) {
+      if (member.deviceId === localId || !member.pin || !member.address) continue;
+      try {
+        const reply = await this._session(member.deviceId).request(method, params, { timeoutMs });
+        result[member.deviceId] = { ok: true, ...(reply && typeof reply === 'object' ? reply : {}) };
+      } catch (err) {
+        result[member.deviceId] = { ok: false, error: err && err.code ? err.code : 'ERROR' };
+      }
+    }
+    return result;
+  }
+
+  async syncKeysToAll() {
+    return this._pushToPeers('keys.sync', { snapshot: this.agent.keys.buildSyncPayload() });
+  }
+
+  /** Доставить ожидающие ключи конкретному устройству по каналу (владелец/keys.manage). */
+  async flushDeliveriesTo(deviceId) {
+    const items = this.agent.takeKeyDeliveries(deviceId);
+    if (!items.length) return 0;
+    try {
+      const res = await this._session(deviceId).request('keys.deliver.push', { deliveries: items }, { timeoutMs: 8000 });
+      return res && Number.isInteger(res.accepted) ? res.accepted : 0;
+    } catch {
+      for (const item of items) this.agent.queueKeyDelivery(deviceId, item);
+      return 0;
+    }
+  }
+
+  async syncVotesToAll() {
+    this.agent.sweep();
+    return this._pushToPeers('votes.sync', { snapshot: this.agent.votes.buildSyncPayload() });
+  }
+
+  async receiveKeysFromPeers() {
+    const localId = this.store.ensureIdentity().deviceId;
+    const errors = [];
+    let received = 0;
+    for (const member of this.store.activeMembers()) {
+      if (member.deviceId === localId || !member.pin || !member.address) continue;
+      const session = this._session(member.deviceId);
+      try {
+        const state = await session.request('keys.state', {}, { timeoutMs: 8000 });
+        this.agent.keys.applySync(state.snapshot, {
+          actorId: member.deviceId,
+          isVotePassed: (voteId, info) => this.agent.votes.isPassed(voteId, info),
+        });
+      } catch (err) {
+        errors.push(err && err.code ? err.code : 'KEYS_PULL_FAILED');
+      }
+      try {
+        const deliveries = await session.request('keys.deliver', {}, { timeoutMs: 8000 });
+        for (const item of Array.isArray(deliveries.deliveries) ? deliveries.deliveries : []) {
+          if (this.agent.keys.rememberDelivery(item, localId)) received += 1;
+        }
+      } catch (err) {
+        errors.push(err && err.code ? err.code : 'KEY_DELIVERY_FAILED');
+      }
+    }
+    return { received, errors };
+  }
+
+  /**
+   * Полная сверка с устройствами команды: состав/настройки, голосования,
+   * BYOK-ключи, доставка ключей и (при разблокированном vault) шифрованный sync.
+   */
+  async reconcileAll() {
+    const localId = this.store.ensureIdentity().deviceId;
+    const canManageTeam = Boolean(this.store.publicTeam().capabilities.canManageTeam);
+    const summary = { devices: {}, deliveries: 0 };
+    for (const member of this.store.activeMembers()) {
+      if (member.deviceId === localId || !member.pin || !member.address) continue;
+      const session = this._session(member.deviceId);
+      const peer = { deviceId: member.deviceId };
+      if (canManageTeam) {
+        try {
+          await session.request('team.sync', { snapshot: this.agent.buildTeamSyncSnapshot() }, { timeoutMs: 12_000 });
+          peer.team = true;
+        } catch (err) {
+          peer.teamError = err && err.code ? err.code : 'ERROR';
+        }
+      }
+      try {
+        const res = await session.request('votes.state', {}, { timeoutMs: 8000 });
+        this.agent.votes.applySync(res.snapshot, { actorId: member.deviceId });
+        this.agent.sweep();
+        peer.votesPulled = true;
+      } catch (err) {
+        peer.votesPullError = err && err.code ? err.code : 'ERROR';
+      }
+      try {
+        await session.request('votes.sync', { snapshot: this.agent.votes.buildSyncPayload() }, { timeoutMs: 8000 });
+        peer.votesPushed = true;
+      } catch (err) {
+        peer.votesPushError = err && err.code ? err.code : 'ERROR';
+      }
+      try {
+        const res = await session.request('keys.state', {}, { timeoutMs: 8000 });
+        this.agent.keys.applySync(res.snapshot, {
+          actorId: member.deviceId,
+          isVotePassed: (voteId, info) => this.agent.votes.isPassed(voteId, info),
+        });
+        peer.keysPulled = true;
+      } catch (err) {
+        peer.keysPullError = err && err.code ? err.code : 'ERROR';
+      }
+      try {
+        await session.request('keys.sync', { snapshot: this.agent.keys.buildSyncPayload() }, { timeoutMs: 8000 });
+        peer.keysPushed = true;
+      } catch (err) {
+        peer.keysPushError = err && err.code ? err.code : 'ERROR';
+      }
+      try {
+        peer.deliveriesPushed = await this.flushDeliveriesTo(member.deviceId);
+      } catch {
+        peer.deliveriesPushed = 0;
+      }
+      try {
+        const res = await session.request('keys.deliver', {}, { timeoutMs: 8000 });
+        const deliveries = Array.isArray(res.deliveries) ? res.deliveries : [];
+        for (const item of deliveries) {
+          if (this.agent.keys.rememberDelivery(item, localId)) summary.deliveries += 1;
+        }
+        peer.deliveries = deliveries.length;
+      } catch (err) {
+        peer.deliverError = err && err.code ? err.code : 'ERROR';
+      }
+      if (this.agent.sync.hasPassword()) {
+        try {
+          const res = await session.request('sync.pull', {}, { timeoutMs: 25_000 });
+          const sum = this.agent.sync.applyPackage(res.package, { actorId: member.deviceId });
+          peer.syncPulled = true;
+          peer.syncPull = {
+            added: sum.added.length,
+            updated: sum.updated.length,
+            conflicts: sum.conflicts.length,
+            deletions: sum.deletions.length,
+            ignoredDeletions: sum.ignoredDeletions.length,
+          };
+        } catch (err) {
+          peer.syncPullError = err && err.code ? err.code : 'ERROR';
+        }
+        try {
+          await session.request('sync.push', { package: this.agent.sync.exportPackage() }, { timeoutMs: 25_000 });
+          peer.syncPushed = true;
+        } catch (err) {
+          peer.syncPushError = err && err.code ? err.code : 'ERROR';
+        }
+      } else {
+        peer.syncSkipped = 'no-password';
+      }
+      summary.devices[member.deviceId] = peer;
+    }
+    this.agent.sweep();
+    return summary;
   }
 
   /** Обработка команды локального UI/моста (валидация — здесь и в TeamStore). */
@@ -226,6 +389,138 @@ export class DeviceController extends EventEmitter {
         const result = this.store.revokeDevice({ deviceId });
         if (!wasRemote) await this.syncTeamToAll();
         return { revoked: result.deviceId, wasRemote: result.wasRemote, team: this.store.publicTeam().team };
+      }
+
+      // MARK: v0.9 — BYOK-ключи, голосование, синхронизация
+
+      case 'keys.create': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const type = payload.type === 'personal' ? 'personal' : 'team';
+        const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
+        const deviceId = this._field(payload.deviceId, 64) || null;
+        const result = this.agent.keys.createKey({
+          type,
+          label,
+          deviceId: type === 'personal' ? deviceId : null,
+          actorId: localId,
+        });
+        if (type === 'personal' && deviceId && deviceId !== localId) {
+          this.agent.queueKeyDelivery(deviceId, {
+            keyId: result.record.id,
+            key: result.secretKey,
+            label: result.record.label,
+          });
+        }
+        await this.syncKeysToAll();
+        if (type === 'personal' && deviceId && deviceId !== localId) {
+          await this.flushDeliveriesTo(deviceId);
+        }
+        return { ok: true, key: result.record, secretKey: result.secretKey, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.personal.set': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const value = typeof payload.value === 'string' ? payload.value.trim() : '';
+        const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
+        const result = this.agent.keys.setPersonalKey({ value, label, actorId: localId });
+        await this.syncKeysToAll();
+        return { ok: true, key: result.record, secretKey: result.secretKey, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.reveal': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const keyId = this._field(payload.keyId, 64) || null;
+        const reveal = this.agent.keys.takeReveal(localId, keyId);
+        if (!reveal) throw new TeamError('Ключ уже показан или недоступен — задайте или замените свой ключ', 'KEY_NO_REVEAL');
+        return { ok: true, reveal };
+      }
+
+      case 'keys.receive': {
+        const received = await this.receiveKeysFromPeers();
+        return { ok: true, ...received, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.settings.set': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const personalRequired = typeof payload.personalRequired === 'boolean' ? payload.personalRequired : undefined;
+        const deviceId = this._field(payload.deviceId, 64) || null;
+        const exempt = typeof payload.exempt === 'boolean' ? payload.exempt : undefined;
+        if (personalRequired === undefined && !deviceId) {
+          throw new TeamError('Укажите personalRequired или deviceId+exempt', 'BAD_COMMAND');
+        }
+        this.store.updateKeySettings({ personalRequired, deviceId, exempt, actorId: localId });
+        await this.syncTeamToAll();
+        return { ok: true, team: this.store.publicTeam().team, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'vote.start': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const proposal = this.agent.votes.startProposal({
+          keyKind: payload.keyKind,
+          keyId: payload.keyId,
+          keyLabel: typeof payload.keyLabel === 'string' ? payload.keyLabel : null,
+          deadlineKind: payload.deadlineKind === 'datetime' ? 'datetime' : 'duration',
+          durationHours: typeof payload.durationHours === 'number' ? payload.durationHours : null,
+          deadlineAt: typeof payload.deadlineAt === 'string' ? payload.deadlineAt : null,
+          actorId: localId,
+        });
+        await this.syncVotesToAll();
+        return { ok: true, proposal, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'vote.cast': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const proposal = this.agent.votes.vote({
+          proposalId: String(payload.proposalId || ''),
+          choice: String(payload.choice || ''),
+          actorId: localId,
+        });
+        this.agent.sweep();
+        await this.syncVotesToAll();
+        return { ok: true, proposal, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'vote.settings.set': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const membersAllowed = typeof payload.membersAllowed === 'boolean' ? payload.membersAllowed : undefined;
+        const defaultDurationHours = typeof payload.defaultDurationHours === 'number' ? payload.defaultDurationHours : undefined;
+        if (membersAllowed === undefined && defaultDurationHours === undefined) {
+          throw new TeamError('Не указаны настройки голосования', 'BAD_COMMAND');
+        }
+        this.store.updateVoteSettings({ membersAllowed, defaultDurationHours, actorId: localId });
+        await this.syncTeamToAll();
+        return { ok: true, team: this.store.publicTeam().team, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'sync.now': {
+        const summary = await this.reconcileAll();
+        return { ok: true, summary, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'sync.resolve': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const caps = this.store.publicTeam().capabilities;
+        if (!caps.isOwner && !caps.canManageKeys) {
+          throw new TeamError('Недостаточно прав: требуется keys.manage или владелец', 'TEAM_FORBIDDEN');
+        }
+        const id = this._field(payload.id, 160);
+        const choice = payload.choice === 'remote' ? 'remote' : 'local';
+        if (!id) throw new TeamError('Не указан конфликт', 'BAD_COMMAND');
+        this.agent.sync.resolveConflict({ id, choice, actorId: localId });
+        return { ok: true, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'vault.setPassword': {
+        // Служебная команда локального stdio-runtime (не входит в мост JS):
+        // приложение передаёт пароль vault из Keychain/памяти для sync.
+        if (typeof payload.password !== 'string' || !payload.password) {
+          throw new TeamError('Пароль не может быть пустым', 'BAD_COMMAND');
+        }
+        if (payload.password.length > 4096 || /[\r\n\0]/.test(payload.password)) {
+          throw new TeamError('Некорректный пароль', 'BAD_COMMAND');
+        }
+        this.agent.setVaultPassword(payload.password);
+        return { ok: true };
       }
 
       case 'remote.status': {

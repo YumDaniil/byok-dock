@@ -111,6 +111,8 @@ export function createDockServer({
   fetchImpl,
   hermesHome = null,
   gatewayPort = DEFAULT_PORT,
+  getExtraAuthRecords = null,
+  canDeleteProviderDirectly = null,
 } = {}) {
   const rt = runtime || createRuntime({
     config: config || { providers: {} },
@@ -120,6 +122,15 @@ export function createDockServer({
   });
   const proxy = createProxy({ runtime: rt, fetchImpl, upstreamTimeoutMs, modelsTimeoutMs });
   const readAuth = typeof getAuthRecord === 'function' ? getAuthRecord : () => authRecord;
+  const readExtraAuth = () => {
+    if (typeof getExtraAuthRecords !== 'function') return [];
+    try {
+      const list = getExtraAuthRecords();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  };
   const hermesHomeFor = () => (typeof hermesHome === 'function' ? hermesHome() : hermesHome);
   const gatewayPortFor = () => {
     let value = gatewayPort;
@@ -173,11 +184,15 @@ export function createDockServer({
       record = null;
     }
 
-    /** Проверить Bearer-ключ хаба; вернуть сам ключ (нужен для .env в hermes-sync) или null. */
+    /** Проверить Bearer-ключ хаба (или командный/личный BYOK-ключ); вернуть ключ или null. */
     const authenticate = () => {
       const token = extractBearer(req.headers.authorization);
-      if (!token || !record || !verifyHubKey(token, record)) return null;
-      return token;
+      if (!token) return null;
+      if (record && verifyHubKey(token, record)) return token;
+      for (const extra of readExtraAuth()) {
+        if (extra && verifyHubKey(token, extra)) return token;
+      }
+      return null;
     };
 
     const requireAuth = () => {
@@ -244,6 +259,14 @@ export function createDockServer({
         } catch {
           throw new HttpError(400, 'Некорректный alias в пути', 'invalid_request_error');
         }
+        const directAllowed = typeof canDeleteProviderDirectly === 'function' ? Boolean(canDeleteProviderDirectly()) : true;
+        if (!directAllowed) {
+          throw new HttpError(
+            409,
+            'Удалить ключ без голосования нельзя: в команде удаление выполняется только через голосование устройств.',
+            'vote_required',
+          );
+        }
         const result = rt.removeProvider(alias);
         logCtx.alias = result.alias;
         sendJson(res, 200, { removed: result.alias });
@@ -302,7 +325,7 @@ export function createDockServer({
           hermesHome: hermesHomeFor(),
           prune: body.prune === true,
           hubKey: token,
-          verifyHubKey: (key) => verifyHubKey(key, record || rt.config),
+          verifyHubKey: (key) => (record && verifyHubKey(key, record)) || readExtraAuth().some((extra) => extra && verifyHubKey(key, extra)),
           port: gatewayPortFor(),
         });
         sendJson(res, 200, result);

@@ -1,5 +1,67 @@
 # Changelog
 
+## v0.9.0
+
+**Синхронизация vault, командные/личные BYOK-ключи и голосование за удаление.**
+Шифрованная синхронизация vault между спаренными устройствами по LAN-каналу
+v0.8 (TLS 1.3 + pin + Ed25519), без интернета: `sync-vault.json` хранит только
+версионируемые AES-256-GCM-blob’ы ключей провайдеров и метаданные; пароль vault
+не передаётся. По умолчанию sync включена у владельца, основных (`main`) и
+удалённого (`remote`), участнику выдаётся правом `keys.sync` (выдаёт владелец,
+а также `main`/`keys.manage`); без права RPC `sync.pull/push` отклоняются на
+агенте (`SYNC_DISABLED`). Офлайн-добавления объединяются (union), удаления без
+голосования не применяются, конфликты показываются и не перезаписывают
+локальный ключ молча (`sync.resolve`: local/remote). Отзыв устройства
+прекращает sync.
+
+**BYOK-ключи** (`team-keys.json`, scrypt-хеш+соль, открытое значение — один раз):
+неограниченно командных и личных; личный создаётся при вступлении, можно
+задать/заменить свой; обязательность личного ключа отключается для команды
+(`personalRequired:false`) или участников (`personalOptionalFor`); владелец /
+`main` / участник с `keys.manage` может создать ключ другому (доставка
+`keys.deliver.push`, показ `keys.reveal` один раз). Командные/личные ключи
+принимаются `serve` как Bearer наравне с ключом хаба. Число ключей не
+ограничено (лимиты — v0.10).
+
+**Голосование за удаление** изначальных ключей провайдеров и BYOK-ключей
+(`team-votes.json`): начать может любое устройство, включая участника;
+голосуют владелец и `main`, участники — при `vote.membersAllowed` или праве
+`vote.participate`; «Да/Нет/Пропустить», пропуск и неголосовавшие не
+учитываются; удаление только при `Да > Нет`, равенство/нет большинства → ключ
+остаётся. Окончание — таймер, дата/время или все проголосовали; по умолчанию
+24 ч с досрочным завершением. Офлайн-устройства получают голос при
+открытии/синхронизации, если срок не истёк. Голоса идемпотентны, права
+проверяются на агенте. Прямой `DELETE /api/providers/<alias>` в команде → HTTP
+409 `vote_required`. UI: оверлей голосования почти на всё окно приложения
+(не системное окно) с текстом и кнопками «Да / Нет / Пропустить»; экран «Вы не
+можете удалить ключ сами» с настройками голосования; карточки «BYOK-ключи»,
+«Голосование за удаление», «Синхронизация vault».
+
+**Права:** `keys.view`, `keys.edit`, `keys.manage`, `keys.sync`, `team.manage`,
+`vote.participate`; дефолт участника — без просмотра/редактирования изначальных
+ключей и без управления; владелец выдаёт/забирает любые права. **Мост:** +10
+команд (`keys.create`, `keys.personal.set`, `keys.reveal`, `keys.receive`,
+`keys.settings.set`, `vote.start`, `vote.cast`, `vote.settings.set`,
+`sync.now`, `sync.resolve`); `vault.setPassword` из JS-моста недоступен —
+пароль передаёт только `DeviceAgentController` в stdin runtime. Пароль и ключи
+не логируются, не возвращаются в статусах и не попадают в DOM/синхронизацию.
+
+Новые файлы: `src/team-keys.mjs`, `src/vote-store.mjs`, `src/sync-engine.mjs`,
+`test/v09-keys.test.mjs`, `test/v09-votes.test.mjs`, `test/v09-sync.test.mjs`,
+`test/v09-devices.test.mjs`, `test/v09-server.test.mjs`, `docs/v0.9.0.md`.
+Изменены `src/team.mjs`, `src/device-agent.mjs`, `src/device-controller.mjs`,
+`src/device-runtime.mjs`, `src/server.mjs`, `src/cli.mjs`, `public/ui.js`,
+`public/index.html`, `public/ui.css`, Swift (`DeviceAgentController`,
+`ServerController`, `AppBridge`), тесты, скрипты сборки. Версия — **0.9.0**
+(build 9). Тесты: `npm test` 114/114; `test-macos-devices.sh` 155+68 PASS;
+`test-macos-ui.sh` 310 PASS; `test-macos-remote.sh` 192 PASS;
+`test-macos-integrations.sh` 349+22 PASS; `xcodebuild Release` — успешно,
+Swift-компилятор без предупреждений; `verify-macos-bundle.sh` — 59 PASS для
+`macos/build/BYOK Dock.app` (0.9.0, build 9). Установка в `/Applications` не
+выполнялась. Ограничения: системные уведомления macOS не реализованы (только
+in-app оверлей), групп устройств нет, GUI-прогон на 2–3 устройствах не
+проводился. Подробности: [docs/v0.9.0.md](docs/v0.9.0.md).
+
 ## v0.8.0
 
 **Устройства и команда (LAN-MVP).** Удалённые устройства BYOK Dock в

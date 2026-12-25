@@ -5,7 +5,8 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$ROOT/macos/build/BYOK Dock.app}"
-EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.8.0}"
+EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.9.0}"
+EXPECTED_BUILD="${BYOKDOCK_BUILD:-9}"
 EXPECTED_BUNDLE_ID="ru.byokdock.app"
 EXPECTED_DISPLAY_NAME="BYOK Dock"
 EXPECTED_NODE_VERSION="v${BYOKDOCK_NODE_VERSION:-26.13.0}"
@@ -44,6 +45,10 @@ plist_value() {
 [ "$(plist_value CFBundleShortVersionString)" = "$EXPECTED_VERSION" ] \
   && pass "CFBundleShortVersionString = $EXPECTED_VERSION" \
   || fail "CFBundleShortVersionString = $(plist_value CFBundleShortVersionString) (ожидалось $EXPECTED_VERSION)"
+
+[ "$(plist_value CFBundleVersion)" = "$EXPECTED_BUILD" ] \
+  && pass "CFBundleVersion = $EXPECTED_BUILD" \
+  || fail "CFBundleVersion = $(plist_value CFBundleVersion) (ожидалось $EXPECTED_BUILD)"
 
 [ "$(plist_value CFBundleDisplayName)" = "$EXPECTED_DISPLAY_NAME" ] \
   && pass "CFBundleDisplayName = $EXPECTED_DISPLAY_NAME" \

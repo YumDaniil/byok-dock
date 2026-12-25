@@ -25,6 +25,8 @@ import {
   syncHermes,
 } from './hermes-sync.mjs';
 import { runDeviceCli } from './device-cli.mjs';
+import { TeamStore } from './team.mjs';
+import { readTeamKeyAuthRecords } from './team-keys.mjs';
 
 const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совместимый шлюз для ваших API-ключей
 
@@ -421,6 +423,15 @@ async function cmdProviderRemove(args) {
   if (!Object.hasOwn(config.providers, alias)) {
     throw new Error(`Провайдер «${alias}» не найден`);
   }
+  let activeTeam = null;
+  try {
+    activeTeam = new TeamStore({ home }).getTeam();
+  } catch {
+    activeTeam = null;
+  }
+  if (activeTeam && activeTeam.members && activeTeam.members.length > 0) {
+    throw new Error('Ключ провайдера в команде удаляется только через голосование устройств (раздел «Устройства и команда» в приложении).');
+  }
 
   const password = await getPassword(home);
   const data = readVaultFile(vaultPath(home), password);
@@ -575,8 +586,18 @@ async function cmdServe(args) {
     runtime,
     log,
     // Ключ хаба перечитывается из config.json, поэтому key reset действует
-    // сразу, без перезапуска сервера.
+    // сразу, без перезапуска сервера. Командные/личные BYOK-ключи читаются из
+    // team-keys.json при каждом запросе и принимаются наравне с ключом хаба.
     getAuthRecord: () => loadConfig(home),
+    getExtraAuthRecords: () => readTeamKeyAuthRecords(home),
+    canDeleteProviderDirectly: () => {
+      try {
+        const team = new TeamStore({ home }).getTeam();
+        return !(team && team.members && team.members.length > 0);
+      } catch {
+        return true;
+      }
+    },
     // Hermes-sync из веб-UI пишет base_url с текущим (фактическим) портом сервера.
     gatewayPort: () => actualPort,
   });

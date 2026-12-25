@@ -34,6 +34,16 @@ enum BridgeDeviceParser {
         "remote.stop",
         "remote.restart",
         "remote.open",
+        "keys.create",
+        "keys.personal.set",
+        "keys.reveal",
+        "keys.receive",
+        "keys.settings.set",
+        "vote.start",
+        "vote.cast",
+        "vote.settings.set",
+        "sync.now",
+        "sync.resolve",
     ]
 
     static let validRoles: Set<String> = ["main", "remote", "member"]
@@ -54,6 +64,8 @@ enum BridgeDeviceParser {
         switch command {
         case "device.pair": return 180
         case "remote.start", "remote.stop", "remote.restart": return 75
+        case "sync.now": return 120
+        case "keys.receive": return 60
         case "device.discover": return 20
         case "remote.open", "remote.status": return 20
         default: return 25
@@ -130,8 +142,31 @@ enum BridgeDeviceParser {
             return value
         }
 
+        func number(_ key: String, min: Double, max: Double, required: Bool = true) throws -> Double? {
+            guard let raw = payload[key], !(raw is NSNull) else {
+                if required { throw BridgeCommandError("Не указано поле \(key).") }
+                return nil
+            }
+            guard let value = raw as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else {
+                throw BridgeCommandError("Поле \(key) должно быть числом.")
+            }
+            let valueDouble = value.doubleValue
+            guard valueDouble.isFinite, valueDouble >= min, valueDouble <= max else {
+                throw BridgeCommandError("Поле \(key): число от \(min) до \(max).")
+            }
+            return valueDouble
+        }
+
+        func byokKeyId(_ key: String, required: Bool = true) throws -> String? {
+            guard let value = try string(key, maxLength: 64, required: required, allowSpaces: false) else { return nil }
+            guard value.range(of: "^key_[0-9a-f]{8,32}$", options: .regularExpression) != nil else {
+                throw BridgeCommandError("Некорректный идентификатор BYOK-ключа.")
+            }
+            return value
+        }
+
         switch command {
-        case "device.status", "device.control.code", "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open":
+        case "device.status", "device.control.code", "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open", "keys.receive", "sync.now":
             break
         case "device.name.set":
             params["name"] = try string("name", maxLength: 48)
@@ -192,6 +227,87 @@ enum BridgeDeviceParser {
             params["deviceId"] = try deviceId()
         case "device.revoke":
             params["deviceId"] = try deviceId()
+        case "keys.create":
+            let type = try string("type", maxLength: 16, allowSpaces: false) ?? ""
+            guard type == "team" || type == "personal" else {
+                throw BridgeCommandError("Тип ключа: team или personal.")
+            }
+            params["type"] = type
+            if let label = try string("label", maxLength: 48, required: false) { params["label"] = label }
+            if let target = try deviceId("deviceId", required: false) { params["deviceId"] = target }
+        case "keys.personal.set":
+            let value = try string("value", maxLength: 200, allowSpaces: false) ?? ""
+            guard value.range(of: "^byokdock_[A-Za-z0-9_-]{24,128}$", options: .regularExpression) != nil else {
+                throw BridgeCommandError("BYOK-ключ должен начинаться с byokdock_ и быть не короче 24 символов.")
+            }
+            params["value"] = value
+            if let label = try string("label", maxLength: 48, required: false) { params["label"] = label }
+        case "keys.reveal":
+            if let keyId = try byokKeyId("keyId", required: false) { params["keyId"] = keyId }
+        case "keys.settings.set":
+            var changed = false
+            if let required = try boolean("personalRequired", required: false) {
+                params["personalRequired"] = required
+                changed = true
+            }
+            if let target = try deviceId("deviceId", required: false) {
+                guard let exempt = try boolean("exempt", required: true) else {
+                    throw BridgeCommandError("Не указано поле exempt.")
+                }
+                params["deviceId"] = target
+                params["exempt"] = exempt
+                changed = true
+            }
+            guard changed else { throw BridgeCommandError("Не указаны настройки личного ключа.") }
+        case "vote.start":
+            let keyKind = try string("keyKind", maxLength: 16, allowSpaces: false) ?? ""
+            guard keyKind == "provider" || keyKind == "byok" else {
+                throw BridgeCommandError("Категория ключа: provider или byok.")
+            }
+            params["keyKind"] = keyKind
+            params["keyId"] = try string("keyId", maxLength: 128, allowSpaces: false)
+            if let label = try string("keyLabel", maxLength: 64, required: false) { params["keyLabel"] = label }
+            if let kind = try string("deadlineKind", maxLength: 16, required: false, allowSpaces: false) {
+                guard kind == "duration" || kind == "datetime" else {
+                    throw BridgeCommandError("Тип окончания голосования: duration или datetime.")
+                }
+                params["deadlineKind"] = kind
+            }
+            if let hours = try number("durationHours", min: 0.001, max: 876_000, required: false) { params["durationHours"] = hours }
+            if let at = try string("deadlineAt", maxLength: 40, required: false, allowSpaces: false) { params["deadlineAt"] = at }
+        case "vote.cast":
+            let proposalId = try string("proposalId", maxLength: 64, allowSpaces: false) ?? ""
+            guard proposalId.range(of: "^vote_[0-9a-f]{8,32}$", options: .regularExpression) != nil else {
+                throw BridgeCommandError("Некорректный идентификатор голосования.")
+            }
+            let choice = try string("choice", maxLength: 8, allowSpaces: false) ?? ""
+            guard ["yes", "no", "skip"].contains(choice) else {
+                throw BridgeCommandError("Голос: yes (Да), no (Нет) или skip (Пропустить).")
+            }
+            params["proposalId"] = proposalId
+            params["choice"] = choice
+        case "vote.settings.set":
+            var changed = false
+            if let members = try boolean("membersAllowed", required: false) {
+                params["membersAllowed"] = members
+                changed = true
+            }
+            if let hours = try number("defaultDurationHours", min: 0.001, max: 876_000, required: false) {
+                params["defaultDurationHours"] = hours
+                changed = true
+            }
+            guard changed else { throw BridgeCommandError("Не указаны настройки голосования.") }
+        case "sync.resolve":
+            let conflictId = try string("id", maxLength: 160, allowSpaces: false) ?? ""
+            guard conflictId.range(of: "^provider:[a-z0-9][a-z0-9_-]{0,31}$", options: .regularExpression) != nil else {
+                throw BridgeCommandError("Некорректный идентификатор конфликта.")
+            }
+            let choice = try string("choice", maxLength: 8, allowSpaces: false) ?? ""
+            guard choice == "local" || choice == "remote" else {
+                throw BridgeCommandError("Выбор конфликта: local или remote.")
+            }
+            params["id"] = conflictId
+            params["choice"] = choice
         default:
             throw BridgeCommandError("Неизвестная команда устройств.")
         }
@@ -312,6 +428,11 @@ final class DeviceAgentController: NSObject, ObservableObject {
         stdoutBuffer = ""
         isRunning = true
         lastError = nil
+        // Локальный агент получает пароль vault для шифрованной синхронизации
+        // (только stdin-канал своего процесса; пароль не логируется и не отдаётся в UI).
+        if let password = state?.server.deviceSyncPassword() {
+            writeLine(["command": "vault.setPassword", "password": password])
+        }
         return true
     }
 

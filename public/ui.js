@@ -191,7 +191,7 @@
     },
   ];
 
-  /* Устройства и команда v0.8.0: подписи ролей и прав (как в Node team.mjs). */
+  /* Устройства и команда v0.9.0: подписи ролей и прав (как в Node team.mjs). */
   const DEVICE_ROLE_LABELS = {
     owner: 'Устройство владельца',
     main: 'Основное устройство',
@@ -261,7 +261,7 @@
     integrationRestoreResults: {},
     integrationDisplayState: {},
     integrationModelChoice: {},
-    /* v0.8.0: устройства и команда (LAN) */
+    /* v0.9.0: устройства и команда (LAN) */
     deviceStatus: null,
     deviceStatusError: null,
     deviceBusy: {},
@@ -274,6 +274,14 @@
     pairDraft: null,
     devicePairError: null,
     deviceTimer: null,
+    /* v0.9.0: BYOK-ключи, голосование, синхронизация vault */
+    keyDraft: { label: '' },
+    keyPersonalDraft: { value: '', label: '' },
+    keyForDraft: { deviceId: '', label: '' },
+    voteDraft: null,
+    voteBusy: false,
+    syncBusy: false,
+    secretOnce: null,
   };
 
   class ApiError extends Error {
@@ -515,7 +523,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.8.0';
+    return '0.9.0';
   }
 
   function activePortNumber() {
@@ -1862,7 +1870,15 @@
     }
   }
 
-  function askDeleteProvider(alias) {
+  async function askDeleteProvider(alias) {
+    if (isApp) {
+      await refreshDeviceStatus();
+      const ds = state.deviceStatus;
+      if (ds && ds.team) {
+        openVoteScreen({ keyKind: 'provider', keyId: alias, keyLabel: alias });
+        return;
+      }
+    }
     openConfirm({
       title: `Удалить провайдера «${alias}»?`,
       bodyHtml: `<p>API key и запись будут удалены из локального хранилища. Это действие нельзя отменить.</p>
@@ -1880,6 +1896,11 @@
           await loadView(state.view, { silent: true });
         } catch (err) {
           if (err && err.status === 401) return;
+          // Сервер в команде отвечает vote_required: показываем экран голосования.
+          if (err && err.payload && err.payload.error && err.payload.error.type === 'vote_required') {
+            openVoteScreen({ keyKind: 'provider', keyId: alias, keyLabel: alias });
+            return;
+          }
           toast(err && err.message ? err.message : 'Не удалось удалить провайдера', 'error');
           await loadView(state.view, { silent: true });
         }
@@ -3192,9 +3213,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.8.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.9.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.8.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.9.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -3256,7 +3277,7 @@ hermes config set model.base_url ""</pre>`;
   }
 
   /* ------------------------------------------------------------------ */
-  /* Устройства и команда (v0.8.0, LAN-MVP)                             */
+  /* Устройства и команда (v0.9.0, LAN-MVP)                             */
   /* ------------------------------------------------------------------ */
 
   function deviceRemoteMember(ds) {
@@ -3304,6 +3325,7 @@ hermes config set model.base_url ""</pre>`;
       state.remoteDeviceStatus = null;
     }
     const after = JSON.stringify([state.deviceStatus, state.remoteDeviceStatus, state.deviceStatusError]);
+    renderVoteOverlay();
     if (force || before !== after) {
       const active = document.activeElement;
       const typing = active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
@@ -3318,8 +3340,9 @@ hermes config set model.base_url ""</pre>`;
 
   function startDevicePolling() {
     if (!isApp || state.deviceTimer) return;
+    // Опрос всегда: оверлей голосования должен появиться на любом экране приложения.
     state.deviceTimer = setInterval(() => {
-      if (state.view === 'settings' || state.view === 'overview') refreshDeviceStatus();
+      refreshDeviceStatus();
     }, 5000);
   }
 
@@ -3404,7 +3427,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.8.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.9.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -3628,10 +3651,381 @@ hermes config set model.base_url ""</pre>`;
     </div>`;
   }
 
+  /* ---------------------------- v0.9.0 ------------------------------ */
+  /* BYOK-ключи, голосование, синхронизация vault                      */
+
+  function formatVoteTime(iso) {
+    if (!iso) return '—';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '—';
+    try {
+      return date.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return date.toISOString();
+    }
+  }
+
+  function voteChoiceLabel(choice) {
+    if (choice === 'yes') return 'Да';
+    if (choice === 'no') return 'Нет';
+    return 'Пропустить';
+  }
+
+  function pendingVotes(ds) {
+    const votes = ds && ds.votes ? ds.votes : null;
+    return votes && Array.isArray(votes.pending) ? votes.pending : [];
+  }
+
+  /* Оверлей почти на всё окно приложения (не системное окно). */
+  function renderVoteOverlay() {
+    const el = $('voteOverlay');
+    if (!el) return;
+    const vote = isApp ? pendingVotes(state.deviceStatus)[0] || null : null;
+    if (!vote) {
+      el.hidden = true;
+      el.setAttribute('aria-hidden', 'true');
+      el.innerHTML = '';
+      return;
+    }
+    const pending = pendingVotes(state.deviceStatus);
+    const kindLabel = vote.keyKind === 'provider' ? 'изначальный ключ' : 'BYOK-ключ';
+    const membersText = state.deviceStatus && state.deviceStatus.votes && state.deviceStatus.votes.settings && state.deviceStatus.votes.settings.membersAllowed
+      ? ', а также участники (включено в настройках)'
+      : '';
+    const busy = state.voteBusy ? 'disabled' : '';
+    el.hidden = false;
+    el.setAttribute('aria-hidden', 'false');
+    el.innerHTML = `<div class="vote-panel">
+      <p class="eyebrow">Голосование команды${pending.length > 1 ? ` · ещё ${pending.length - 1}` : ''}</p>
+      <h2 class="vote-title" id="voteOverlayTitle">Удаление ключа</h2>
+      <p class="vote-lead">Устройство <strong>${esc(vote.initiatedByName || vote.initiatedBy || 'участник команды')}</strong> собирается удалить ${esc(kindLabel)} <strong>«${esc(vote.keyLabel || vote.keyId)}»</strong>.</p>
+      <p class="vote-text">Голосуют владелец и основные устройства${esc(membersText)}. Удаление пройдёт, только если «Да» строго больше «Нет»; «Пропустить» и не голосовавшие не учитываются. Голосование до <strong>${esc(formatVoteTime(vote.deadlineAt))}</strong>.</p>
+      <p class="vote-counts">Сейчас: Да ${esc(vote.votes ? vote.votes.yes : 0)} · Нет ${esc(vote.votes ? vote.votes.no : 0)} · Пропустить ${esc(vote.votes ? vote.votes.skip : 0)} · голосуют ${esc(vote.eligibleCount || 0)}</p>
+      <div class="vote-actions">
+        <button class="btn btn-danger" type="button" data-action="vote-cast" data-proposal-id="${esc(vote.id)}" data-choice="yes" ${busy}>Да</button>
+        <button class="btn" type="button" data-action="vote-cast" data-proposal-id="${esc(vote.id)}" data-choice="no" ${busy}>Нет</button>
+        <button class="btn btn-ghost" type="button" data-action="vote-cast" data-proposal-id="${esc(vote.id)}" data-choice="skip" ${busy}>Пропустить</button>
+      </div>
+      <p class="field-hint">Экран занимает почти всё окно приложения, пока голос не учтён. Настройки голосования — в «Настройки → Устройства и команда».</p>
+    </div>`;
+  }
+
+  function deviceKeysCardHtml(ds) {
+    const keys = ds.keys || {};
+    const caps = keys.capabilities || {};
+    const team = ds.team;
+    if (!team) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные</span></div>
+        <p class="card-text">Создайте команду, чтобы выпускать командные и личные BYOK-ключи. Личный ключ создаётся при вступлении устройства; обязательность можно отключить для команды или выбранных участников.</p>
+      </div>`;
+    }
+    const personal = keys.personal || {};
+    const records = Array.isArray(keys.records) ? keys.records : [];
+    const settings = keys.settings || { personalRequired: true, personalOptionalFor: [] };
+    const personalRecord = personal.record || null;
+    const activeMembers = team.members.filter((m) => !m.revoked && !m.isOwner);
+    const busy = state.deviceBusy.keys ? 'disabled' : '';
+    const personalStatus = personalRecord
+      ? `<strong>${esc(personalRecord.label)}</strong> <code>${esc(personalRecord.id)}</code>`
+      : (personal.required ? '<span class="badge badge--danger">обязателен</span> ещё не создан' : 'не обязателен для этого устройства');
+    const personalButtons = [
+      personal.revealAvailable ? `<button class="btn btn-small" type="button" data-action="keys-reveal" ${busy}>Показать ключ</button>` : '',
+      caps.canCreateSelf ? `<button class="btn btn-small" type="button" data-action="keys-create-self" ${busy}>Заменить мой ключ</button>` : '',
+    ].filter(Boolean).join('');
+    const rows = records.length
+      ? records.map((record) => {
+        const typeLabel = record.type === 'team' ? 'командный' : 'личный';
+        const target = record.type === 'personal'
+          ? (record.deviceName || record.deviceId || '—')
+          : 'все устройства команды';
+        const owner = record.isLocal ? ' · это устройство' : '';
+        return `<div class="key-row ${record.revoked ? 'is-revoked' : ''}">
+          <div class="key-info">
+            <strong>${esc(record.label)}</strong>
+            <span class="badge">${esc(typeLabel)}</span>
+            ${record.revoked ? '<span class="badge badge--prune">отозван</span>' : ''}
+            <div class="member-meta"><code>${esc(record.id)}</code> · ${esc(target)}${esc(owner)} · ${esc(record.createdByName || '—')} · ${esc(formatVoteTime(record.createdAt))}</div>
+          </div>
+          ${record.revoked ? '' : `<button class="btn btn-danger-ghost btn-small" type="button" data-action="vote-request" data-kind="byok" data-key-id="${esc(record.id)}" data-key-label="${esc(record.label)}" ${busy}>Удалить (голосование)</button>`}
+        </div>`;
+      }).join('')
+      : '<p class="field-hint">BYOK-ключей пока нет. Создайте командный ключ или личный ключ для устройства.</p>';
+    const teamForm = caps.canManageKeys
+      ? `<form id="keysTeamForm" class="inline-form device-team-form" novalidate>
+          <div class="field-block">
+            <label class="field" for="keysTeamLabel"><span>Командный ключ</span></label>
+            <input id="keysTeamLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="Например, Общий ключ команды">
+          </div>
+          <button class="btn btn-small" type="submit" ${busy}>Создать командный ключ</button>
+        </form>`
+      : '<p class="field-hint">Создавать командные ключи может владелец или устройство с правом <code>keys.manage</code>.</p>';
+    const forForm = caps.canCreateForOthers && activeMembers.length
+      ? `<form id="keysPersonalForForm" class="inline-form device-team-form" novalidate>
+          <div class="field-block">
+            <label class="field" for="keysPersonalForDevice"><span>Личный ключ другому устройству</span></label>
+            <select id="keysPersonalForDevice" class="select">
+              ${activeMembers.map((m) => `<option value="${esc(m.deviceId)}">${esc(m.name)} · ${esc(m.roleLabel || roleLabel(m.role))}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field-block">
+            <label class="field" for="keysPersonalForLabel"><span>Название</span></label>
+            <input id="keysPersonalForLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="необязательно">
+          </div>
+          <button class="btn btn-small" type="submit" ${busy}>Создать личный ключ другому</button>
+        </form>`
+      : '';
+    const settingsBlock = caps.canManageSettings
+      ? `<div class="keys-settings">
+          <label class="checkbox-row">
+            <input type="checkbox" id="keysPersonalRequired" ${settings.personalRequired ? 'checked' : ''} ${busy}>
+            <span>Требовать личный ключ при вступлении (для всей команды)</span>
+          </label>
+          ${activeMembers.length ? `<p class="field-hint">Не требовать личный ключ у выбранных устройств:</p>
+          <div class="perm-grid">${activeMembers.map((m) => `<label class="checkbox-row perm-row">
+            <input type="checkbox" data-key-exempt="${esc(m.deviceId)}" ${(settings.personalOptionalFor || []).includes(m.deviceId) ? 'checked' : ''} ${busy}>
+            <span>${esc(m.name)}</span>
+          </label>`).join('')}</div>` : ''}
+        </div>`
+      : `<p class="field-hint">Обязательность личного ключа: ${settings.personalRequired ? 'включена' : 'отключена для команды'}${(settings.personalOptionalFor || []).length ? ` · исключения: ${esc((settings.personalOptionalFor || []).length)}` : ''}.</p>`;
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные</span></div>
+      <p class="card-text">Командных и личных BYOK-ключей может быть сколько угодно. Личный ключ создаётся при вступлении, его можно заменить или задать свой. Значение нового ключа показывается один раз и не хранится на диске.</p>
+      <div class="key-personal">
+        <p class="card-text"><strong>Мой личный ключ:</strong> ${personalStatus}</p>
+        ${personalButtons ? `<div class="auth-actions">${personalButtons}</div>` : ''}
+        <form id="keysPersonalForm" class="inline-form device-team-form" novalidate>
+          <div class="field-block">
+            <label class="field" for="keysPersonalValue"><span>Задать свой byokdock_-ключ</span></label>
+            <input id="keysPersonalValue" class="input" type="password" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_...">
+          </div>
+          <div class="field-block">
+            <label class="field" for="keysPersonalLabel"><span>Название</span></label>
+            <input id="keysPersonalLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="необязательно">
+          </div>
+          <button class="btn btn-small" type="submit" ${busy}>Задать свой ключ</button>
+        </form>
+      </div>
+      <div class="key-list">${rows}</div>
+      ${teamForm}
+      ${forForm}
+      ${settingsBlock}
+      <p class="field-hint">Удаление BYOK-ключа, как и изначального ключа, возможно только через голосование устройств команды. Обязательного лимита у ключей нет.</p>
+    </div>`;
+  }
+
+  function deviceVoteSettingsCardHtml(ds) {
+    const team = ds.team;
+    if (!team) return '';
+    const votes = ds.votes || {};
+    const settings = votes.settings || { membersAllowed: false, defaultDurationHours: 24 };
+    const caps = ds.capabilities || {};
+    const open = Array.isArray(votes.open) ? votes.open : [];
+    const history = Array.isArray(votes.history) ? votes.history : [];
+    const busy = state.deviceBusy.votes ? 'disabled' : '';
+    const settingsForm = caps.canManageVoteSettings
+      ? `<form id="voteSettingsForm" class="inline-form device-team-form" novalidate>
+          <label class="checkbox-row">
+            <input type="checkbox" id="voteMembersAllowed" ${settings.membersAllowed ? 'checked' : ''} ${busy}>
+            <span>Участники тоже голосуют</span>
+          </label>
+          <div class="field-block">
+            <label class="field" for="voteDefaultHours"><span>Срок по умолчанию, часов</span></label>
+            <input id="voteDefaultHours" class="input" type="number" min="0.1" step="0.5" value="${esc(settings.defaultDurationHours)}" ${busy}>
+          </div>
+          <button class="btn btn-small" type="submit" ${busy}>Сохранить настройки</button>
+        </form>`
+      : `<p class="field-hint">Участники голосуют: ${settings.membersAllowed ? 'да' : 'нет'} · срок по умолчанию: ${esc(settings.defaultDurationHours)} ч. Менять может владелец или устройство с <code>team.manage</code>.</p>`;
+    const openHtml = open.length
+      ? open.map((p) => `<div class="vote-row">
+          <div class="vote-row-main">
+            <strong>${esc(p.keyLabel || p.keyId)}</strong>
+            <span class="badge">${p.keyKind === 'provider' ? 'изначальный' : 'BYOK'}</span>
+            <div class="member-meta">Начал: ${esc(p.initiatedByName || '—')} · до ${esc(formatVoteTime(p.deadlineAt))} · Да ${esc(p.votes.yes)} / Нет ${esc(p.votes.no)} / Пропустить ${esc(p.votes.skip)} из ${esc(p.eligibleCount)}</div>
+          </div>
+          ${p.canVote ? `<div class="vote-row-actions">
+            <button class="btn btn-danger btn-small" type="button" data-action="vote-cast" data-proposal-id="${esc(p.id)}" data-choice="yes" ${busy}>Да</button>
+            <button class="btn btn-small" type="button" data-action="vote-cast" data-proposal-id="${esc(p.id)}" data-choice="no" ${busy}>Нет</button>
+            <button class="btn btn-ghost btn-small" type="button" data-action="vote-cast" data-proposal-id="${esc(p.id)}" data-choice="skip" ${busy}>Пропустить</button>
+          </div>` : `<span class="badge">${p.myVote ? esc(voteChoiceLabel(p.myVote)) : 'ждём голоса'}</span>`}
+        </div>`).join('')
+      : '<p class="field-hint">Открытых голосований нет.</p>';
+    const historyHtml = history.length
+      ? history.slice(0, 8).map((p) => `<div class="vote-row is-closed">
+          <div class="vote-row-main">
+            <strong>${esc(p.keyLabel || p.keyId)}</strong>
+            <span class="badge ${p.status === 'passed' ? 'badge--prune' : 'badge--unchanged'}">${p.status === 'passed' ? 'удалён' : 'оставлен'}</span>
+            <div class="member-meta">Да ${esc(p.votes.yes)} · Нет ${esc(p.votes.no)} · Пропустить ${esc(p.votes.skip)} · ${esc(formatVoteTime(p.result ? p.result.decidedAt : p.deadlineAt))}</div>
+          </div>
+        </div>`).join('')
+      : '';
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Голосование за удаление</h3><span class="badge">только голосованием</span></div>
+      <p class="card-text">Удалить изначальный или BYOK-ключ без голосования нельзя. Начать может любое устройство команды, включая участника. Голосуют владелец и основные; участники — если включено в настройках или выдано право <code>vote.participate</code>. Удаление проходит, только если «Да» строго больше «Нет»; равенство оставляет ключ. «Пропустить» не учитывается.</p>
+      ${settingsForm}
+      <div class="vote-group"><p class="field-label">Открытые голосования</p>${openHtml}</div>
+      ${historyHtml ? `<div class="vote-group"><p class="field-label">История</p>${historyHtml}</div>` : ''}
+    </div>`;
+  }
+
+  function deviceSyncCardHtml(ds) {
+    const team = ds.team;
+    if (!team) return '';
+    const sync = ds.sync || {};
+    const status = sync.status || {};
+    const caps = ds.capabilities || {};
+    const enabled = sync.enabled === true;
+    const busy = state.syncBusy ? 'disabled' : '';
+    const records = Array.isArray(status.records) ? status.records : [];
+    const conflicts = Array.isArray(status.conflicts) ? status.conflicts : [];
+    const tombstones = Array.isArray(status.tombstones) ? status.tombstones : [];
+    const conflictsHtml = conflicts.length
+      ? conflicts.map((c) => `<div class="sync-conflict-row">
+          <div class="vote-row-main">
+            <strong>${esc(c.alias || c.id)}</strong>
+            <span class="badge badge--danger">конфликт</span>
+            <div class="member-meta">Причина: ${esc(c.reason)} · локальная версия ${esc(c.localVersion ?? '—')} · удалённая ${esc(c.remoteVersion ?? '—')} · ключи не перезаписаны молча</div>
+          </div>
+          ${caps.canManageKeys ? `<div class="vote-row-actions">
+            <button class="btn btn-small" type="button" data-action="sync-resolve" data-conflict-id="${esc(c.id)}" data-choice="local" ${busy}>Оставить локальную</button>
+            <button class="btn btn-small" type="button" data-action="sync-resolve" data-conflict-id="${esc(c.id)}" data-choice="remote" ${busy}>Применить удалённую</button>
+          </div>` : ''}
+        </div>`).join('')
+      : '';
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Синхронизация vault</h3><span class="badge ${enabled ? 'badge--success' : ''}">${enabled ? 'включена' : 'выключена'}</span></div>
+      <p class="card-text">Между спаренными устройствами передаётся только шифрованный blob vault и метаданные (версии, alias, хеши записей). Пароль vault не передаётся — на новом устройстве его вводят. По умолчанию синхронизация включена у владельца, основных и удалённого; участнику её выдаёт владелец или основной правом <code>keys.sync</code>. Офлайн-добавления объединяются, удаления — только через голосование.</p>
+      ${enabled ? '' : '<div class="callout callout--warning callout--spaced"><span class="callout-icon">' + ICONS.warning + '</span><div>На этом устройстве синхронизация vault выключена. Владелец или основное устройство может выдать право <code>keys.sync</code> в списке участников выше.</div></div>'}
+      <dl class="meta-list">
+        <div><dt>Vault</dt><dd>${sync.hasPassword ? 'разблокирован (пароль остаётся на устройстве)' : 'не разблокирован — пароль вводят на устройстве; обмен шифрованными blob’ами возможен'}</dd></div>
+        <div><dt>Записей ключей провайдеров</dt><dd>${esc(records.length)}${records.length ? ` · ${esc(records.map((r) => r.alias).join(', '))}` : ''}</dd></div>
+        <div><dt>Удалено по голосованию</dt><dd>${esc(tombstones.length)}</dd></div>
+        <div><dt>Последняя синхронизация</dt><dd>${esc(formatVoteTime(status.lastSyncAt))}</dd></div>
+        ${status.pendingDeletions && status.pendingDeletions.length ? `<div><dt>Ждут разблокировки vault</dt><dd>${esc(status.pendingDeletions.join(', '))}</dd></div>` : ''}
+      </dl>
+      ${conflictsHtml ? `<div class="vote-group"><p class="field-label">Конфликты (не перезаписано)</p>${conflictsHtml}</div>` : ''}
+      <div class="auth-actions">
+        <button class="btn btn-small" type="button" data-action="sync-now" ${busy}>${state.syncBusy ? 'Синхронизируем…' : 'Синхронизировать сейчас'}</button>
+        <button class="btn btn-ghost btn-small" type="button" data-action="keys-receive" ${busy}>Получить ключи</button>
+      </div>
+      <p class="field-hint">Прямое удаление ключей на сервере в команде отключено: удаление применяется только после прошедшего голосования. Участники без <code>keys.sync</code> не получают и не отдают vault.</p>
+    </div>`;
+  }
+
+  /* Экран «не можете удалить сами» с настройками голосования. */
+  function openVoteScreen({ keyKind, keyId, keyLabel }) {
+    const ds = state.deviceStatus || {};
+    const votes = ds.votes || {};
+    const settings = votes.settings || { membersAllowed: false, defaultDurationHours: 24 };
+    const caps = ds.capabilities || {};
+    const canManage = caps.canManageVoteSettings === true;
+    const kindText = keyKind === 'provider' ? 'изначальный ключ' : 'BYOK-ключ';
+    state.voteDraft = { keyKind, keyId, keyLabel, canManageVoteSettings: canManage };
+    const settingsHtml = canManage
+      ? `<div class="vote-screen-settings">
+          <p class="field-label">Настройки голосования</p>
+          <label class="checkbox-row">
+            <input type="checkbox" id="voteScreenMembers" ${settings.membersAllowed ? 'checked' : ''}>
+            <span>Участники тоже голосуют</span>
+          </label>
+          <div class="field-block">
+            <label class="field" for="voteScreenDefaultHours"><span>Срок по умолчанию, часов</span></label>
+            <input id="voteScreenDefaultHours" class="input" type="number" min="0.1" step="0.5" value="${esc(settings.defaultDurationHours)}">
+          </div>
+        </div>`
+      : `<p class="field-hint">Настройки голосования: участники ${settings.membersAllowed ? 'голосуют' : 'не голосуют'}, срок по умолчанию ${esc(settings.defaultDurationHours)} ч. Меняет владелец или устройство с правом <code>team.manage</code>.</p>`;
+    openConfirm({
+      title: 'Вы не можете удалить ключ сами',
+      bodyHtml: `<p class="vote-lead">Вы не можете удалить ${esc(kindText)} <strong>«${esc(keyLabel || keyId)}»</strong> сами — нужно голосование команды.</p>
+        <p class="vote-text">Начать голосование может любое устройство команды. Голосуют владелец и основные устройства; участники — если включено в настройках. «Да» строго больше «Нет» → ключ удаляется; равенство или отсутствие большинства → ключ остаётся. «Пропустить» не учитывается.</p>
+        <form id="voteStartForm" class="form-stack" novalidate>
+          <div class="device-form-row">
+            <div class="field-block">
+              <label class="field" for="voteDeadlineKind"><span>Окончание</span></label>
+              <select id="voteDeadlineKind" class="select">
+                <option value="duration">Через заданное время</option>
+                <option value="datetime">До даты и времени</option>
+              </select>
+            </div>
+            <div class="field-block">
+              <label class="field" for="voteDurationHours"><span>Длительность, часов</span></label>
+              <input id="voteDurationHours" class="input" type="number" min="0.1" step="0.5" value="${esc(settings.defaultDurationHours)}">
+            </div>
+            <div class="field-block" id="voteDeadlineAtBlock" hidden>
+              <label class="field" for="voteDeadlineAt"><span>Дата и время окончания</span></label>
+              <input id="voteDeadlineAt" class="input" type="datetime-local">
+            </div>
+          </div>
+          ${settingsHtml}
+        </form>
+        <p class="field-hint">Голосование по умолчанию длится 24 часа и завершается досрочно, когда проголосуют все. Офлайн-устройства получат голос при открытии приложения.</p>`,
+      confirmLabel: 'Начать голосование',
+      danger: true,
+      onConfirm: submitVoteStart,
+    });
+  }
+
+  async function submitVoteStart() {
+    const draft = state.voteDraft;
+    if (!draft) return;
+    const kindEl = $('voteDeadlineKind');
+    const hoursEl = $('voteDurationHours');
+    const atEl = $('voteDeadlineAt');
+    const deadlineKind = kindEl && kindEl.value === 'datetime' ? 'datetime' : 'duration';
+    const payload = { keyKind: draft.keyKind, keyId: draft.keyId, keyLabel: draft.keyLabel || draft.keyId, deadlineKind };
+    if (deadlineKind === 'duration') {
+      const hours = Number(hoursEl ? hoursEl.value : '');
+      if (!Number.isFinite(hours) || hours <= 0) throw new Error('Длительность голосования должна быть больше нуля (часов).');
+      payload.durationHours = hours;
+    } else {
+      const raw = atEl ? atEl.value : '';
+      if (!raw) throw new Error('Укажите дату и время окончания голосования.');
+      const date = new Date(raw);
+      if (Number.isNaN(date.getTime())) throw new Error('Некорректная дата окончания голосования.');
+      payload.deadlineAt = date.toISOString();
+    }
+    if (draft.canManageVoteSettings) {
+      const ds = state.deviceStatus || {};
+      const current = (ds.votes && ds.votes.settings) || { membersAllowed: false, defaultDurationHours: 24 };
+      const membersEl = $('voteScreenMembers');
+      const defaultEl = $('voteScreenDefaultHours');
+      const patch = {};
+      if (membersEl && Boolean(membersEl.checked) !== Boolean(current.membersAllowed)) {
+        patch.membersAllowed = Boolean(membersEl.checked);
+      }
+      const defHours = Number(defaultEl ? defaultEl.value : '');
+      if (Number.isFinite(defHours) && defHours > 0 && defHours !== Number(current.defaultDurationHours)) {
+        patch.defaultDurationHours = defHours;
+      }
+      if (Object.keys(patch).length) {
+        await bridgeCall('vote.settings.set', patch);
+      }
+    }
+    await bridgeCall('vote.start', payload);
+    state.voteDraft = null;
+    toast('Голосование начато. Устройства команды получат уведомление.', 'success');
+    await refreshDeviceStatus({ force: true });
+    renderVoteOverlay();
+  }
+
+  function showSecretOnce({ keyId = null, secretKey, label = '' }) {
+    if (!secretKey) return;
+    state.secretOnce = { keyId, secretKey, label };
+    openConfirm({
+      title: 'BYOK-ключ создан',
+      bodyHtml: `<p class="vote-lead">Ключ «${esc(label || 'BYOK')}» готов. Значение показывается <strong>один раз</strong> — скопируйте его сейчас.</p>
+        <div class="secret-once"><code id="createdKeyValue">${esc(secretKey)}</code></div>
+        <div class="auth-actions"><button class="btn btn-small" type="button" data-action="copy-created-key">Скопировать</button></div>
+        <p class="field-hint">На диск и в журналы открытое значение не записывается; другим устройствам передаётся только запись-хеш. После закрытия окна ключ можно только заменить.</p>`,
+      confirmLabel: 'Понятно',
+      onConfirm: null,
+    });
+  }
+
   function deviceSectionHtml() {
     if (!isApp) return '';
     if (state.deviceStatusError && !state.deviceStatus) {
-      return `<div class="section-head device-head"><div><p class="eyebrow">v0.8.0 · LAN</p><h2>Устройства и команда</h2></div></div>
+      return `<div class="section-head device-head"><div><p class="eyebrow">v0.9.0 · LAN</p><h2>Устройства и команда</h2></div></div>
         <div class="card card-pad">
           <div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(state.deviceStatusError)}</div></div>
           <div class="error-actions"><button class="btn btn-small" type="button" data-action="device-refresh">Повторить</button></div>
@@ -3639,12 +4033,12 @@ hermes config set model.base_url ""</pre>`;
     }
     const ds = state.deviceStatus;
     if (!ds || !ds.device) {
-      return `<div class="section-head device-head"><div><p class="eyebrow">v0.8.0 · LAN</p><h2>Устройства и команда</h2></div></div>
+      return `<div class="section-head device-head"><div><p class="eyebrow">v0.9.0 · LAN</p><h2>Устройства и команда</h2></div></div>
         <div class="card card-pad"><p class="muted">Загрузка модуля устройств…</p></div>`;
     }
     return `<div class="section-head device-head">
         <div>
-          <p class="eyebrow">v0.8.0 · LAN</p>
+          <p class="eyebrow">v0.9.0 · LAN</p>
           <h2>Устройства и команда</h2>
           <p class="section-sub">Спаривание по коду/QR, роли и права, запуск сервера на удалённом устройстве через защищённый канал.</p>
         </div>
@@ -3655,6 +4049,9 @@ hermes config set model.base_url ""</pre>`;
         ${deviceControlCardHtml(ds)}
         ${deviceDiscoverCardHtml(ds)}
         ${deviceTeamCardHtml(ds)}
+        ${deviceKeysCardHtml(ds)}
+        ${deviceVoteSettingsCardHtml(ds)}
+        ${deviceSyncCardHtml(ds)}
         ${deviceRemoteServerCardHtml(ds)}
       </div>`;
   }
@@ -3847,6 +4244,122 @@ hermes config set model.base_url ""</pre>`;
     });
   }
 
+  /* v0.9.0: действия BYOK-ключей, голосования и синхронизации */
+
+  async function castVoteFromUI(proposalId, choice) {
+    if (!proposalId || !choice || state.voteBusy) return;
+    state.voteBusy = true;
+    renderVoteOverlay();
+    try {
+      await bridgeCall('vote.cast', { proposalId, choice });
+      toast(choice === 'yes' ? 'Голос «Да» учтён' : choice === 'no' ? 'Голос «Нет» учтён' : 'Голос «Пропустить» учтён', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось проголосовать', 'error');
+    }
+    state.voteBusy = false;
+    await refreshDeviceStatus({ force: true });
+    renderVoteOverlay();
+  }
+
+  async function revealKeyFromUI(keyId) {
+    try {
+      const payload = keyId ? { keyId } : {};
+      const reply = await bridgeCall('keys.reveal', payload);
+      if (reply && reply.reveal) showSecretOnce(reply.reveal);
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Ключ уже недоступен для показа', 'error');
+    }
+  }
+
+  async function createKeyFromUI(payload) {
+    state.deviceBusy.keys = true;
+    if (state.view === 'settings') renderSettings();
+    let reply = null;
+    try {
+      reply = await bridgeCall('keys.create', payload);
+      if (reply && reply.secretKey) {
+        showSecretOnce({ keyId: reply.key ? reply.key.id : null, secretKey: reply.secretKey, label: reply.key ? reply.key.label : '' });
+      }
+      toast('Ключ создан', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось создать ключ', 'error');
+    }
+    state.deviceBusy.keys = false;
+    await refreshDeviceStatus({ force: true });
+    return reply;
+  }
+
+  async function handleKeysTeamSubmit(event) {
+    event.preventDefault();
+    const input = $('keysTeamLabel');
+    const label = String(input ? input.value : '').trim();
+    const reply = await createKeyFromUI({ type: 'team', label: label || null });
+    if (reply && label) state.keyDraft = { label: '' };
+  }
+
+  async function handleKeysPersonalSubmit(event) {
+    event.preventDefault();
+    const valueEl = $('keysPersonalValue');
+    const labelEl = $('keysPersonalLabel');
+    const value = String(valueEl ? valueEl.value : '').trim();
+    const label = String(labelEl ? labelEl.value : '').trim();
+    if (!value) {
+      toast('Введите byokdock_-ключ.', 'error');
+      if (valueEl) valueEl.focus();
+      return;
+    }
+    state.deviceBusy.keys = true;
+    try {
+      const reply = await bridgeCall('keys.personal.set', { value, label: label || null });
+      if (valueEl) valueEl.value = '';
+      if (labelEl) labelEl.value = '';
+      if (reply && reply.secretKey) {
+        showSecretOnce({ keyId: reply.key ? reply.key.id : null, secretKey: reply.secretKey, label: reply.key ? reply.key.label : '' });
+      }
+      toast('Личный ключ задан', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось задать ключ', 'error');
+    }
+    state.deviceBusy.keys = false;
+    await refreshDeviceStatus({ force: true });
+  }
+
+  async function handleKeysPersonalForSubmit(event) {
+    event.preventDefault();
+    const deviceEl = $('keysPersonalForDevice');
+    const labelEl = $('keysPersonalForLabel');
+    const deviceId = deviceEl ? deviceEl.value : '';
+    if (!deviceId) {
+      toast('Выберите устройство.', 'error');
+      return;
+    }
+    const label = String(labelEl ? labelEl.value : '').trim();
+    await createKeyFromUI({ type: 'personal', deviceId, label: label || null });
+  }
+
+  async function handleVoteSettingsSubmit(event) {
+    event.preventDefault();
+    const membersEl = $('voteMembersAllowed');
+    const hoursEl = $('voteDefaultHours');
+    const patch = {};
+    if (membersEl) patch.membersAllowed = Boolean(membersEl.checked);
+    const hours = Number(hoursEl ? hoursEl.value : '');
+    if (!Number.isFinite(hours) || hours <= 0) {
+      toast('Срок голосования должен быть больше нуля (часов).', 'error');
+      return;
+    }
+    patch.defaultDurationHours = hours;
+    state.deviceBusy.votes = true;
+    try {
+      await bridgeCall('vote.settings.set', patch);
+      toast('Настройки голосования сохранены', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось сохранить настройки', 'error');
+    }
+    state.deviceBusy.votes = false;
+    await refreshDeviceStatus({ force: true });
+  }
+
   function renderAppSettingsHtml(themePref, accentPref) {
     const s = state.appSettings;
     if (!s) {
@@ -3893,7 +4406,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.8.0')}
+          ${localityCardHtml('0.9.0')}
         </div>
       </div>`;
       return;
@@ -3902,7 +4415,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.8.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.9.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -4043,6 +4556,9 @@ hermes config set model.base_url ""</pre>`;
       backdrop.setAttribute('aria-hidden', 'true');
     }
     state.confirmAction = null;
+    state.secretOnce = null;
+    const bodyEl = $('modalBody');
+    if (bodyEl && bodyEl.querySelector('#createdKeyValue')) bodyEl.innerHTML = '';
   }
 
   async function handleModalConfirm() {
@@ -4537,6 +5053,51 @@ hermes config set model.base_url ""</pre>`;
         busyKey: 'remote',
         success: (reply) => (reply && reply.opened ? 'Интерфейс удалённого устройства открыт в браузере' : 'Прокси интерфейса готов'),
       });
+    } else if (action === 'vote-request') {
+      openVoteScreen({
+        keyKind: actionEl.dataset.kind === 'byok' ? 'byok' : 'provider',
+        keyId: actionEl.dataset.keyId || '',
+        keyLabel: actionEl.dataset.keyLabel || actionEl.dataset.keyId || '',
+      });
+    } else if (action === 'vote-cast') {
+      castVoteFromUI(actionEl.dataset.proposalId || '', actionEl.dataset.choice || '');
+    } else if (action === 'keys-reveal') {
+      revealKeyFromUI(actionEl.dataset.keyId || null);
+    } else if (action === 'keys-create-self') {
+      createKeyFromUI({ type: 'personal', label: 'Мой личный ключ' });
+    } else if (action === 'keys-receive') {
+      state.deviceBusy.keys = true;
+      if (state.view === 'settings') renderSettings();
+      bridgeCall('keys.receive', {}).then((reply) => {
+        const n = reply && Number.isInteger(reply.received) ? reply.received : 0;
+        toast(n > 0 ? `Получено ключей: ${n}` : 'Новых ключей для этого устройства нет', 'info');
+      }).catch((err) => {
+        toast(err && err.message ? err.message : 'Не удалось получить ключи', 'error');
+      }).finally(async () => {
+        state.deviceBusy.keys = false;
+        await refreshDeviceStatus({ force: true });
+      });
+    } else if (action === 'sync-now') {
+      if (state.syncBusy) return;
+      state.syncBusy = true;
+      if (state.view === 'settings') renderSettings();
+      bridgeCall('sync.now', {}).then((reply) => {
+        const devices = reply && reply.summary && reply.summary.devices ? Object.values(reply.summary.devices) : [];
+        const okCount = devices.filter((d) => d && (d.syncPushed || d.syncPulled || d.keysPulled || d.keysPushed)).length;
+        toast(devices.length ? `Синхронизация завершена · устройств: ${devices.length}, обмен: ${okCount}` : 'Других спаренных устройств нет', 'success');
+      }).catch((err) => {
+        toast(err && err.message ? err.message : 'Не удалось синхронизироваться', 'error');
+      }).finally(async () => {
+        state.syncBusy = false;
+        await refreshDeviceStatus({ force: true });
+      });
+    } else if (action === 'sync-resolve') {
+      const conflictId = actionEl.dataset.conflictId || '';
+      const choice = actionEl.dataset.choice === 'remote' ? 'remote' : 'local';
+      if (!conflictId) return;
+      runDeviceCommand('sync.resolve', { id: conflictId, choice }, { busyKey: 'keys', success: 'Конфликт разрешён' });
+    } else if (action === 'copy-created-key') {
+      copyText(state.secretOnce && state.secretOnce.secretKey ? state.secretOnce.secretKey : '', 'BYOK-ключ скопирован');
     } else if (action === 'modal-cancel') {
       closeModal();
     } else if (action === 'modal-confirm') {
@@ -4572,6 +5133,11 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'teamCreateForm') handleTeamCreateSubmit(event);
       else if (form.id === 'teamRenameForm') handleTeamRenameSubmit(event);
       else if (form.id === 'devicePairForm') handleDevicePairSubmit(event);
+      else if (form.id === 'keysTeamForm') handleKeysTeamSubmit(event);
+      else if (form.id === 'keysPersonalForm') handleKeysPersonalSubmit(event);
+      else if (form.id === 'keysPersonalForForm') handleKeysPersonalForSubmit(event);
+      else if (form.id === 'voteSettingsForm') handleVoteSettingsSubmit(event);
+      else if (form.id === 'voteStartForm') { event.preventDefault(); handleModalConfirm(); }
     });
 
     document.addEventListener('click', (event) => {
@@ -4606,7 +5172,31 @@ hermes config set model.base_url ""</pre>`;
         }
         return;
       }
+      if (target.dataset && target.dataset.keyExempt) {
+        const deviceId = target.dataset.keyExempt;
+        const exempt = Boolean(target.checked);
+        bridgeCall('keys.settings.set', { deviceId, exempt }).then(() => {
+          toast(exempt ? 'Личный ключ для устройства не обязателен' : 'Личный ключ снова обязателен', 'success');
+        }).catch((err) => {
+          toast(err && err.message ? err.message : 'Не удалось сохранить настройку', 'error');
+        }).finally(() => refreshDeviceStatus({ force: true }));
+        return;
+      }
       if (!target.id) return;
+      if (target.id === 'keysPersonalRequired') {
+        const personalRequired = Boolean(target.checked);
+        bridgeCall('keys.settings.set', { personalRequired }).then(() => {
+          toast(personalRequired ? 'Личный ключ обязателен для команды' : 'Обязательность личного ключа отключена', 'success');
+        }).catch((err) => {
+          toast(err && err.message ? err.message : 'Не удалось сохранить настройку', 'error');
+        }).finally(() => refreshDeviceStatus({ force: true }));
+        return;
+      }
+      if (target.id === 'voteDeadlineKind') {
+        const block = $('voteDeadlineAtBlock');
+        if (block) block.hidden = target.value !== 'datetime';
+        return;
+      }
       if (target.id === 'teamLabelSelect') {
         const draft = teamDraftValue();
         draft.label = target.value;

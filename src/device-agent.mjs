@@ -24,7 +24,10 @@ import {
 } from './device-channel.mjs';
 import { DiscoveryService, DISCOVERY_PORT } from './lan-discovery.mjs';
 import { PairingManager, PairingError } from './device-pairing.mjs';
-import { TeamStore, TEAM_SCHEMA_VERSION } from './team.mjs';
+import { TeamStore, TEAM_SCHEMA_VERSION, TeamError } from './team.mjs';
+import { TeamKeyStore } from './team-keys.mjs';
+import { VoteStore } from './vote-store.mjs';
+import { SyncEngine } from './sync-engine.mjs';
 import { isAllowedProxyMethod, isAllowedProxyPath } from './device-http-path.mjs';
 
 const DEFAULT_BIN = fileURLToPath(new URL('../bin/byokdock.mjs', import.meta.url));
@@ -220,7 +223,7 @@ export class DeviceAgent extends EventEmitter {
   constructor({
     home,
     store = null,
-    version = '0.8.0',
+    version = '0.9.0',
     lanPort = 8788,
     host = '0.0.0.0',
     discoveryPort = DISCOVERY_PORT,
@@ -235,6 +238,10 @@ export class DeviceAgent extends EventEmitter {
     pendingTtlMs,
     now = () => Date.now(),
     logger = () => {},
+    keys = null,
+    votes = null,
+    sync = null,
+    vaultPassword = null,
   } = {}) {
     if (!home) throw new Error('DeviceAgent: не задан каталог данных');
     super();
@@ -271,6 +278,18 @@ export class DeviceAgent extends EventEmitter {
     });
     this.pairing.on('pending', (pending) => this.emit('pairingPending', pending));
     this.pairing.on('paired', (info) => this.emit('paired', info));
+    this.keys = keys || new TeamKeyStore({ home, teamStore: this.store, now });
+    this.votes = votes || new VoteStore({ home, teamStore: this.store, now, logger });
+    this.sync = sync || new SyncEngine({
+      home,
+      teamStore: this.store,
+      password: vaultPassword || servePassword || null,
+      now,
+      logger,
+    });
+    this.votes.setDeletionHandler((proposal) => this._applyVoteDeletion(proposal));
+    this.sync.setVoteChecker((voteId, info) => this.votes.isPassed(voteId, info));
+    this.pendingKeyDeliveries = new Map();
     this.tlsServer = null;
     this.discovery = null;
     this._allowed = false;
@@ -491,6 +510,135 @@ export class DeviceAgent extends EventEmitter {
     return member;
   }
 
+  _requireAnyPermission(deviceId, permissions) {
+    const member = this.store.getMember(deviceId);
+    if (!member) throw new ChannelError('Устройство не входит в команду', 'FORBIDDEN');
+    if (member.revokedAt) throw new ChannelError('Устройство отозвано', 'FORBIDDEN');
+    if (!permissions.some((permission) => this.store.can(deviceId, permission))) {
+      throw new ChannelError(`Недостаточно прав: требуется одно из ${permissions.join(', ')}`, 'FORBIDDEN');
+    }
+    return member;
+  }
+
+  // MARK: v0.9 — ключи, голосование, синхронизация
+
+  _localDeviceId() {
+    return this.store.ensureIdentity().deviceId;
+  }
+
+  /** Удаление ключа применяется только после прошедшего голосования. */
+  _applyVoteDeletion(proposal) {
+    if (proposal.keyKind === 'byok') {
+      const record = this.keys.revokeByVote(proposal.keyId, proposal.id);
+      if (!record) throw new ChannelError('BYOK-ключ не найден', 'KEY_NOT_FOUND');
+      this.emit('keysChanged', { keyId: proposal.keyId });
+      return true;
+    }
+    if (proposal.keyKind === 'provider') {
+      this.sync.deleteProvider(proposal.keyId, { voteId: proposal.id, deletedBy: this._localDeviceId() });
+      this.emit('vaultChanged', { alias: proposal.keyId });
+      return true;
+    }
+    throw new ChannelError('Неизвестная категория ключа', 'VOTE_BAD_KIND');
+  }
+
+  setVaultPassword(password) {
+    const changed = this.sync.setPassword(password);
+    try {
+      this.sweep();
+    } catch {
+      // sweep требует команду — если её нет, просто ждём
+    }
+    return changed;
+  }
+
+  sweep() {
+    if (!this.store.getTeam()) return [];
+    const results = [];
+    try {
+      results.push(...this.votes.sweep());
+    } catch {
+      // ошибки отдельного голосования не должны ломать статус
+    }
+    try {
+      this.sync.sweep();
+    } catch {
+      // отложенные удаления повторим позже
+    }
+    return results;
+  }
+
+  _syncEnabledLocal() {
+    const team = this.store.getTeam();
+    if (!team) return false;
+    const localId = this._localDeviceId();
+    const local = team.members.find((m) => m.deviceId === localId);
+    if (!local || local.revokedAt) return false;
+    return this.store.can(localId, 'keys.sync');
+  }
+
+  /** Синхронизация разрешена только если она включена на обоих устройствах и у инициатора есть keys.sync. */
+  _requireSyncAllowed(actorId) {
+    const team = this.store.getTeam();
+    if (!team) throw new ChannelError('Команда ещё не создана', 'TEAM_NOT_FOUND');
+    if (!this._syncEnabledLocal()) {
+      throw new ChannelError('Синхронизация vault выключена на этом устройстве — нужно право keys.sync', 'SYNC_DISABLED');
+    }
+    this._requirePermission(actorId, 'keys.sync');
+    return team;
+  }
+
+  buildTeamSyncSnapshot() {
+    const snapshot = this.store.buildTeamSyncPayload();
+    snapshot.keys = this.keys.buildSyncPayload();
+    snapshot.votes = this.votes.buildSyncPayload();
+    return snapshot;
+  }
+
+  /** После спаривания/синка создать личный BYOK-ключ, если он обязателен. */
+  ensureLocalPersonalKey() {
+    const team = this.store.getTeam();
+    if (!team) return null;
+    try {
+      const result = this.keys.ensurePersonalKey(this._localDeviceId());
+      if (result && result.created) this.emit('keysChanged', { keyId: result.record ? result.record.id : null });
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  queueKeyDelivery(targetDeviceId, item) {
+    if (!targetDeviceId || !item || typeof item.keyId !== 'string' || typeof item.key !== 'string') return 0;
+    const list = this.pendingKeyDeliveries.get(targetDeviceId) || [];
+    list.push({ keyId: item.keyId, key: item.key, label: item.label || '' });
+    this.pendingKeyDeliveries.set(targetDeviceId, list.slice(-50));
+    return this.pendingKeyDeliveries.get(targetDeviceId).length;
+  }
+
+  takeKeyDeliveries(deviceId) {
+    const list = this.pendingKeyDeliveries.get(deviceId) || [];
+    this.pendingKeyDeliveries.delete(deviceId);
+    return list;
+  }
+
+  _applyTeamSyncParams(actorId, params) {
+    this.store.applyTeamSync(params.snapshot, { actorId });
+    let keysSummary = null;
+    let votesSummary = null;
+    if (params.keys) {
+      keysSummary = this.keys.applySync(params.keys, {
+        actorId,
+        isVotePassed: (voteId, info) => this.votes.isPassed(voteId, info),
+      });
+    }
+    if (params.votes) {
+      votesSummary = this.votes.applySync(params.votes, { actorId });
+    }
+    this.ensureLocalPersonalKey();
+    return { keysSummary, votesSummary };
+  }
+
   /**
    * Обработчик методов от аутентифицированного устройства. Права проверяются
    * здесь, на агенте, а не только в UI основного устройства.
@@ -518,9 +666,77 @@ export class DeviceAgent extends EventEmitter {
         const team = this.store.getTeam();
         if (!team) throw new ChannelError('Локальная команда не создана', 'TEAM_NOT_FOUND');
         // Права team.manage/owner проверяет applyTeamSync по актору.
-        this.store.applyTeamSync(params.snapshot, { actorId: deviceId });
+        this._applyTeamSyncParams(deviceId, params);
         this.emit('teamSynced', { by: deviceId });
         return { ok: true };
+      }
+      case 'votes.state':
+        return { snapshot: this.votes.buildSyncPayload() };
+      case 'votes.sync': {
+        const summary = this.votes.applySync(params.snapshot, { actorId: deviceId });
+        this.emit('votesChanged');
+        return { summary };
+      }
+      case 'vote.cast': {
+        const proposal = this.votes.vote({
+          proposalId: params.proposalId,
+          choice: params.choice,
+          actorId: deviceId,
+        });
+        this.emit('votesChanged');
+        return { proposal };
+      }
+      case 'vote.start': {
+        const proposal = this.votes.startProposal({
+          keyKind: params.keyKind,
+          keyId: params.keyId,
+          keyLabel: params.keyLabel,
+          deadlineKind: params.deadlineKind,
+          durationHours: params.durationHours,
+          deadlineAt: params.deadlineAt,
+          actorId: deviceId,
+        });
+        this.emit('votesChanged');
+        return { proposal };
+      }
+      case 'keys.state': {
+        // Список записей (хеши/метаданные) — только при keys.view/keys.sync/keys.manage.
+        if (this.store.getTeam()) this._requireAnyPermission(deviceId, ['keys.view', 'keys.sync', 'keys.manage']);
+        return { snapshot: this.keys.buildSyncPayload() };
+      }
+      case 'keys.sync': {
+        const summary = this.keys.applySync(params.snapshot, {
+          actorId: deviceId,
+          isVotePassed: (voteId, info) => this.votes.isPassed(voteId, info),
+        });
+        this.emit('keysChanged');
+        return { summary };
+      }
+      case 'keys.deliver': {
+        const deliveries = this.takeKeyDeliveries(deviceId);
+        return { deliveries };
+      }
+      case 'keys.deliver.push': {
+        // Доставку ключа другому устройству выполняет владелец/keys.manage.
+        this._requirePermission(deviceId, 'keys.manage');
+        const items = Array.isArray(params.deliveries) ? params.deliveries : [];
+        const localId = this._localDeviceId();
+        let accepted = 0;
+        for (const item of items.slice(0, 50)) {
+          if (this.keys.rememberDelivery(item, localId)) accepted += 1;
+        }
+        if (accepted > 0) this.emit('keysChanged', { delivered: accepted });
+        return { accepted };
+      }
+      case 'sync.pull': {
+        this._requireSyncAllowed(deviceId);
+        return { package: this.sync.exportPackage() };
+      }
+      case 'sync.push': {
+        this._requireSyncAllowed(deviceId);
+        const summary = this.sync.applyPackage(params.package, { actorId: deviceId });
+        this.emit('syncChanged');
+        return { summary };
       }
       case 'device.revoked': {
         const team = this.store.getTeam();
@@ -654,6 +870,18 @@ export class DeviceAgent extends EventEmitter {
   async getLocalStatus() {
     const info = await this.refreshPairing();
     const publicTeam = this.store.publicTeam();
+    const localId = this._localDeviceId();
+    if (publicTeam.team) {
+      this.sweep();
+      this.ensureLocalPersonalKey();
+    }
+    const keysState = publicTeam.team
+      ? this.keys.publicState({ deviceId: localId })
+      : { records: [], settings: { personalRequired: true, personalOptionalFor: [] }, personal: { record: null, required: false, exempt: false, active: false, revealAvailable: false, revealKeyId: null }, capabilities: { canViewKeys: false, canEditKeys: false, canManageKeys: false, canManageSettings: false, canCreateForOthers: false, canCreateSelf: false } };
+    const votesState = publicTeam.team
+      ? this.votes.publicState({ deviceId: localId })
+      : { settings: { membersAllowed: false, defaultDurationHours: 24 }, pending: [], open: [], history: [] };
+    const syncStatus = this.sync.publicStatus();
     return {
       ok: true,
       version: this.version,
@@ -664,6 +892,13 @@ export class DeviceAgent extends EventEmitter {
       },
       team: publicTeam.team,
       capabilities: publicTeam.capabilities,
+      keys: keysState,
+      votes: votesState,
+      sync: {
+        enabled: this._syncEnabledLocal(),
+        hasPassword: this.sync.hasPassword(),
+        status: syncStatus,
+      },
       control: {
         allowed: this._allowed,
         lanPort: this._allowed ? this.agentPort : this.lanPort,

@@ -59,7 +59,7 @@
           <span class="status-dot" id="sidebarDot"></span>
           <div class="gateway-text">
             <strong id="sidebarStatus">Проверяем шлюз</strong>
-            <span id="sidebarVersion">v0.8.0 · 127.0.0.1</span>
+            <span id="sidebarVersion">v0.9.0 · 127.0.0.1</span>
           </div>
         </div>
         <div class="sidebar-key" id="sidebarKeyState">
@@ -152,6 +152,9 @@
       </div>
     </form>
   </aside>
+
+  <!-- v0.9.0: оверлей голосования внутри окна приложения (не системное окно) -->
+  <div class="vote-overlay" id="voteOverlay" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="voteOverlayTitle"></div>
 
   <!-- Модалка подтверждения -->
   <div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">

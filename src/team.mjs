@@ -44,13 +44,72 @@ export const ROLE_LABELS = Object.freeze({
 
 export const TEAM_LABELS = Object.freeze(['связка', 'команда']);
 
-/** Права по умолчанию: участник не управляет сервером и не видит ключи. */
+/**
+ * Права по умолчанию: участник не управляет сервером, не видит ключи и не
+ * голосует. Основное и удалённое устройства по умолчанию получают
+ * синхронизацию vault (keys.sync), как требует v0.9.
+ */
 export const DEFAULT_PERMISSIONS = Object.freeze({
   owner: Object.freeze([...PERMISSIONS]),
-  main: Object.freeze(['server.control']),
-  remote: Object.freeze(['server.control']),
+  main: Object.freeze(['server.control', 'keys.sync']),
+  remote: Object.freeze(['server.control', 'keys.sync']),
   member: Object.freeze([]),
 });
+
+/** Настройки команды v0.9: обязательность личного ключа и правила голосования. */
+export const DEFAULT_TEAM_SETTINGS = Object.freeze({
+  key: Object.freeze({
+    personalRequired: true,
+    personalOptionalFor: Object.freeze([]),
+  }),
+  vote: Object.freeze({
+    membersAllowed: false,
+    defaultDurationHours: 24,
+  }),
+});
+
+export const MAX_VOTE_DURATION_HOURS = 100 * 365 * 24; // «даже 100 лет»
+
+function defaultTeamSettings() {
+  return {
+    key: { personalRequired: true, personalOptionalFor: [] },
+    vote: { membersAllowed: false, defaultDurationHours: 24 },
+  };
+}
+
+function normalizeKeySettings(raw, deviceIds = null) {
+  const base = defaultTeamSettings().key;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const personalRequired = typeof raw.personalRequired === 'boolean' ? raw.personalRequired : true;
+  const list = [];
+  if (Array.isArray(raw.personalOptionalFor)) {
+    for (const id of raw.personalOptionalFor) {
+      if (typeof id === 'string' && isValidDeviceId(id) && !list.includes(id)) {
+        if (deviceIds && !deviceIds.has(id)) continue;
+        list.push(id);
+      }
+      if (list.length >= 200) break;
+    }
+  }
+  return { personalRequired, personalOptionalFor: list };
+}
+
+function normalizeVoteSettings(raw) {
+  const base = defaultTeamSettings().vote;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const membersAllowed = raw.membersAllowed === true;
+  let hours = Number(raw.defaultDurationHours);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_VOTE_DURATION_HOURS) hours = base.defaultDurationHours;
+  return { membersAllowed, defaultDurationHours: hours };
+}
+
+function normalizeTeamSettings(raw, deviceIds = null) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    key: normalizeKeySettings(source.key, deviceIds),
+    vote: normalizeVoteSettings(source.vote),
+  };
+}
 
 export class TeamError extends Error {
   constructor(message, code = 'TEAM_ERROR') {
@@ -268,7 +327,10 @@ export class TeamStore {
         this._team = null;
         return null;
       }
-      this._team = parsed.team;
+      const team = parsed.team;
+      const ids = new Set(Array.isArray(team.members) ? team.members.map((m) => m.deviceId) : []);
+      team.settings = normalizeTeamSettings(team.settings, ids);
+      this._team = team;
       return this._team;
     } catch (err) {
       if (err && err.code === 'ENOENT') {
@@ -334,6 +396,87 @@ export class TeamStore {
     return perms.includes(permission);
   }
 
+  // MARK: Настройки команды (v0.9)
+
+  getSettings() {
+    const team = this._readTeam();
+    return team ? normalizeTeamSettings(team.settings) : defaultTeamSettings();
+  }
+
+  /** Право голоса: владелец и основные всегда; участники — по настройке или vote.participate. */
+  isVoteEligible(deviceId, team = null, settings = null) {
+    const t = team || this._readTeam();
+    if (!t) return false;
+    const member = t.members.find((m) => m.deviceId === deviceId);
+    if (!member || member.revokedAt) return false;
+    if (member.role === 'owner' || member.deviceId === t.ownerDeviceId || member.role === 'main') return true;
+    const s = settings || normalizeTeamSettings(t.settings);
+    if (member.role === 'member' && s.vote.membersAllowed) return true;
+    return validatePermissionsList(member.permissions || []).includes('vote.participate');
+  }
+
+  voteEligibleDeviceIds(team = null, settings = null) {
+    const t = team || this._readTeam();
+    if (!t) return [];
+    const s = settings || normalizeTeamSettings(t.settings);
+    return t.members.filter((m) => !m.revokedAt && this.isVoteEligible(m.deviceId, t, s)).map((m) => m.deviceId);
+  }
+
+  /** Обязательность личного ключа: для всей команды или для выбранных устройств. */
+  updateKeySettings({ personalRequired, personalOptionalFor, deviceId = null, exempt = null, actorId = null } = {}) {
+    const team = this._requireTeam();
+    const actor = this._actor(team, actorId);
+    const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
+    if (!isOwner && !this.can(actor.deviceId, 'keys.manage')) {
+      throw new TeamError('Недостаточно прав: требуется keys.manage или владелец', 'TEAM_FORBIDDEN');
+    }
+    const settings = normalizeTeamSettings(team.settings, new Set(team.members.map((m) => m.deviceId)));
+    if (personalRequired !== undefined) {
+      if (typeof personalRequired !== 'boolean') throw new TeamError('personalRequired должен быть true или false', 'TEAM_BAD_SETTINGS');
+      settings.key.personalRequired = personalRequired;
+    }
+    if (personalOptionalFor !== undefined) {
+      if (!Array.isArray(personalOptionalFor)) throw new TeamError('personalOptionalFor должен быть списком', 'TEAM_BAD_SETTINGS');
+      settings.key.personalOptionalFor = normalizeKeySettings({ personalOptionalFor }, new Set(team.members.map((m) => m.deviceId))).personalOptionalFor;
+    }
+    if (deviceId !== null && deviceId !== undefined) {
+      if (typeof exempt !== 'boolean') throw new TeamError('exempt должен быть true или false', 'TEAM_BAD_SETTINGS');
+      const target = this._findActive(team, deviceId);
+      const list = new Set(settings.key.personalOptionalFor);
+      if (exempt) list.add(target.deviceId);
+      else list.delete(target.deviceId);
+      settings.key.personalOptionalFor = [...list];
+    }
+    team.settings = settings;
+    this._writeTeam(team);
+    return clone(settings);
+  }
+
+  /** Настройки голосования: участвуют ли участники и длительность по умолчанию. */
+  updateVoteSettings({ membersAllowed, defaultDurationHours, actorId = null } = {}) {
+    const team = this._requireTeam();
+    const actor = this._actor(team, actorId);
+    const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
+    if (!isOwner && !(actor.permissions || []).includes('team.manage')) {
+      throw new TeamError('Недостаточно прав: требуется team.manage или владелец', 'TEAM_FORBIDDEN');
+    }
+    const settings = normalizeTeamSettings(team.settings, new Set(team.members.map((m) => m.deviceId)));
+    if (membersAllowed !== undefined) {
+      if (typeof membersAllowed !== 'boolean') throw new TeamError('membersAllowed должен быть true или false', 'TEAM_BAD_SETTINGS');
+      settings.vote.membersAllowed = membersAllowed;
+    }
+    if (defaultDurationHours !== undefined) {
+      const hours = Number(defaultDurationHours);
+      if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_VOTE_DURATION_HOURS) {
+        throw new TeamError('Длительность голосования: от 1 минуты до 100 лет (в часах)', 'TEAM_BAD_SETTINGS');
+      }
+      settings.vote.defaultDurationHours = hours;
+    }
+    team.settings = settings;
+    this._writeTeam(team);
+    return clone(settings);
+  }
+
   _actor(team, actorId) {
     const id = actorId || this.ensureIdentity().deviceId;
     const actor = team.members.find((m) => m.deviceId === id);
@@ -379,6 +522,7 @@ export class TeamStore {
       ownerDeviceId: device.deviceId,
       remoteDeviceId: null,
       permissions: [...PERMISSIONS],
+      settings: defaultTeamSettings(),
       createdAt: now,
       members: [local],
     };
@@ -447,13 +591,24 @@ export class TeamStore {
     return clone(target);
   }
 
-  /** Выдать/забрать право. Только владелец (он может повысить кого угодно). */
+  /**
+   * Выдать/забрать право. Владелец может всё. С v0.9 право keys.sync может
+   * выдавать также основное устройство, а права keys.* — устройство с keys.manage.
+   */
   setPermission({ deviceId, permission, enabled, actorId = null } = {}) {
     const team = this._requireTeam();
     const actor = this._actor(team, actorId);
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
-    if (!isOwner) throw new TeamError('Права выдаёт и забирает только владелец', 'TEAM_OWNER_ONLY');
     if (!PERMISSIONS.includes(permission)) throw new TeamError('Неизвестное право', 'TEAM_BAD_PERMISSION');
+    if (!isOwner) {
+      const actorPerms = validatePermissionsList(actor.permissions || []);
+      const hasKeysManage = actorPerms.includes('keys.manage');
+      const canGrantKeysSync = permission === 'keys.sync' && (actor.role === 'main' || hasKeysManage);
+      const canGrantKeys = hasKeysManage && permission.startsWith('keys.');
+      if (!canGrantKeysSync && !canGrantKeys) {
+        throw new TeamError('Права выдаёт и забирает только владелец (keys.sync — также основное устройство или keys.manage)', 'TEAM_OWNER_ONLY');
+      }
+    }
     const target = this._findActive(team, deviceId);
     if (target.role === 'owner' || target.deviceId === team.ownerDeviceId) {
       throw new TeamError('У владельца уже есть все права', 'TEAM_OWNER_ALL');
@@ -629,6 +784,7 @@ export class TeamStore {
         ownerDeviceId: ownerId,
         remoteDeviceId: remoteId,
         permissions: [...PERMISSIONS],
+        settings: defaultTeamSettings(),
         createdAt: teamInfo.createdAt || now,
         members: [
           baseMember(this.now, {
@@ -720,6 +876,7 @@ export class TeamStore {
       name: team.name,
       ownerDeviceId: team.ownerDeviceId,
       remoteDeviceId: team.remoteDeviceId,
+      settings: normalizeTeamSettings(team.settings),
       members: team.members.map((m) => ({
         deviceId: m.deviceId,
         name: m.name,
@@ -787,6 +944,9 @@ export class TeamStore {
     if (typeof snapshot.name === 'string' && snapshot.name.trim()) team.name = cleanName(snapshot.name);
     team.ownerDeviceId = snapshot.ownerDeviceId;
     team.remoteDeviceId = snapshot.remoteDeviceId || null;
+    if (snapshot.settings !== undefined) {
+      team.settings = normalizeTeamSettings(snapshot.settings, seen);
+    }
     const next = [];
     for (const m of incoming) {
       const existing = team.members.find((x) => x.deviceId === m.deviceId);
@@ -869,12 +1029,23 @@ export class TeamStore {
         schemaVersion: TEAM_SCHEMA_VERSION,
         device: { ...device, role: null, roleLabel: null, permissions: [], effectivePermissions: [], isOwner: false },
         team: null,
-        capabilities: { canManageTeam: false, canManageDevices: false, canManagePermissions: false, isOwner: false },
+        capabilities: {
+          canManageTeam: false,
+          canManageDevices: false,
+          canManagePermissions: false,
+          canViewKeys: false,
+          canEditKeys: false,
+          canManageKeys: false,
+          canSync: false,
+          canManageVoteSettings: false,
+          canVote: false,
+        },
       };
     }
     const local = team.members.find((m) => m.deviceId === device.deviceId) || null;
     const localPerms = this.effectivePermissions(device.deviceId);
     const isOwner = Boolean(local && (local.role === 'owner' || team.ownerDeviceId === device.deviceId));
+    const settings = normalizeTeamSettings(team.settings, new Set(team.members.map((m) => m.deviceId)));
     const members = team.members.map((m) => {
       const revoked = Boolean(m.revokedAt);
       const effective = revoked ? [] : (m.role === 'owner' || m.deviceId === team.ownerDeviceId ? [...PERMISSIONS] : [...(m.permissions || [])]);
@@ -917,6 +1088,7 @@ export class TeamStore {
         remoteDeviceId: team.remoteDeviceId || null,
         createdAt: team.createdAt,
         permissions: [...PERMISSIONS],
+        settings,
         members,
       },
       capabilities: {
@@ -925,6 +1097,12 @@ export class TeamStore {
         canManageDevices: isOwner || localPerms.includes('devices.manage'),
         canManagePermissions: isOwner,
         canControlServer: localPerms.includes('server.control'),
+        canViewKeys: isOwner || localPerms.includes('keys.view'),
+        canEditKeys: isOwner || localPerms.includes('keys.edit'),
+        canManageKeys: isOwner || localPerms.includes('keys.manage'),
+        canSync: localPerms.includes('keys.sync'),
+        canManageVoteSettings: isOwner || localPerms.includes('team.manage'),
+        canVote: this.isVoteEligible(device.deviceId, team, settings),
       },
     };
   }

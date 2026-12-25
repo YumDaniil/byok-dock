@@ -1,6 +1,6 @@
 import Foundation
 
-// Self-тесты v0.8.0: команда/роли/права/владелец на temp HOME через реальный
+// Self-тесты v0.9.0: команда/роли/права/владелец на temp HOME через реальный
 // Node-runtime (`byokdock device runtime --stdio`) — тот же путь, которым
 // пользуется macOS-приложение. Роли нескольких устройств и спаривание канала
 // проверяются Node-тестами (`npm test`: test/team.test.mjs, test/device.test.mjs).
@@ -204,7 +204,7 @@ struct TeamSelfTest {
 
         let status0 = client.send("device.status")
         check(status0["ok"] as? Bool == true, "device.status: ok")
-        checkEqual(status0["version"] as? String ?? "", "0.8.0", "версия runtime 0.8.0")
+        checkEqual(status0["version"] as? String ?? "", "0.9.0", "версия runtime 0.9.0")
         check(status0["team"] is NSNull || status0["team"] == nil, "команды ещё нет")
         check(status0["control"] is [String: Any], "control в статусе")
         let device = status0["device"] as? [String: Any] ?? [:]
@@ -271,6 +271,67 @@ struct TeamSelfTest {
         let discover = client.send("device.discover", ["timeoutMs": 300])
         check(discover["ok"] as? Bool == true, "device.discover: ok")
         check(discover["devices"] is [Any], "device.discover возвращает список")
+
+        // v0.9.0: BYOK-ключи, голосование, настройки, синхронизация.
+        let teamKey = client.send("keys.create", ["type": "team", "label": "Общий"])
+        check(teamKey["ok"] as? Bool == true, "keys.create team: ok")
+        let teamSecret = teamKey["secretKey"] as? String ?? ""
+        check(teamSecret.range(of: "^byokdock_", options: .regularExpression) != nil, "командный ключ формата byokdock_…")
+        let teamKeyRecord = teamKey["key"] as? [String: Any] ?? [:]
+        let teamKeyId = teamKeyRecord["id"] as? String ?? ""
+        check(teamKeyId.range(of: "^key_[0-9a-f]{16}$", options: .regularExpression) != nil, "id BYOK-ключа")
+        let personalKey = client.send("keys.create", ["type": "personal", "label": "Мой личный"])
+        check(personalKey["ok"] as? Bool == true, "keys.create personal: ok")
+        let personalSecret = personalKey["secretKey"] as? String ?? ""
+        let reveal = client.send("keys.reveal", ["keyId": (personalKey["key"] as? [String: Any] ?? [:])["id"] as? String ?? ""])
+        check(reveal["ok"] as? Bool == true, "keys.reveal: ключ показывается один раз")
+        check(((reveal["reveal"] as? [String: Any])?["secretKey"] as? String ?? "") == personalSecret, "reveal совпадает с созданным ключом")
+        let revealAgain = client.send("keys.reveal", ["keyId": (personalKey["key"] as? [String: Any] ?? [:])["id"] as? String ?? ""])
+        check(revealAgain["ok"] as? Bool == false && code(revealAgain) == "KEY_NO_REVEAL", "повторный reveal → KEY_NO_REVEAL")
+
+        let setPersonal = client.send("keys.personal.set", ["value": "byokdock_selftest_personal_0123456789abcdef", "label": "Свой"])
+        check(setPersonal["ok"] as? Bool == true, "keys.personal.set: ok")
+        let badPersonal = client.send("keys.personal.set", ["value": "not-a-key"])
+        check(badPersonal["ok"] as? Bool == false && code(badPersonal) == "KEY_BAD_VALUE", "некорректный BYOK-ключ отклонён")
+
+        let statusKeys = client.send("device.status")
+        let keysBlock = statusKeys["keys"] as? [String: Any] ?? [:]
+        let keyRecords = keysBlock["records"] as? [[String: Any]] ?? []
+        check(keyRecords.contains { ($0["id"] as? String) == teamKeyId && ($0["type"] as? String) == "team" }, "командный ключ в статусе")
+        let personalBlock = keysBlock["personal"] as? [String: Any] ?? [:]
+        check(personalBlock["active"] as? Bool == true, "личный ключ активен")
+        let statusText = String(describing: statusKeys)
+        check(!statusText.contains(teamSecret), "в статусе нет открытого командного ключа")
+        check(!statusText.contains("keyHash"), "в статусе нет хешей ключей")
+
+        let voteSettings = client.send("vote.settings.set", ["membersAllowed": true, "defaultDurationHours": 12])
+        check(voteSettings["ok"] as? Bool == true, "vote.settings.set: ok")
+        let voteStart = client.send("vote.start", ["keyKind": "byok", "keyId": teamKeyId, "keyLabel": "Общий"])
+        check(voteStart["ok"] as? Bool == true, "vote.start по BYOK-ключу: ok")
+        let proposal = voteStart["proposal"] as? [String: Any] ?? [:]
+        let proposalId = proposal["id"] as? String ?? ""
+        check(proposalId.range(of: "^vote_[0-9a-f]{16}$", options: .regularExpression) != nil, "id голосования")
+        let cast = client.send("vote.cast", ["proposalId": proposalId, "choice": "yes"])
+        check(cast["ok"] as? Bool == true, "vote.cast: ok")
+        let castProposal = cast["proposal"] as? [String: Any] ?? [:]
+        checkEqual(castProposal["status"] as? String ?? "", "passed", "голос владельца «Да» удаляет при одном голосе")
+        check(castProposal["applied"] as? Bool == true, "удаление применено")
+        let repeatCast = client.send("vote.cast", ["proposalId": proposalId, "choice": "yes"])
+        check(repeatCast["ok"] as? Bool == true, "повторный голос идемпотентен")
+        let statusAfterVote = client.send("device.status")
+        let votesBlock = statusAfterVote["votes"] as? [String: Any] ?? [:]
+        let history = votesBlock["history"] as? [[String: Any]] ?? []
+        check(history.contains { ($0["id"] as? String) == proposalId && ($0["status"] as? String) == "passed" }, "голосование в истории")
+        let keysAfterVote = (statusAfterVote["keys"] as? [String: Any])?["records"] as? [[String: Any]] ?? []
+        check(keysAfterVote.contains { ($0["id"] as? String) == teamKeyId && ($0["revoked"] as? Bool) == true }, "удалённый голосованием ключ отозван")
+
+        let keySettings = client.send("keys.settings.set", ["personalRequired": false])
+        check(keySettings["ok"] as? Bool == true, "keys.settings.set: ok")
+        let syncNow = client.send("sync.now", [:], timeout: 20)
+        check(syncNow["ok"] as? Bool == true, "sync.now: ok")
+        let syncStatus = (syncNow["status"] as? [String: Any])?["sync"] as? [String: Any] ?? [:]
+        check(syncStatus["enabled"] as? Bool == true, "синхронизация включена у владельца")
+        check(!String(describing: syncNow).contains("vaultPassword"), "sync.now не возвращает пароль")
 
         // Runtime не печатает приватный ключ устройства и не отдаёт секреты.
         if let data = FileManager.default.contents(atPath: (home as NSString).appendingPathComponent("device.json")),

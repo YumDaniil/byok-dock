@@ -122,6 +122,9 @@ export function startDeviceRuntime({ input = process.stdin, output = process.std
   });
   controller.on('paired', (info) => emitEvent({ event: 'pairing.paired', ...info }));
   controller.on('teamCleared', () => emitEvent({ event: 'team.cleared' }));
+  for (const [event, kind] of [['keysChanged', 'keys'], ['votesChanged', 'votes'], ['syncChanged', 'sync'], ['vaultChanged', 'vault']]) {
+    controller.on(event, () => emitEvent({ event: 'device.updated', kind }));
+  }
 
   const rl = readline.createInterface({ input, crlfDelay: Infinity });
   let closing = false;

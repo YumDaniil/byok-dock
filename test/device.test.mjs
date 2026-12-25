@@ -156,16 +156,16 @@ function freeUdpPort() {
 test('device discovery: пакеты без секретов, строгая валидация, поиск по loopback', async () => {
   const keys = generateDeviceKeys();
   const deviceId = deviceIdFromPublicKey(keys.publicKey);
-  const packet = encodeAnnouncement({ deviceId, name: 'Домашний сервер', version: '0.8.0', port: 8788, status: 'ready' });
+  const packet = encodeAnnouncement({ deviceId, name: 'Домашний сервер', version: '0.9.0', port: 8788, status: 'ready' });
   const parsed = parseDiscoveryPacket(packet);
-  assert.deepEqual(parsed, { type: 'announce', deviceId, name: 'Домашний сервер', version: '0.8.0', port: 8788, status: 'ready' });
+  assert.deepEqual(parsed, { type: 'announce', deviceId, name: 'Домашний сервер', version: '0.9.0', port: 8788, status: 'ready' });
   assert.equal(packet.length <= 512, true);
   assert.equal(parseDiscoveryPacket(packet, { expectedDeviceId: deviceId }), null);
   assert.deepEqual(parseDiscoveryPacket(encodeQuery()), { type: 'query' });
 
   // Секреты/неизвестные поля, битые пакеты и неверные значения отклоняются.
   const raw = (obj) => Buffer.from(JSON.stringify(obj), 'utf8');
-  const base = { v: 1, app: 'byokdock', type: 'announce', deviceId, name: 'X', version: '0.8.0', port: 8788, status: 'ready' };
+  const base = { v: 1, app: 'byokdock', type: 'announce', deviceId, name: 'X', version: '0.9.0', port: 8788, status: 'ready' };
   assert.equal(parseDiscoveryPacket(raw({ ...base, password: 'secret' })), null);
   assert.equal(parseDiscoveryPacket(raw({ ...base, key: 'byokdock_secret' })), null);
   assert.equal(parseDiscoveryPacket(raw({ ...base, app: 'other' })), null);
@@ -180,14 +180,14 @@ test('device discovery: пакеты без секретов, строгая в�
   assert.equal(parseDiscoveryPacket(Buffer.from('not json')), null);
   assert.equal(parseDiscoveryPacket(Buffer.alloc(600, 0x61)), null);
   assert.equal(parseDiscoveryPacket(raw({ v: 1, app: 'byokdock', type: 'query', extra: 1 })), null);
-  assert.throws(() => encodeAnnouncement({ deviceId: 'bad', name: 'X', version: '0.8.0', port: 8788, status: 'ready' }));
-  assert.throws(() => encodeAnnouncement({ deviceId, name: 'X\n', version: '0.8.0', port: 8788, status: 'ready' }));
+  assert.throws(() => encodeAnnouncement({ deviceId: 'bad', name: 'X', version: '0.9.0', port: 8788, status: 'ready' }));
+  assert.throws(() => encodeAnnouncement({ deviceId, name: 'X\n', version: '0.9.0', port: 8788, status: 'ready' }));
 
   const port = await freeUdpPort();
   const service = new DiscoveryService({
     deviceId,
     name: 'Домашний сервер',
-    version: '0.8.0',
+    version: '0.9.0',
     port,
     host: '127.0.0.1',
     multicast: false,
@@ -200,7 +200,7 @@ test('device discovery: пакеты без секретов, строгая в�
     assert.equal(devices.length, 1);
     assert.equal(devices[0].deviceId, deviceId);
     assert.equal(devices[0].name, 'Домашний сервер');
-    assert.equal(devices[0].version, '0.8.0');
+    assert.equal(devices[0].version, '0.9.0');
     assert.equal(devices[0].port, 8788);
     assert.equal(devices[0].status, 'ready');
     assert.equal(devices[0].address, '127.0.0.1');
@@ -673,14 +673,14 @@ test('proxy: прокси UI/API через защищённый канал, т�
   const fakeUi = http.createServer((req, res) => {
     if (req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, version: '0.8.0' }));
+      res.end(JSON.stringify({ ok: true, version: '0.9.0' }));
       return;
     }
     if (req.url === '/api/summary') {
       const ok = req.headers.authorization === 'Bearer test-hub-key';
       lastAuth = req.headers.authorization || null;
       res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(ok ? { version: '0.8.0' } : { error: { message: 'auth' } }));
+      res.end(JSON.stringify(ok ? { version: '0.9.0' } : { error: { message: 'auth' } }));
       return;
     }
     if (req.url === '/ui.js') {
@@ -706,7 +706,7 @@ test('proxy: прокси UI/API через защищённый канал, т�
 
     const health = await conn.peer.request('proxy.http', { method: 'GET', path: '/health' });
     assert.equal(health.status, 200);
-    assert.deepEqual(JSON.parse(Buffer.from(health.bodyBase64, 'base64').toString()), { ok: true, version: '0.8.0' });
+    assert.deepEqual(JSON.parse(Buffer.from(health.bodyBase64, 'base64').toString()), { ok: true, version: '0.9.0' });
 
     const unauthorized = await conn.peer.request('proxy.http', { method: 'GET', path: '/api/summary' });
     assert.equal(unauthorized.status, 401);
@@ -734,7 +734,7 @@ test('proxy: прокси UI/API через защищённый канал, т�
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
     const proxiedHealth = await fetch(`${url}health`);
     assert.equal(proxiedHealth.status, 200);
-    assert.deepEqual(await proxiedHealth.json(), { ok: true, version: '0.8.0' });
+    assert.deepEqual(await proxiedHealth.json(), { ok: true, version: '0.9.0' });
     const proxiedJs = await fetch(`${url}ui.js`);
     assert.equal(proxiedJs.status, 200);
     assert.equal(await proxiedJs.text(), 'console.log(1)');

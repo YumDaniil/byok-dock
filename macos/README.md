@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.8.0)
+# BYOK Dock для macOS (v0.9.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.8.0` (build 8; встроенный сервер и CLI — `0.8.0`)
+- Версия приложения: `0.9.0` (build 9; встроенный сервер и CLI — `0.9.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.8.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.9.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -32,7 +32,7 @@ macos/
     WebView.swift           # WKWebView: byokdock://app, мост, тема, drag-зона, навигация
     LocalUISchemeHandler.swift # WKURLSchemeHandler: белый список public, MIME, CSP, 404
     AppBridge.swift         # JS-мост byokdock: команды, валидация, снимки, прокси API, deviceCommand
-    DeviceAgentController.swift # устройства v0.8.0: BridgeDeviceParser (19 команд), QR (CoreImage), stdio-runtime агента, server.control
+    DeviceAgentController.swift # устройства v0.8.0/v0.9.0: BridgeDeviceParser (29 команд), QR (CoreImage), stdio-runtime агента, server.control
     NativeTheme.swift       # токены темы/акцентов (ui.css), геометрия, JS-мост-спецификация
     ThemeSync.swift         # синхронизация темы/акцента с окном (WKScriptMessageHandler)
     MenuBarController.swift # минимальное меню: открыть, статус, выйти полностью
@@ -554,3 +554,39 @@ TeamSelfTest — 42 PASS, структурные — 30 PASS), `scripts/test-mac
 `scripts/test-macos-integrations.sh` (22 PASS). Реальная пара устройств в LAN,
 живое GUI и Linux-агент не проверялись; установка в `/Applications` — на
 координаторе. Подробности и ограничения: `docs/v0.8.0.md`, `docs/security.md`.
+
+## Синхронизация, BYOK-ключи и голосование v0.9.0
+
+Раздел «Настройки → Устройства и команда» дополнен карточками «BYOK-ключи»,
+«Голосование за удаление» и «Синхронизация vault». Мост `byokdock` дополнен 10
+командами (`keys.create`, `keys.personal.set`, `keys.reveal`, `keys.receive`,
+`keys.settings.set`, `vote.start`, `vote.cast`, `vote.settings.set`, `sync.now`,
+`sync.resolve`) — всего 29 команд в `BridgeDeviceParser` с проверкой типов,
+длин, форматов id (`key_…`, `vote_…`, `provider:<alias>`), `choice`
+(`yes/no/skip`), `keyKind` (`provider/byok`), `deadlineKind`
+(`duration/datetime`) и числовых диапазонов. Таймауты: `sync.now` — 120 с,
+`keys.receive` — 60 с. `vault.setPassword` в allowlist JS-моста **не входит**:
+пароль vault для шифрованной синхронизации `DeviceAgentController` передаёт
+только в stdin собственного процесса runtime (строка не логируется; в UI и LAN
+не отдаётся). Если пароль не разблокирован и не сохранён в Keychain, sync
+переносит только шифртекст.
+
+При открытом приложении активное голосование показывается оверлеем почти на всё
+окно приложения (внутри WKWebView, не системное окно) с текстом «Устройство …
+собирается удалить …» и кнопками «Да / Нет / Пропустить»; опрос статуса идёт на
+любом экране. При попытке удалить изначальный ключ в команде — экран «Вы не
+можете удалить ключ сами» с настройками голосования и выбором срока. При
+создании/показе BYOK-ключа значение показывается один раз (модалка очищается
+при закрытии), в DOM/статусе нет хешей и сырых секретов.
+
+Проверено без запуска GUI: `scripts/test-macos-devices.sh` (DeviceSelfTest —
+155 PASS, TeamSelfTest — 68 PASS, структурные — 30 PASS),
+`scripts/test-macos-ui.sh` (310 PASS: структура UI/моста + NativeThemeSelfTest
+129 + AppBridgeSelfTest 208), `scripts/test-macos-remote.sh` (192 PASS),
+`scripts/test-macos-integrations.sh` (349 + 22 PASS), `npm test` (114/114),
+`xcodebuild Release` — успешно, Swift-компилятор без предупреждений,
+`verify-macos-bundle.sh` — 59 PASS для `macos/build/BYOK Dock.app`
+(v0.9.0, build 9). Установка в `/Applications` не выполнялась; ручной GUI-прогон
+на 2–3 устройствах и системные уведомления macOS не проверялись/не
+реализованы (только in-app оверлей). Подробности: `docs/v0.9.0.md`,
+`docs/security.md`.

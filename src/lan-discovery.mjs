@@ -175,7 +175,7 @@ export class DiscoveryService extends EventEmitter {
       return encodeAnnouncement({
         deviceId: this.deviceId,
         name,
-        version: this.version || '0.8.0',
+        version: this.version || '0.9.0',
         port: Number.isInteger(port) ? port : DISCOVERY_PORT + 1,
         status: DISCOVERY_STATUSES.includes(status) ? status : 'disabled',
       });
