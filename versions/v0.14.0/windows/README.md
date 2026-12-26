@@ -34,15 +34,15 @@ Node.js-сервер, что на macOS.
 
 Workflow `.github/workflows/release.yml`:
 
-1. `windows-latest`: готовит `windows/runtime/app` из `bin/ src/ public/`,
+1.   `windows-latest`: готовит `windows/runtime/app` из `bin/ src/ public/`,
    скачивает официальный Node 26.13.0 win-x64 (`node.exe`), ставит зависимости
-   Electron, запускает тесты (`npm test` в `windows/`), собирает установщик
-   NSIS и портативный ZIP (`npm run dist`), проверяет PE-сигнатуру и делает
+   Electron, запускает тесты (`npm test` в `windows/`), собирает только
+   портативный ZIP (`npm run dist`), проверяет PE-сигнатуру и делает
    smoke-тест `BYOK Dock.exe --smoke-test` на временном `BYOKDOCK_HOME`.
 2. `macos-15`: запускает Swift/структурные тесты, собирает macOS 0.14.0 и
    пакует `.app` в ZIP.
 3. `ubuntu-latest`: `npm run check` и `npm test` основного проекта.
-4. Release job прикрепляет файлы к релизу **BYOK Dock v0.14.0**.
+4. Release job прикрепляет ZIP-архивы к релизу **BYOK Dock v0.14.0**.
 
 ## Локальные тесты оболочки
 

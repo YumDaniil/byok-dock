@@ -503,7 +503,7 @@ API/UI — только `hasKey`); при включённом `relay.json` ко
   сниппеты копирования) и удалённый SSH-режим; сборка без подписи Windows.
 - Сборка и релиз — `.github/workflows/release.yml` в GitHub Actions: Windows
   (`windows-latest`), macOS (`macos-15`), тесты на Linux, релиз
-  **BYOK Dock v0.14.0** с установщиком, портативным ZIP и macOS-архивом.
+  **BYOK Dock v0.14.0** с ZIP-архивами для Windows и macOS.
   Подробности: [docs/v0.14.0.md](docs/v0.14.0.md), [windows/README.md](windows/README.md).
 
 ## Веб-интерфейс (v0.8.0)

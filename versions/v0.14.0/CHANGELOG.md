@@ -17,11 +17,11 @@
   удалённый SSH-режим; сборка без подписи Windows.
 - **GitHub Actions** (`.github/workflows/release.yml`): тесты Node на
   `ubuntu-latest`; на `windows-latest` — подготовка runtime, официальный Node
-  26.13.0 win-x64, тесты оболочки, сборка NSIS-установщика и ZIP
+  26.13.0 win-x64, тесты оболочки, сборка только портативного ZIP
   (electron-builder), проверка PE-сигнатуры и smoke-тест собранного exe
   (`/health`, `status`, `device.status`); на `macos-15` — Swift/структурные
   тесты и сборка macOS 0.14.0; релиз **BYOK Dock v0.14.0** с вложениями
-  (установщик Windows, ZIP Windows, ZIP macOS, SHA256SUMS). В описании релиза
+  (ZIP Windows, ZIP macOS, SHA256SUMS; установщик `.exe` не публикуется). В описании релиза
   указано, что macOS 0.14.0 — это 0.13.0 под новым номером.
 - Тесты локально: `npm test` — 162/162; `windows/tests` — 4/4;
   `test-macos-ui.sh` — 421 PASS; сборка macOS 0.14.0 — 69 PASS;

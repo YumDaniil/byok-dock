@@ -55,7 +55,7 @@ jobs:
       - name: Windows shell tests
         working-directory: windows
         run: npm test
-      - name: Build Windows installer and portable zip
+      - name: Build Windows portable zip only
         working-directory: windows
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -65,17 +65,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Get-ChildItem windows/dist | Format-Table Name, Length
-          $exe = 'windows/dist/BYOK Dock Setup 0.14.0.exe'
           $zip = 'windows/dist/BYOK Dock-0.14.0-win-x64.zip'
           $unpacked = 'windows/dist/win-unpacked/BYOK Dock.exe'
-          foreach ($p in @($exe, $zip, $unpacked)) {
+          foreach ($p in @($zip, $unpacked)) {
             if (!(Test-Path $p)) { throw "Не найден артефакт: $p" }
           }
-          if ((Get-Item $exe).Length -lt 20MB) { throw 'Установщик подозрительно маленький' }
           if ((Get-Item $zip).Length -lt 20MB) { throw 'ZIP подозрительно маленький' }
+          if (Test-Path 'windows/dist/BYOK Dock Setup 0.14.0.exe') { throw 'Установщик .exe не должен собираться: только ZIP' }
           $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $unpacked))[0..1]
           if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw 'У BYOK Dock.exe нет сигнатуры PE (MZ)' }
-          Get-FileHash $exe -Algorithm SHA256 | Format-List
           Get-FileHash $zip -Algorithm SHA256 | Format-List
       - name: Smoke test packaged Windows app
         shell: pwsh
@@ -107,7 +105,6 @@ jobs:
         with:
           name: windows-0.14.0
           path: |
-            windows/dist/BYOK Dock Setup 0.14.0.exe
             windows/dist/BYOK Dock-0.14.0-win-x64.zip
             windows/dist/win-unpacked/resources/app/package.json
 
@@ -159,10 +156,9 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh artifacts
-          cp "artifacts/BYOK Dock Setup 0.14.0.exe" .
           cp "artifacts/BYOK Dock-0.14.0-win-x64.zip" .
           cp "artifacts/BYOK Dock-0.14.0-macos-arm64.zip" .
-          sha256sum "BYOK Dock Setup 0.14.0.exe" "BYOK Dock-0.14.0-win-x64.zip" "BYOK Dock-0.14.0-macos-arm64.zip" > SHA256SUMS-0.14.0.txt
+          sha256sum "BYOK Dock-0.14.0-win-x64.zip" "BYOK Dock-0.14.0-macos-arm64.zip" > SHA256SUMS-0.14.0.txt
           cat SHA256SUMS-0.14.0.txt
       - name: Create or update release
         shell: bash
@@ -182,7 +178,6 @@ jobs:
             gh release create "$TAG" --title "BYOK Dock $TAG" --notes-file "$NOTES" --verify-tag
           fi
           gh release upload "$TAG" \
-            "BYOK Dock Setup 0.14.0.exe" \
             "BYOK Dock-0.14.0-win-x64.zip" \
             "BYOK Dock-0.14.0-macos-arm64.zip" \
             "SHA256SUMS-0.14.0.txt" \
