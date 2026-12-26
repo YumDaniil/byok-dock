@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.11.0:
+# Self-тесты оболочки v0.12.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,7 +34,7 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.11.0 (локальный UI + мост + интеграции + устройства + аналитика)"
+echo "Структурные проверки оболочки v0.12.0 (локальный UI + мост + интеграции + устройства + аналитика + команды)"
 
 # --- Файлы оболочки ---
 for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
@@ -171,7 +171,7 @@ contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
 contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
 not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
 contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
-contains "index.html: версия 0.11.0" "$UI_DIR/index.html" 'v0.11.0'
+contains "index.html: версия 0.12.0" "$UI_DIR/index.html" 'v0.12.0'
 contains "ui.css: .vote-overlay" "$UICSS" '.vote-overlay {'
 contains "ui.css: .vote-panel" "$UICSS" '.vote-panel {'
 contains "ui.css: .vote-actions" "$UICSS" '.vote-actions {'
@@ -384,15 +384,62 @@ contains "Node: relay-config.mjs" "$ROOT/src/relay-config.mjs" 'export function 
 contains "Node: CLI account" "$ROOT/src/cli.mjs" "command === 'account'"
 contains "Node: CLI relay" "$ROOT/src/cli.mjs" "command === 'relay'"
 not_contains_file "ui.js: пароль не выводится" "$UIJS" 'esc(password)'
-contains "AppBridge: fallback версии 0.11.0" "$SRC_DIR/AppBridge.swift" '"0.11.0"'
+contains "AppBridge: fallback версии 0.12.0" "$SRC_DIR/AppBridge.swift" '"0.12.0"'
+
+# v0.12.0: открытый визуал A+B, коллекция команд/связок, сворачиваемые группы, названия
+contains "ui.js: коллекция команд/связок" "$UIJS" 'function renderSidebarGroups'
+contains "ui.js: сворачивание групп" "$UIJS" 'function toggleNavGroup'
+contains "ui.js: сохранение сворачивания" "$UIJS" 'LS_NAV_GROUPS'
+contains "ui.js: экран группы" "$UIJS" 'function renderGroupView'
+contains "ui.js: активация команды/связки" "$UIJS" "bridgeCall('team.activate'"
+contains "ui.js: создание команды/связки" "$UIJS" 'function handleGroupCreateSubmit'
+contains "ui.js: переименование" "$UIJS" 'function handleGroupRenameSubmit'
+contains "ui.js: аккаунт устройства" "$UIJS" 'function teamAccountLabel'
+contains "ui.js: локальный аккаунт не привязан" "$UIJS" 'Локальный аккаунт не привязан'
+contains "ui.js: имя 1–40" "$UIJS" 'maxlength="40"'
+contains "ui.js: связка по умолчанию" "$UIJS" 'Моя связка'
+contains "ui.js: команда по умолчанию" "$UIJS" 'Моя команда'
+contains "index.html: группа Связки" "$UI_DIR/index.html" 'id="navGroupLinks"'
+contains "index.html: группа Команды" "$UI_DIR/index.html" 'id="navGroupTeams"'
+contains "index.html: сворачивание Связок" "$UI_DIR/index.html" 'data-action="toggle-nav-group" data-group="links"'
+contains "index.html: сворачивание Команд" "$UI_DIR/index.html" 'data-action="toggle-nav-group" data-group="teams"'
+contains "index.html: view-link" "$UI_DIR/index.html" 'id="view-link"'
+contains "index.html: view-team" "$UI_DIR/index.html" 'id="view-team"'
+contains "index.html: view-team-create" "$UI_DIR/index.html" 'id="view-team-create"'
+contains "index.html: view-team-join" "$UI_DIR/index.html" 'id="view-team-join"'
+contains "index.html: view-link-create" "$UI_DIR/index.html" 'id="view-link-create"'
+contains "ui.css: сетка 12 колонок" "$UICSS" 'repeat(12, minmax(0, 1fr))'
+contains "ui.css: сpan 8" "$UICSS" 'grid-column: span 8;'
+contains "ui.css: span 4" "$UICSS" 'grid-column: span 4;'
+contains "ui.css: span 7" "$UICSS" 'grid-column: span 7;'
+contains "ui.css: span 5" "$UICSS" 'grid-column: span 5;'
+contains "ui.css: открытые секции" "$UICSS" '.view .card'
+contains "ui.css: группы меню" "$UICSS" '.nav-group.is-closed .nav-group-items'
+contains "ui.css: светлая тема" "$UICSS" 'html[data-theme="light"]'
+contains "ui.css: акцент amber" "$UICSS" 'data-accent="amber"'
+contains "ui.css: акцент blue" "$UICSS" 'data-accent="blue"'
+contains "ui.css: акцент mint" "$UICSS" 'data-accent="mint"'
+contains "ui.css: акцент violet" "$UICSS" 'data-accent="violet"'
+contains "Node: TeamStore коллекция" "$ROOT/src/team.mjs" 'getCollections()'
+contains "Node: одна связка" "$ROOT/src/team.mjs" 'TEAM_LINK_EXISTS'
+contains "Node: активная команда" "$ROOT/src/team.mjs" 'setActiveTeam(teamId)'
+contains "Node: миграция v0.11" "$ROOT/src/team.mjs" 'parsed.schemaVersion === TEAM_SCHEMA_VERSION'
+contains "Node: имена 1–40" "$ROOT/src/team.mjs" 'GROUP_NAME_MAX = 40'
+contains "Node: аккаунт устройства" "$ROOT/src/team.mjs" 'accountDirectory()'
+contains "Node: usage активной команды" "$ROOT/src/usage-access.mjs" 'teamRaw.schemaVersion === 2'
+contains "Node: контроллер team.activate" "$ROOT/src/device-controller.mjs" "case 'team.activate'"
+contains "Node: тест v0.12" "$ROOT/test/v012-teams.test.mjs" 'миграция v0.11 team.json'
+contains "Swift: allowlist team.activate" "$SRC_DIR/DeviceAgentController.swift" '"team.activate"'
+contains "Swift: teamId в парсере" "$SRC_DIR/DeviceAgentController.swift" 'func teamId('
+contains "Swift: имя команды до 40" "$SRC_DIR/DeviceAgentController.swift" 'maxLength: 40, required: false'
 
 # --- Версии ---
-check "Info.plist: версия 0.11.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.11.0'"
-check "Info.plist: build 11" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '11'"
-check "project.yml: MARKETING_VERSION 0.11.0" bash -c "grep -q 'MARKETING_VERSION: \"0.11.0\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 11" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"11\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.11.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.11.0' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.11.0" bash -c "grep -q '^VERSION=\"0.11.0\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.12.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.12.0'"
+check "Info.plist: build 12" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '12'"
+check "project.yml: MARKETING_VERSION 0.12.0" bash -c "grep -q 'MARKETING_VERSION: \"0.12.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 12" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"12\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.12.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.12.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.12.0" bash -c "grep -q '^VERSION=\"0.12.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'

@@ -990,10 +990,8 @@ test('stdio runtime: device.status, team.create, control.enable, спарива�
     assert.ok(Number.isInteger(lanPort) && lanPort > 0);
 
     // Спаривание с основного: запускаем pairWithDevice параллельно, runtime должен прислать pairing.pending.
-    // У удалённого своя команда уже создана выше, поэтому сначала отзываем её нельзя — для LAN-MVP
-    // спаривание принимает команду основного; в runtime-режиме очистим локальную тестовую команду через новую команду?
-    // Нет: спаривание с существующей другой командой отклоняется (TEAM_EXISTS) — это защита.
-    // Поэтому проверяем именно этот запрет, затем создаём второй runtime для чистого спаривания.
+    // v0.12.0: устройство может состоять в нескольких командах — своя команда «Дом» остаётся,
+    // а спаривание добавляет ещё одну команду основного устройства.
     const pairAttempt = pairWithDevice({
       host: '127.0.0.1',
       port: lanPort,
@@ -1007,12 +1005,20 @@ test('stdio runtime: device.status, team.create, control.enable, спарива�
     const confirmed = await runtime.send('device.pair.confirm', { requestId: pendingEvent.pending.requestId, accept: true });
     assert.equal(confirmed.ok, true);
     const attemptResult = await pairAttempt;
-    assert.ok(attemptResult instanceof Error);
-    assert.equal(attemptResult.code, 'TEAM_EXISTS');
+    assert.equal(attemptResult, null);
+    const afterPair = await runtime.send('device.status');
+    assert.equal(afterPair.teams.length + (afterPair.link ? 1 : 0), 2);
+    assert.ok(afterPair.groups.some((g) => g.name === 'Дом'));
+    assert.ok(afterPair.groups.some((g) => g.name === main.store.getTeam().name));
     // Освобождаем LAN-порт перед вторым runtime.
     const disabled = await runtime.send('device.control.set', { enabled: false });
     assert.equal(disabled.ok, true);
     assert.equal(disabled.control.allowed, false);
+
+    // Освобождаем роль remote на основном: первое устройство переводим в main.
+    const firstRemoteId = main.store.getTeam().remoteDeviceId;
+    assert.ok(firstRemoteId);
+    main.store.setRole({ deviceId: firstRemoteId, role: 'main' });
 
     // Чистый runtime без своей команды: полный путь спаривания через событие.
     const runtimeHome2 = makeTempHome('byokdock-runtime2-');

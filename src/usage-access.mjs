@@ -23,7 +23,15 @@ export function readUsageContext(home) {
   if (typeof home !== 'string' || !home) return context;
   try {
     const teamRaw = readJson(path.join(home, 'team.json'));
-    if (teamRaw && teamRaw.team && typeof teamRaw.team === 'object' && Array.isArray(teamRaw.team.members)) {
+    if (teamRaw && teamRaw.schemaVersion === 2) {
+      // v0.12: коллекция команд + одна связка; аналитика/лимиты идут по активной.
+      const records = [
+        ...(Array.isArray(teamRaw.teams) ? teamRaw.teams : []),
+        ...(teamRaw.link && typeof teamRaw.link === 'object' ? [teamRaw.link] : []),
+      ].filter((r) => r && typeof r === 'object' && Array.isArray(r.members));
+      const active = records.find((r) => r.id === teamRaw.activeId) || records[0] || null;
+      if (active) context.team = active;
+    } else if (teamRaw && teamRaw.team && typeof teamRaw.team === 'object' && Array.isArray(teamRaw.team.members)) {
       context.team = teamRaw.team;
     }
   } catch {

@@ -21,6 +21,8 @@ import { isPin } from './device-cert.mjs';
  */
 
 export const TEAM_SCHEMA_VERSION = 1;
+export const TEAM_STATE_SCHEMA_VERSION = 2;
+export const GROUP_NAME_MAX = 40;
 
 export const PERMISSIONS = Object.freeze([
   'server.control',
@@ -43,6 +45,7 @@ export const ROLE_LABELS = Object.freeze({
 });
 
 export const TEAM_LABELS = Object.freeze(['связка', 'команда']);
+export const GROUP_KINDS = Object.freeze(['link', 'team']);
 
 /**
  * Права по умолчанию: участник не управляет сервером, не видит ключи и не
@@ -134,7 +137,17 @@ function isValidName(value) {
 
 function cleanName(value) {
   const name = String(value === undefined || value === null ? '' : value).trim();
-  if (!isValidName(name)) throw new TeamError('Имя устройства/команды: 1–48 печатных символов', 'TEAM_BAD_NAME');
+  if (!isValidName(name)) throw new TeamError('Имя устройства: 1–48 печатных символов', 'TEAM_BAD_NAME');
+  return name;
+}
+
+/** Название команды/связки: 1–40 печатных символов (v0.12.0). */
+function cleanGroupName(value) {
+  const name = String(value === undefined || value === null ? '' : value).trim();
+  if (typeof name !== 'string' || name.length < 1 || name.length > GROUP_NAME_MAX
+    || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw new TeamError('Название: 1–40 печатных символов', 'TEAM_BAD_NAME');
+  }
   return name;
 }
 
@@ -178,6 +191,10 @@ function newTeamId() {
   return `team_${crypto.randomBytes(8).toString('hex')}`;
 }
 
+function isValidTeamId(value) {
+  return typeof value === 'string' && /^team_[0-9a-f]{8,32}$/.test(value);
+}
+
 function baseMember(now, fields) {
   return {
     deviceId: fields.deviceId,
@@ -219,7 +236,7 @@ export class TeamStore {
     this.platform = platform;
     this._deviceName = deviceName;
     this._device = null;
-    this._team = undefined; // undefined = ещё не читали
+    this._state = undefined; // undefined = ещё не читали (v0.12: коллекция команд + одна связка)
   }
 
   get deviceFile() {
@@ -302,86 +319,237 @@ export class TeamStore {
     device.name = next;
     this._device = device;
     writeFileAtomic(this.deviceFile, `${JSON.stringify(device, null, 2)}\n`, 0o600);
-    const team = this._readTeam();
-    if (team) {
-      const local = team.members.find((m) => m.deviceId === device.deviceId);
+    const state = this._getState();
+    let changed = false;
+    for (const record of this._allRecords(state)) {
+      const local = record.members.find((m) => m.deviceId === device.deviceId);
       if (local) {
         local.name = next;
-        this._writeTeam(team);
+        changed = true;
       }
     }
+    if (changed) this._writeState(state);
     return this.publicDevice();
   }
 
-  // MARK: Чтение/запись команды
+  // MARK: Чтение/запись коллекции команд и связки (v0.12)
 
-  _readTeam() {
-    if (this._team !== undefined) return this._team;
+  _emptyState() {
+    return { teams: [], link: null, activeId: null };
+  }
+
+  _normalizeRecord(raw, label) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new TeamError('Файл команды повреждён', 'TEAM_INVALID');
+    }
+    const record = raw;
+    record.label = label;
+    const ids = new Set(Array.isArray(record.members) ? record.members.map((m) => m.deviceId) : []);
+    record.settings = normalizeTeamSettings(record.settings, ids);
+    if (!Array.isArray(record.members)) record.members = [];
+    if (!isValidDeviceId(record.ownerDeviceId) && record.members.length) {
+      record.ownerDeviceId = (record.members.find((m) => m.role === 'owner') || record.members[0]).deviceId;
+    }
+    if (record.remoteDeviceId === undefined) record.remoteDeviceId = null;
+    if (!Array.isArray(record.permissions)) record.permissions = [...PERMISSIONS];
+    return record;
+  }
+
+  _getState() {
+    if (this._state !== undefined) return this._state;
+    let parsed;
     try {
-      const raw = fs.readFileSync(this.teamFile, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== TEAM_SCHEMA_VERSION) {
-        throw new TeamError('Файл команды повреждён', 'TEAM_INVALID');
-      }
-      if (parsed.team === null || parsed.team === undefined) {
-        this._team = null;
-        return null;
-      }
-      const team = parsed.team;
-      const ids = new Set(Array.isArray(team.members) ? team.members.map((m) => m.deviceId) : []);
-      team.settings = normalizeTeamSettings(team.settings, ids);
-      this._team = team;
-      return this._team;
+      parsed = JSON.parse(fs.readFileSync(this.teamFile, 'utf8'));
     } catch (err) {
       if (err && err.code === 'ENOENT') {
-        this._team = null;
-        return null;
+        this._state = this._emptyState();
+        return this._state;
       }
       if (err instanceof TeamError) throw err;
       throw new TeamError('Не удалось прочитать team.json', 'TEAM_INVALID');
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new TeamError('Файл команды повреждён', 'TEAM_INVALID');
+    }
+    if (parsed.schemaVersion === TEAM_SCHEMA_VERSION) {
+      // v0.11: одна команда/связка → первая команда; название сохраняется; связки нет.
+      const state = this._emptyState();
+      if (parsed.team !== null && parsed.team !== undefined) {
+        const legacy = this._normalizeRecord(parsed.team, 'команда');
+        state.teams.push(legacy);
+        state.activeId = legacy.id;
+        this._state = state;
+        this._writeState(state);
+      } else {
+        this._state = state;
+      }
+      return this._state;
+    }
+    if (parsed.schemaVersion !== TEAM_STATE_SCHEMA_VERSION) {
+      throw new TeamError('Файл команды повреждён', 'TEAM_INVALID');
+    }
+    const state = this._emptyState();
+    const teams = Array.isArray(parsed.teams) ? parsed.teams : [];
+    for (const raw of teams) {
+      const record = this._normalizeRecord(raw, 'команда');
+      state.teams.push(record);
+    }
+    if (parsed.link !== null && parsed.link !== undefined) {
+      state.link = this._normalizeRecord(parsed.link, 'связка');
+    }
+    state.activeId = typeof parsed.activeId === 'string' ? parsed.activeId : null;
+    if (state.activeId && !this._allRecords(state).some((r) => r.id === state.activeId)) {
+      state.activeId = null;
+    }
+    if (!state.activeId) state.activeId = this._defaultActiveId(state);
+    this._state = state;
+    return state;
   }
 
-  _writeTeam(team) {
-    this._team = team;
+  _defaultActiveId(state) {
+    if (state.teams.length) return state.teams[0].id;
+    if (state.link) return state.link.id;
+    return null;
+  }
+
+  _allRecords(state) {
+    return [...state.teams, ...(state.link ? [state.link] : [])];
+  }
+
+  _findRecord(state, teamId) {
+    if (!teamId) return null;
+    if (state.link && state.link.id === teamId) return state.link;
+    return state.teams.find((r) => r.id === teamId) || null;
+  }
+
+  _resolveRecord(state, teamId = null) {
+    if (teamId !== null && teamId !== undefined) {
+      const found = this._findRecord(state, teamId);
+      if (!found) throw new TeamError('Команда не найдена', 'TEAM_NOT_FOUND');
+      return found;
+    }
+    return this._findRecord(state, state.activeId) || this._allRecords(state)[0] || null;
+  }
+
+  _writeState(state) {
+    this._state = state;
     writeFileAtomic(
       this.teamFile,
-      `${JSON.stringify({ schemaVersion: TEAM_SCHEMA_VERSION, team }, null, 2)}\n`,
+      `${JSON.stringify({
+        schemaVersion: TEAM_STATE_SCHEMA_VERSION,
+        activeId: state.activeId || null,
+        teams: state.teams,
+        link: state.link || null,
+      }, null, 2)}\n`,
       0o600,
     );
   }
 
-  /** Внутреннее представление (с pin/адресами) — для агента и тестов. */
-  getTeam() {
-    const team = this._readTeam();
+  _writeTeam(team) {
+    const state = this._getState();
+    if (team === null || team === undefined) return;
+    const record = this._normalizeRecord(team, team.label === 'связка' ? 'связка' : 'команда');
+    if (record.label === 'связка') {
+      state.link = record;
+    } else {
+      const index = state.teams.findIndex((t) => t.id === record.id);
+      if (index >= 0) state.teams[index] = record;
+      else state.teams.push(record);
+    }
+    if (!state.activeId || !this._findRecord(state, state.activeId)) {
+      state.activeId = record.id;
+    }
+    this._writeState(state);
+  }
+
+  /** Внутреннее представление активной команды (или команды teamId) — для агента и тестов. */
+  getTeam(teamId = null) {
+    const team = this._readTeam(teamId);
     return team ? clone(team) : null;
   }
 
-  getMember(deviceId) {
-    const team = this._readTeam();
+  /** Коллекция: команды (неограниченно), одна связка, активный id. */
+  getCollections() {
+    const state = this._getState();
+    return {
+      schemaVersion: TEAM_STATE_SCHEMA_VERSION,
+      activeId: state.activeId || null,
+      teams: state.teams.map((t) => clone(t)),
+      link: state.link ? clone(state.link) : null,
+    };
+  }
+
+  listGroups() {
+    const state = this._getState();
+    return this._allRecords(state).map((record) => ({
+      id: record.id,
+      kind: record.label === 'связка' ? 'link' : 'team',
+      label: record.label,
+      name: record.name,
+      ownerDeviceId: record.ownerDeviceId,
+      active: record.id === state.activeId,
+      members: record.members.filter((m) => !m.revokedAt).length,
+    }));
+  }
+
+  getTeamById(teamId) {
+    const state = this._getState();
+    const record = this._findRecord(state, teamId);
+    return record ? clone(record) : null;
+  }
+
+  getActiveId() {
+    return this._getState().activeId || null;
+  }
+
+  getLink() {
+    const state = this._getState();
+    return state.link ? clone(state.link) : null;
+  }
+
+  getTeams() {
+    return this._getState().teams.map((t) => clone(t));
+  }
+
+  /** Сделать команду/связку активной (ей пользуются ключи, голосования, синк и старый API). */
+  setActiveTeam(teamId) {
+    const state = this._getState();
+    if (!isValidTeamId(teamId)) throw new TeamError('Некорректный id команды', 'TEAM_INVALID');
+    const record = this._findRecord(state, teamId);
+    if (!record) throw new TeamError('Команда не найдена', 'TEAM_NOT_FOUND');
+    state.activeId = record.id;
+    this._writeState(state);
+    return clone(record);
+  }
+
+  _readTeam(teamId = null) {
+    const state = this._getState();
+    const record = this._resolveRecord(state, teamId);
+    return record || null;
+  }
+
+  getMember(deviceId, teamId = null) {
+    const team = this._readTeam(teamId);
     if (!team) return null;
     const member = team.members.find((m) => m.deviceId === deviceId);
     return member ? clone(member) : null;
   }
 
-  getLocalMember() {
-    const team = this._readTeam();
+  getLocalMember(teamId = null) {
+    const team = this._readTeam(teamId);
     if (!team) return null;
     const device = this.ensureIdentity();
     const member = team.members.find((m) => m.deviceId === device.deviceId) || null;
     return member ? clone(member) : null;
   }
 
-  activeMembers() {
-    const team = this._readTeam();
+  activeMembers(teamId = null) {
+    const team = this._readTeam(teamId);
     if (!team) return [];
     return team.members.filter((m) => !m.revokedAt);
   }
 
-  // MARK: Права
-
-  effectivePermissions(deviceId) {
-    const team = this._readTeam();
+  _effectiveIn(team, deviceId) {
     if (!team) return [];
     const member = team.members.find((m) => m.deviceId === deviceId);
     if (!member || member.revokedAt) return [];
@@ -389,17 +557,24 @@ export class TeamStore {
     return validatePermissionsList(member.permissions || []);
   }
 
+  // MARK: Права
+
+  effectivePermissions(deviceId, teamId = null) {
+    const team = this._readTeam(teamId);
+    return this._effectiveIn(team, deviceId);
+  }
+
   /** Может ли устройство выполнить действие с данным правом. */
-  can(deviceId, permission) {
+  can(deviceId, permission, teamId = null) {
     if (!PERMISSIONS.includes(permission)) return false;
-    const perms = this.effectivePermissions(deviceId);
+    const perms = this.effectivePermissions(deviceId, teamId);
     return perms.includes(permission);
   }
 
   // MARK: Настройки команды (v0.9)
 
-  getSettings() {
-    const team = this._readTeam();
+  getSettings(teamId = null) {
+    const team = this._readTeam(teamId);
     return team ? normalizeTeamSettings(team.settings) : defaultTeamSettings();
   }
 
@@ -423,11 +598,11 @@ export class TeamStore {
   }
 
   /** Обязательность личного ключа: для всей команды или для выбранных устройств. */
-  updateKeySettings({ personalRequired, personalOptionalFor, deviceId = null, exempt = null, actorId = null } = {}) {
-    const team = this._requireTeam();
+  updateKeySettings({ personalRequired, personalOptionalFor, deviceId = null, exempt = null, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
-    if (!isOwner && !this.can(actor.deviceId, 'keys.manage')) {
+    if (!isOwner && !this._effectiveIn(team, actor.deviceId).includes('keys.manage')) {
       throw new TeamError('Недостаточно прав: требуется keys.manage или владелец', 'TEAM_FORBIDDEN');
     }
     const settings = normalizeTeamSettings(team.settings, new Set(team.members.map((m) => m.deviceId)));
@@ -453,11 +628,11 @@ export class TeamStore {
   }
 
   /** Настройки голосования: участвуют ли участники и длительность по умолчанию. */
-  updateVoteSettings({ membersAllowed, defaultDurationHours, actorId = null } = {}) {
-    const team = this._requireTeam();
+  updateVoteSettings({ membersAllowed, defaultDurationHours, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
-    if (!isOwner && !(actor.permissions || []).includes('team.manage')) {
+    if (!isOwner && !this._effectiveIn(team, actor.deviceId).includes('team.manage')) {
       throw new TeamError('Недостаточно прав: требуется team.manage или владелец', 'TEAM_FORBIDDEN');
     }
     const settings = normalizeTeamSettings(team.settings, new Set(team.members.map((m) => m.deviceId)));
@@ -487,7 +662,7 @@ export class TeamStore {
 
   _requireManage(team, actor) {
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
-    if (!isOwner && !this.can(actor.deviceId, 'team.manage')) {
+    if (!isOwner && !this._effectiveIn(team, actor.deviceId).includes('team.manage')) {
       throw new TeamError('Недостаточно прав: требуется team.manage или владелец', 'TEAM_FORBIDDEN');
     }
     return isOwner;
@@ -497,12 +672,17 @@ export class TeamStore {
 
   createTeam({ label = 'связка', name = null, actorId = null } = {}) {
     if (!TEAM_LABELS.includes(label)) throw new TeamError('Режим команды: «связка» или «команда»', 'TEAM_BAD_LABEL');
-    const existing = this._readTeam();
-    if (existing) throw new TeamError('Команда уже создана на этом устройстве', 'TEAM_EXISTS');
+    const state = this._getState();
+    const isLink = label === 'связка';
+    if (isLink && state.link) {
+      throw new TeamError('Связка уже создана на этом устройстве (связка может быть только одна)', 'TEAM_LINK_EXISTS');
+    }
     const device = this.ensureIdentity();
     const id = actorId || device.deviceId;
     if (id !== device.deviceId) throw new TeamError('Создать команду может только это устройство', 'TEAM_FORBIDDEN');
-    const teamName = cleanName(name || (label === 'команда' ? 'Моя команда' : 'Моя связка'));
+    const teamName = cleanGroupName(name === null || name === undefined || String(name).trim() === ''
+      ? (label === 'команда' ? 'Моя команда' : 'Моя связка')
+      : name);
     const now = isoNow(this.now);
     const local = baseMember(this.now, {
       deviceId: device.deviceId,
@@ -526,25 +706,28 @@ export class TeamStore {
       createdAt: now,
       members: [local],
     };
-    this._writeTeam(team);
+    if (isLink) state.link = team;
+    else state.teams.push(team);
+    state.activeId = team.id;
+    this._writeState(state);
     return clone(team);
   }
 
-  renameTeam({ label = null, name = null, actorId = null } = {}) {
-    const team = this._requireTeam();
+  renameTeam({ label = null, name = null, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     this._requireManage(team, actor);
-    if (label !== null && label !== undefined) {
-      if (!TEAM_LABELS.includes(label)) throw new TeamError('Режим команды: «связка» или «команда»', 'TEAM_BAD_LABEL');
-      team.label = label;
+    if (label !== null && label !== undefined && label !== team.label) {
+      throw new TeamError('Тип группы не меняется: переименование меняет только название', 'TEAM_BAD_LABEL');
     }
-    if (name !== null && name !== undefined) team.name = cleanName(name);
+    if (name !== null && name !== undefined) team.name = cleanGroupName(name);
+    if (name === null || name === undefined) throw new TeamError('Не указано новое название', 'TEAM_BAD_NAME');
     this._writeTeam(team);
     return clone(team);
   }
 
-  _requireTeam() {
-    const team = this._readTeam();
+  _requireTeam(teamId = null) {
+    const team = this._readTeam(teamId);
     if (!team) throw new TeamError('Команда ещё не создана', 'TEAM_NOT_FOUND');
     if (!Array.isArray(team.members) || team.members.length === 0) {
       throw new TeamError('Файл команды повреждён', 'TEAM_INVALID');
@@ -563,8 +746,8 @@ export class TeamStore {
    * Назначить роль. Владелец или устройство с team.manage.
    * Роль owner не назначается здесь — только transferOwnership.
    */
-  setRole({ deviceId, role, actorId = null } = {}) {
-    const team = this._requireTeam();
+  setRole({ deviceId, role, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     const isOwner = this._requireManage(team, actor);
     if (!ROLES.includes(role)) throw new TeamError('Неизвестная роль', 'TEAM_BAD_ROLE');
@@ -595,8 +778,8 @@ export class TeamStore {
    * Выдать/забрать право. Владелец может всё. С v0.9 право keys.sync может
    * выдавать также основное устройство, а права keys.* — устройство с keys.manage.
    */
-  setPermission({ deviceId, permission, enabled, actorId = null } = {}) {
-    const team = this._requireTeam();
+  setPermission({ deviceId, permission, enabled, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
     if (!PERMISSIONS.includes(permission)) throw new TeamError('Неизвестное право', 'TEAM_BAD_PERMISSION');
@@ -622,8 +805,8 @@ export class TeamStore {
     return clone(target);
   }
 
-  setPermissions({ deviceId, permissions, actorId = null } = {}) {
-    const team = this._requireTeam();
+  setPermissions({ deviceId, permissions, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
     if (!isOwner) throw new TeamError('Права выдаёт и забирает только владелец', 'TEAM_OWNER_ONLY');
@@ -637,8 +820,8 @@ export class TeamStore {
   }
 
   /** Передача владения: только текущий владелец → другому основному. */
-  transferOwnership({ deviceId, actorId = null } = {}) {
-    const team = this._requireTeam();
+  transferOwnership({ deviceId, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     if (actor.role !== 'owner' && actor.deviceId !== team.ownerDeviceId) {
       throw new TeamError('Передать владение может только владелец', 'TEAM_OWNER_ONLY');
@@ -661,11 +844,11 @@ export class TeamStore {
    * Отзыв устройства: владелец или devices.manage. Владельца отозвать нельзя,
    * пока владение не передано. Удалённый pin/адрес — доступ закрыт.
    */
-  revokeDevice({ deviceId, actorId = null } = {}) {
-    const team = this._requireTeam();
+  revokeDevice({ deviceId, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._actor(team, actorId);
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
-    if (!isOwner && !this.can(actor.deviceId, 'devices.manage')) {
+    if (!isOwner && !this._effectiveIn(team, actor.deviceId).includes('devices.manage')) {
       throw new TeamError('Недостаточно прав: требуется devices.manage или владелец', 'TEAM_FORBIDDEN');
     }
     const target = this._findActive(team, deviceId);
@@ -692,47 +875,59 @@ export class TeamStore {
    * владельца — все права и ownerDeviceId). Если команды нет или потерянное
    * устройство в ней не найдено, возвращает { restored: false }.
    */
-  recoverDeviceFromAccount({ lostDeviceId, newDevice } = {}) {
+  recoverDeviceFromAccount({ lostDeviceId, newDevice, teamId = null } = {}) {
     if (!isValidDeviceId(lostDeviceId)) throw new TeamError('Некорректный deviceId', 'TEAM_BAD_DEVICE');
     if (!newDevice || typeof newDevice !== 'object') throw new TeamError('Некорректные данные нового устройства', 'TEAM_BAD_DEVICE');
     validatePublicKey(newDevice.publicKey);
     if (!isValidDeviceId(newDevice.deviceId) || deviceIdFromPublicKey(newDevice.publicKey) !== newDevice.deviceId) {
       throw new TeamError('deviceId не соответствует публичному ключу', 'TEAM_BAD_DEVICE');
     }
-    const team = this._readTeam();
-    if (!team || !Array.isArray(team.members)) return { restored: false, team: null, member: null, lost: null };
-    const lost = team.members.find((m) => m.deviceId === lostDeviceId);
-    if (!lost) return { restored: false, team: clone(team), member: null, lost: null };
     if (newDevice.deviceId === lostDeviceId) throw new TeamError('Новое устройство должно отличаться от потерянного', 'TEAM_BAD_DEVICE');
-    const clash = team.members.find((m) => m.deviceId === newDevice.deviceId && !m.revokedAt);
-    if (clash) throw new TeamError('Новое устройство уже в команде', 'TEAM_ALREADY_PAIRED');
-    const now = isoNow(this.now);
-    const wasOwner = lost.role === 'owner' || team.ownerDeviceId === lostDeviceId;
-    const wasRemote = lost.role === 'remote' || team.remoteDeviceId === lostDeviceId;
-    lost.revokedAt = now;
-    lost.pin = null;
-    lost.address = null;
-    const role = wasOwner ? 'owner' : (ROLES.includes(lost.role) ? lost.role : 'member');
-    const permissions = wasOwner ? [...PERMISSIONS] : validatePermissionsList(lost.permissions || defaultPermissions(role));
-    const member = {
-      deviceId: newDevice.deviceId,
-      name: typeof newDevice.name === 'string' && newDevice.name.trim() ? newDevice.name.trim().slice(0, 48) : 'Устройство',
-      publicKey: newDevice.publicKey,
-      role,
-      permissions,
-      platform: typeof newDevice.platform === 'string' && newDevice.platform ? newDevice.platform.slice(0, 32) : 'unknown',
-      pairedAt: now,
-      lastSeen: now,
-      revokedAt: null,
-      pin: null,
-      address: null,
-    };
-    validateMemberRecord(member);
-    team.members.push(member);
-    if (wasOwner) team.ownerDeviceId = member.deviceId;
-    if (wasRemote) team.remoteDeviceId = member.deviceId;
-    this._writeTeam(team);
-    return { restored: true, team: clone(team), member: clone(member), lost: clone(lost) };
+    const state = this._getState();
+    const records = teamId ? [this._findRecord(state, teamId)].filter(Boolean) : this._allRecords(state);
+    const before = JSON.stringify(state);
+    let first = null;
+    let changed = false;
+    for (const team of records) {
+      if (!Array.isArray(team.members)) continue;
+      const lost = team.members.find((m) => m.deviceId === lostDeviceId);
+      if (!lost || lost.revokedAt) continue;
+      const clash = team.members.find((m) => m.deviceId === newDevice.deviceId && !m.revokedAt);
+      if (clash) throw new TeamError('Новое устройство уже в команде', 'TEAM_ALREADY_PAIRED');
+      const now = isoNow(this.now);
+      const wasOwner = lost.role === 'owner' || team.ownerDeviceId === lostDeviceId;
+      const wasRemote = lost.role === 'remote' || team.remoteDeviceId === lostDeviceId;
+      lost.revokedAt = now;
+      lost.pin = null;
+      lost.address = null;
+      const role = wasOwner ? 'owner' : (ROLES.includes(lost.role) ? lost.role : 'member');
+      const permissions = wasOwner ? [...PERMISSIONS] : validatePermissionsList(lost.permissions || defaultPermissions(role));
+      const member = {
+        deviceId: newDevice.deviceId,
+        name: typeof newDevice.name === 'string' && newDevice.name.trim() ? newDevice.name.trim().slice(0, 48) : 'Устройство',
+        publicKey: newDevice.publicKey,
+        role,
+        permissions,
+        platform: typeof newDevice.platform === 'string' && newDevice.platform ? newDevice.platform.slice(0, 32) : 'unknown',
+        pairedAt: now,
+        lastSeen: now,
+        revokedAt: null,
+        pin: null,
+        address: null,
+      };
+      validateMemberRecord(member);
+      team.members.push(member);
+      if (wasOwner) team.ownerDeviceId = member.deviceId;
+      if (wasRemote) team.remoteDeviceId = member.deviceId;
+      if (!first) first = { team: clone(team), member: clone(member), lost: clone(lost) };
+      changed = true;
+    }
+    if (!changed) {
+      const active = this._readTeam(teamId);
+      return { restored: false, team: active ? clone(active) : null, member: null, lost: null };
+    }
+    this._writeState(state);
+    return { restored: true, ...first };
   }
 
   // MARK: Спаривание
@@ -741,8 +936,8 @@ export class TeamStore {
    * Добавить спаренное устройство на стороне инициатора (основного).
    * pin — SHA-256(SPKI) TLS-сертификата удалённого агента; address — host/port.
    */
-  addPairedDevice({ device, role = 'remote', pin, address = null } = {}) {
-    const team = this._requireTeam();
+  addPairedDevice({ device, role = 'remote', pin, address = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     if (!device || typeof device !== 'object') throw new TeamError('Некорректные данные устройства', 'TEAM_BAD_DEVICE');
     if (!ROLES.includes(role) || role === 'owner') throw new TeamError('Недопустимая роль для спаривания', 'TEAM_BAD_ROLE');
     const record = {
@@ -782,8 +977,8 @@ export class TeamStore {
    * TLS-сертификата): pin и адрес обновляются, роль и права сохраняются.
    * Отозванное устройство перепарить нельзя.
    */
-  repairPairedDevice({ device, pin, address = null } = {}) {
-    const team = this._requireTeam();
+  repairPairedDevice({ device, pin, address = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     if (!device || typeof device !== 'object') throw new TeamError('Некорректные данные устройства', 'TEAM_BAD_DEVICE');
     const existing = this._findActive(team, device.deviceId);
     if (device.deviceId === this.ensureIdentity().deviceId) {
@@ -809,7 +1004,7 @@ export class TeamStore {
   acceptPairing({ teamInfo, main, ownRole = 'remote' } = {}) {
     if (!teamInfo || typeof teamInfo !== 'object') throw new TeamError('Некорректные данные команды', 'TEAM_INVALID');
     if (!TEAM_LABELS.includes(teamInfo.label)) throw new TeamError('Некорректный режим команды', 'TEAM_BAD_LABEL');
-    const teamName = cleanName(teamInfo.name || (teamInfo.label === 'команда' ? 'Моя команда' : 'Моя связка'));
+    const teamName = cleanGroupName(teamInfo.name || (teamInfo.label === 'команда' ? 'Моя команда' : 'Моя связка'));
     if (!isValidDeviceId(teamInfo.id) && !/^team_[0-9a-f]{8,32}$/.test(String(teamInfo.id))) {
       throw new TeamError('Некорректный id команды', 'TEAM_INVALID');
     }
@@ -818,109 +1013,112 @@ export class TeamStore {
     validateMemberRecord({ ...main, role: 'main', permissions: [] });
     const device = this.ensureIdentity();
     if (main.deviceId === device.deviceId) throw new TeamError('Нельзя спарить устройство с самим собой', 'TEAM_BAD_DEVICE');
-    let team = this._readTeam();
-    if (team && team.id !== teamInfo.id) {
-      throw new TeamError('Это устройство уже состоит в другой команде', 'TEAM_EXISTS');
-    }
-    if (!team) {
-      const ownerId = isValidDeviceId(teamInfo.ownerDeviceId) ? teamInfo.ownerDeviceId : main.deviceId;
-      const now = isoNow(this.now);
-      const remoteId = ownRole === 'remote' ? device.deviceId : (isValidDeviceId(teamInfo.remoteDeviceId) ? teamInfo.remoteDeviceId : null);
+    const state = this._getState();
+    let team = this._findRecord(state, teamInfo.id);
+    if (team) {
+      // Команда уже есть локально (повторное спаривание или владелец передал её).
+      const ownerId = isValidDeviceId(teamInfo.ownerDeviceId) ? teamInfo.ownerDeviceId : team.ownerDeviceId;
+      team.ownerDeviceId = ownerId;
+      team.name = teamName;
+      const local = team.members.find((m) => m.deviceId === device.deviceId);
+      if (!local) throw new TeamError('Локальное устройство не найдено в команде', 'TEAM_INVALID');
+      if (ownRole === 'remote' && team.remoteDeviceId && team.remoteDeviceId !== device.deviceId) {
+        const otherRemote = team.members.find((m) => m.deviceId === team.remoteDeviceId && !m.revokedAt);
+        if (otherRemote) throw new TeamError('В команде уже есть удалённое устройство', 'TEAM_REMOTE_EXISTS');
+      }
+      local.role = ownRole;
+      local.permissions = defaultPermissions(ownRole);
+      local.name = device.name;
+      local.platform = device.platform;
+      local.pairedAt = isoNow(this.now);
+      local.lastSeen = isoNow(this.now);
+      local.revokedAt = null;
+      if (ownRole === 'remote') team.remoteDeviceId = device.deviceId;
+      else if (team.remoteDeviceId === device.deviceId) team.remoteDeviceId = null;
+
+      let mainMember = team.members.find((m) => m.deviceId === main.deviceId);
       const mainRole = ownerId === main.deviceId ? 'owner' : 'main';
-      team = {
-        schemaVersion: TEAM_SCHEMA_VERSION,
-        id: teamInfo.id,
-        label: teamInfo.label,
-        name: teamName,
-        ownerDeviceId: ownerId,
-        remoteDeviceId: remoteId,
-        permissions: [...PERMISSIONS],
-        settings: defaultTeamSettings(),
-        createdAt: teamInfo.createdAt || now,
-        members: [
-          baseMember(this.now, {
-            deviceId: main.deviceId,
-            name: main.name,
-            publicKey: main.publicKey,
-            role: mainRole,
-            permissions: defaultPermissions(mainRole),
-            platform: main.platform || 'unknown',
-            pairedAt: now,
-            lastSeen: now,
-          }),
-          baseMember(this.now, {
-            deviceId: device.deviceId,
-            name: device.name,
-            publicKey: device.publicKey,
-            role: ownRole,
-            permissions: defaultPermissions(ownRole),
-            platform: device.platform,
-            pairedAt: now,
-            lastSeen: now,
-          }),
-        ],
-      };
-      this._writeTeam(team);
+      if (!mainMember) {
+        team.members.push(baseMember(this.now, {
+          deviceId: main.deviceId,
+          name: main.name,
+          publicKey: main.publicKey,
+          role: mainRole,
+          permissions: defaultPermissions(mainRole),
+          platform: main.platform || 'unknown',
+          pairedAt: isoNow(this.now),
+          lastSeen: isoNow(this.now),
+        }));
+      } else {
+        if (mainMember.revokedAt) throw new TeamError('Устройство отозвано: спаривание отклонено', 'TEAM_DEVICE_REVOKED');
+        mainMember.name = main.name;
+        mainMember.role = mainRole;
+        mainMember.permissions = defaultPermissions(mainRole);
+        mainMember.pairedAt = isoNow(this.now);
+        mainMember.revokedAt = null;
+      }
+      for (const m of team.members) {
+        if (m.deviceId !== ownerId && m.role === 'owner') {
+          m.role = 'main';
+          m.permissions = defaultPermissions('main');
+        }
+      }
+      state.activeId = team.id;
+      this._writeState(state);
       return clone(team);
     }
 
-    // Команда уже есть (например, владелец передал её или это повторное спаривание).
-    const ownerId = isValidDeviceId(teamInfo.ownerDeviceId) ? teamInfo.ownerDeviceId : team.ownerDeviceId;
-    team.ownerDeviceId = ownerId;
-    team.label = teamInfo.label;
-    team.name = teamName;
-    const local = team.members.find((m) => m.deviceId === device.deviceId);
-    if (!local) throw new TeamError('Локальное устройство не найдено в команде', 'TEAM_INVALID');
-    if (ownRole === 'remote' && team.remoteDeviceId && team.remoteDeviceId !== device.deviceId) {
-      const otherRemote = team.members.find((m) => m.deviceId === team.remoteDeviceId && !m.revokedAt);
-      if (otherRemote) throw new TeamError('В команде уже есть удалённое устройство', 'TEAM_REMOTE_EXISTS');
+    if (teamInfo.label === 'связка' && state.link) {
+      throw new TeamError('У этого устройства уже есть своя связка', 'TEAM_EXISTS');
     }
-    local.role = ownRole;
-    local.permissions = defaultPermissions(ownRole);
-    local.name = device.name;
-    local.platform = device.platform;
-    local.pairedAt = isoNow(this.now);
-    local.lastSeen = isoNow(this.now);
-    local.revokedAt = null;
-    if (ownRole === 'remote') team.remoteDeviceId = device.deviceId;
-    else if (team.remoteDeviceId === device.deviceId) team.remoteDeviceId = null;
-
-    let mainMember = team.members.find((m) => m.deviceId === main.deviceId);
+    const ownerId = isValidDeviceId(teamInfo.ownerDeviceId) ? teamInfo.ownerDeviceId : main.deviceId;
+    const now = isoNow(this.now);
+    const remoteId = ownRole === 'remote' ? device.deviceId : (isValidDeviceId(teamInfo.remoteDeviceId) ? teamInfo.remoteDeviceId : null);
     const mainRole = ownerId === main.deviceId ? 'owner' : 'main';
-    if (!mainMember) {
-      team.members.push(baseMember(this.now, {
-        deviceId: main.deviceId,
-        name: main.name,
-        publicKey: main.publicKey,
-        role: mainRole,
-        permissions: defaultPermissions(mainRole),
-        platform: main.platform || 'unknown',
-        pairedAt: isoNow(this.now),
-        lastSeen: isoNow(this.now),
-      }));
-    } else {
-      if (mainMember.revokedAt) throw new TeamError('Устройство отозвано: спаривание отклонено', 'TEAM_DEVICE_REVOKED');
-      mainMember.name = main.name;
-      mainMember.role = mainRole;
-      mainMember.permissions = defaultPermissions(mainRole);
-      mainMember.pairedAt = isoNow(this.now);
-      mainMember.revokedAt = null;
-    }
-    // Владелец всегда один: у остальных владельческих записей роль понижается.
-    for (const m of team.members) {
-      if (m.deviceId !== ownerId && m.role === 'owner') {
-        m.role = 'main';
-        m.permissions = defaultPermissions('main');
-      }
-    }
-    this._writeTeam(team);
+    team = {
+      schemaVersion: TEAM_SCHEMA_VERSION,
+      id: teamInfo.id,
+      label: teamInfo.label,
+      name: teamName,
+      ownerDeviceId: ownerId,
+      remoteDeviceId: remoteId,
+      permissions: [...PERMISSIONS],
+      settings: defaultTeamSettings(),
+      createdAt: teamInfo.createdAt || now,
+      members: [
+        baseMember(this.now, {
+          deviceId: main.deviceId,
+          name: main.name,
+          publicKey: main.publicKey,
+          role: mainRole,
+          permissions: defaultPermissions(mainRole),
+          platform: main.platform || 'unknown',
+          pairedAt: now,
+          lastSeen: now,
+        }),
+        baseMember(this.now, {
+          deviceId: device.deviceId,
+          name: device.name,
+          publicKey: device.publicKey,
+          role: ownRole,
+          permissions: defaultPermissions(ownRole),
+          platform: device.platform,
+          pairedAt: now,
+          lastSeen: now,
+        }),
+      ],
+    };
+    if (teamInfo.label === 'связка') state.link = team;
+    else state.teams.push(team);
+    state.activeId = team.id;
+    this._writeState(state);
     return clone(team);
   }
 
   // MARK: Синхронизация состава (v0.8: права/роли, без секретов)
 
-  buildTeamSyncPayload() {
-    const team = this._requireTeam();
+  buildTeamSyncPayload(teamId = null) {
+    const team = this._requireTeam(teamId);
     return {
       teamId: team.id,
       label: team.label,
@@ -944,8 +1142,13 @@ export class TeamStore {
    * Применить снимок состава от владельца/team.manage. Pin и адреса уже
    * спаренных устройств сохраняются локально; отозванным доступ закрывается.
    */
-  applyTeamSync(snapshot, { actorId = null } = {}) {
-    const team = this._requireTeam();
+  applyTeamSync(snapshot, { actorId = null, teamId = null } = {}) {
+    let targetId = teamId;
+    if (!targetId && snapshot && typeof snapshot.teamId === 'string') {
+      const state = this._getState();
+      if (this._findRecord(state, snapshot.teamId)) targetId = snapshot.teamId;
+    }
+    const team = this._requireTeam(targetId);
     const actor = this._actor(team, actorId);
     this._requireManage(team, actor);
     if (!snapshot || typeof snapshot !== 'object' || snapshot.teamId !== team.id) {
@@ -1045,14 +1248,30 @@ export class TeamStore {
   }
 
   /** Выйти из команды (после авторизованного уведомления об отзыве). */
-  clearTeam() {
-    this._team = null;
-    this._writeTeam(null);
+  clearTeam({ teamId = null } = {}) {
+    const state = this._getState();
+    if (teamId === null || teamId === undefined) {
+      // v0.11-совместимость: полный выход — устройство покидает все группы.
+      state.teams = [];
+      state.link = null;
+      state.activeId = null;
+      this._writeState(state);
+      return true;
+    }
+    if (state.link && state.link.id === teamId) state.link = null;
+    state.teams = state.teams.filter((t) => t.id !== teamId);
+    if (state.activeId === teamId) state.activeId = this._defaultActiveId(state);
+    this._writeState(state);
     return true;
   }
 
-  markLastSeen(deviceId, when = null) {
-    const team = this._readTeam();
+  _resolveAnyRecordWithMember(deviceId) {
+    const state = this._getState();
+    return this._allRecords(state).find((t) => t.members.some((m) => m.deviceId === deviceId)) || null;
+  }
+
+  markLastSeen(deviceId, when = null, teamId = null) {
+    const team = this._readTeam(teamId) || this._resolveAnyRecordWithMember(deviceId);
     if (!team) return null;
     const member = team.members.find((m) => m.deviceId === deviceId);
     if (!member) return null;
@@ -1061,8 +1280,8 @@ export class TeamStore {
     return clone(member);
   }
 
-  updatePin(deviceId, pin, address = null) {
-    const team = this._requireTeam();
+  updatePin(deviceId, pin, address = null, teamId = null) {
+    const team = this._requireTeam(teamId);
     const member = this._findActive(team, deviceId);
     if (pin !== null && !isPin(pin)) throw new TeamError('Некорректный pin сертификата', 'TEAM_BAD_PIN');
     member.pin = pin;
@@ -1071,30 +1290,36 @@ export class TeamStore {
     return clone(member);
   }
 
-  /** Полный снимок для локального UI/моста (без приватных ключей и pin целиком). */
-  publicTeam() {
-    const device = this.publicDevice();
-    const team = this._readTeam();
-    if (!team) {
-      return {
-        schemaVersion: TEAM_SCHEMA_VERSION,
-        device: { ...device, role: null, roleLabel: null, permissions: [], effectivePermissions: [], isOwner: false },
-        team: null,
-        capabilities: {
-          canManageTeam: false,
-          canManageDevices: false,
-          canManagePermissions: false,
-          canViewKeys: false,
-          canEditKeys: false,
-          canManageKeys: false,
-          canSync: false,
-          canManageVoteSettings: false,
-          canVote: false,
-        },
-      };
+  /** Локальные аккаунты (v0.11) → какому аккаунту принадлежит устройство (v0.12 UI). */
+  accountDirectory() {
+    const dir = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(this.home, 'accounts.json'), 'utf8'));
+      const accounts = parsed && parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {};
+      for (const account of Object.values(accounts)) {
+        if (!account || typeof account !== 'object') continue;
+        const devices = account.devices && typeof account.devices === 'object' ? account.devices : {};
+        const label = account.displayName || account.login || 'Локальный аккаунт';
+        for (const [deviceId, binding] of Object.entries(devices)) {
+          if (!binding || binding.revokedAt) continue;
+          if (dir[deviceId]) continue;
+          dir[deviceId] = {
+            accountId: account.id || null,
+            login: account.login || null,
+            displayName: account.displayName || '',
+            label,
+          };
+        }
+      }
+    } catch {
+      // accounts.json отсутствует/повреждён — UI покажет «локальный аккаунт не привязан».
     }
+    return dir;
+  }
+
+  _publicGroup(team, device, accountDir, activeId) {
     const local = team.members.find((m) => m.deviceId === device.deviceId) || null;
-    const localPerms = this.effectivePermissions(device.deviceId);
+    const localPerms = this._effectiveIn(team, device.deviceId);
     const isOwner = Boolean(local && (local.role === 'owner' || team.ownerDeviceId === device.deviceId));
     const settings = normalizeTeamSettings(team.settings, new Set(team.members.map((m) => m.deviceId)));
     const members = team.members.map((m) => {
@@ -1114,6 +1339,7 @@ export class TeamStore {
         pairedAt: m.pairedAt || null,
         lastSeen: m.lastSeen || null,
         address: m.address ? { host: m.address.host, port: m.address.port } : null,
+        account: accountDir[m.deviceId] || null,
         fingerprint: fingerprint(m.publicKey),
         fingerprintShort: shortFingerprint(fingerprint(m.publicKey)),
         certPinShort: m.pin ? shortFingerprint(m.pin) : null,
@@ -1121,27 +1347,23 @@ export class TeamStore {
       };
     });
     const localMember = members.find((m) => m.isLocal) || null;
+    const kind = team.label === 'связка' ? 'link' : 'team';
     return {
       schemaVersion: TEAM_SCHEMA_VERSION,
-      device: {
-        ...device,
-        role: localMember ? localMember.role : null,
-        roleLabel: localMember ? localMember.roleLabel : null,
-        permissions: localPerms,
-        effectivePermissions: localPerms,
-        isOwner,
-      },
-      team: {
-        id: team.id,
-        label: team.label,
-        name: team.name,
-        ownerDeviceId: team.ownerDeviceId,
-        remoteDeviceId: team.remoteDeviceId || null,
-        createdAt: team.createdAt,
-        permissions: [...PERMISSIONS],
-        settings,
-        members,
-      },
+      id: team.id,
+      kind,
+      label: team.label,
+      name: team.name,
+      ownerDeviceId: team.ownerDeviceId,
+      remoteDeviceId: team.remoteDeviceId || null,
+      createdAt: team.createdAt,
+      permissions: [...PERMISSIONS],
+      settings,
+      members,
+      active: team.id === activeId,
+      localRole: localMember ? localMember.role : null,
+      localRoleLabel: localMember ? localMember.roleLabel : null,
+      isOwner,
       capabilities: {
         isOwner,
         canManageTeam: isOwner || localPerms.includes('team.manage'),
@@ -1155,6 +1377,63 @@ export class TeamStore {
         canManageVoteSettings: isOwner || localPerms.includes('team.manage'),
         canVote: this.isVoteEligible(device.deviceId, team, settings),
       },
+    };
+  }
+
+  /** Полный снимок для локального UI/моста (без приватных ключей и pin целиком). */
+  publicTeam(teamId = null) {
+    const device = this.publicDevice();
+    const state = this._getState();
+    const activeId = state.activeId || null;
+    const accountDir = this.accountDirectory();
+    const group = this._resolveRecord(state, teamId);
+    const emptyCaps = {
+      canManageTeam: false,
+      canManageDevices: false,
+      canManagePermissions: false,
+      canViewKeys: false,
+      canEditKeys: false,
+      canManageKeys: false,
+      canSync: false,
+      canManageVoteSettings: false,
+      canVote: false,
+    };
+    const teams = state.teams.map((t) => this._publicGroup(t, device, accountDir, activeId));
+    const link = state.link ? this._publicGroup(state.link, device, accountDir, activeId) : null;
+    const teamsForDevice = teams.filter((t) => t.members.some((m) => m.isLocal && !m.revoked));
+    if (!group) {
+      return {
+        schemaVersion: TEAM_STATE_SCHEMA_VERSION,
+        device: { ...device, role: null, roleLabel: null, permissions: [], effectivePermissions: [], isOwner: false },
+        team: null,
+        teams: [],
+        link: null,
+        activeId: null,
+        activeKind: null,
+        groups: [],
+        capabilities: { isOwner: false, ...emptyCaps },
+      };
+    }
+    const active = this._publicGroup(group, device, accountDir, activeId);
+    const localPerms = this._effectiveIn(group, device.deviceId);
+    const isOwner = active.isOwner;
+    return {
+      schemaVersion: TEAM_STATE_SCHEMA_VERSION,
+      device: {
+        ...device,
+        role: active.localRole,
+        roleLabel: active.localRoleLabel,
+        permissions: localPerms,
+        effectivePermissions: localPerms,
+        isOwner,
+      },
+      team: active,
+      teams: teamsForDevice,
+      link,
+      activeId,
+      activeKind: activeId ? (state.link && state.link.id === activeId ? 'link' : 'team') : (group.id === activeId ? active.kind : null),
+      groups: [...(link ? [link] : []), ...teamsForDevice],
+      capabilities: { isOwner, ...active.capabilities },
     };
   }
 }

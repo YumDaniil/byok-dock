@@ -204,7 +204,7 @@ struct TeamSelfTest {
 
         let status0 = client.send("device.status")
         check(status0["ok"] as? Bool == true, "device.status: ok")
-        checkEqual(status0["version"] as? String ?? "", "0.11.0", "версия runtime 0.11.0")
+        checkEqual(status0["version"] as? String ?? "", "0.12.0", "версия runtime 0.12.0")
         check(status0["team"] is NSNull || status0["team"] == nil, "команды ещё нет")
         check(status0["control"] is [String: Any], "control в статусе")
         let device = status0["device"] as? [String: Any] ?? [:]
@@ -227,8 +227,12 @@ struct TeamSelfTest {
         check(members.count == 1, "в команде один участник")
         checkEqual(members.first?["role"] as? String ?? "", "owner", "создатель — владелец")
         check((members.first?["permissions"] as? [String] ?? []).count == 8, "у владельца все 8 прав")
-        let createdAgain = client.send("team.create", ["label": "связка"])
-        check(createdAgain["ok"] as? Bool == false && code(createdAgain) == "TEAM_EXISTS", "повторное создание → TEAM_EXISTS")
+        let createdAgain = client.send("team.create", ["label": "команда", "name": "Вторая"])
+        check(createdAgain["ok"] as? Bool == true, "вторая команда создаётся")
+        let createdLink = client.send("team.create", ["label": "связка", "name": "Дом-связка"])
+        check(createdLink["ok"] as? Bool == true, "связка создаётся")
+        let duplicateLink = client.send("team.create", ["label": "связка"])
+        check(duplicateLink["ok"] as? Bool == false && code(duplicateLink) == "TEAM_LINK_EXISTS", "вторая связка → TEAM_LINK_EXISTS")
 
         let renamedDevice = client.send("device.name.set", ["name": "Домашний сервер"])
         check(renamedDevice["ok"] as? Bool == true, "device.name.set: ok")

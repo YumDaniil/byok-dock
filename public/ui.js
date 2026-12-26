@@ -7,6 +7,7 @@
   const LS_THEME = 'byokdock_theme';
   const LS_ACCENT = 'byokdock_accent';
   const LS_FIRST_RUN = 'byokdock_first_run_hints';
+  const LS_NAV_GROUPS = 'byokdock_nav_groups';
   const THEMES = ['light', 'dark', 'system'];
   const ACCENTS = ['neutral', 'amber', 'blue', 'mint', 'violet'];
   // Схема собирается из частей, чтобы статический тест «без внешних URL» оставался строгим.
@@ -53,6 +54,31 @@
       eyebrow: 'Конфигурация',
       title: 'Настройки',
       subtitle: 'Оформление, сервер, SSH, устройства и локальная безопасность',
+    },
+    'link-create': {
+      eyebrow: 'Связки',
+      title: 'Создать связку',
+      subtitle: 'Одна связка на устройство: личные устройства и общие ключи под одной крышей',
+    },
+    link: {
+      eyebrow: 'Связки',
+      title: 'Связка',
+      subtitle: 'Личная связка устройств: роли, права, ключи, голосования и синхронизация',
+    },
+    'team-create': {
+      eyebrow: 'Команды',
+      title: 'Создать команду',
+      subtitle: 'Команд может быть сколько угодно; устройство может состоять сразу в нескольких',
+    },
+    'team-join': {
+      eyebrow: 'Команды',
+      title: 'Вступить в команду',
+      subtitle: 'Присоединение устройства к команде по коду спаривания',
+    },
+    team: {
+      eyebrow: 'Команды',
+      title: 'Команда',
+      subtitle: 'Участники, роли, права, ключи, голосования и синхронизация команды',
     },
   };
 
@@ -311,6 +337,12 @@
     accountBusy: false,
     accountNotice: null,
     accountWork: null,
+    /* v0.12.0: коллекция команд и одна связка */
+    selectedGroupId: null,
+    navGroupCollapsed: null,
+    groupBusy: false,
+    groupDraft: null,
+    groupNotice: null,
   };
 
   class ApiError extends Error {
@@ -552,7 +584,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.11.0';
+    return '0.12.0';
   }
 
   function activePortNumber() {
@@ -956,12 +988,121 @@
   /* ------------------------------------------------------------------ */
 
   function normalizeView(view) {
-    return view === 'hermes' ? 'integrations' : view;
+    const raw = view === 'hermes' ? 'integrations' : view;
+    if (raw === 'groups' || raw === 'team-view') return 'team';
+    return raw;
   }
 
   function viewFromHash() {
     const raw = normalizeView(String(location.hash || '').replace(/^#\/?/, ''));
     return Object.prototype.hasOwnProperty.call(VIEW_META, raw) ? raw : 'overview';
+  }
+
+  function navGroupState() {
+    if (state.navGroupCollapsed && typeof state.navGroupCollapsed === 'object') return state.navGroupCollapsed;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(storageGet(LS_NAV_GROUPS, '{}'));
+    } catch {
+      parsed = null;
+    }
+    const base = { links: true, teams: true };
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.links === 'boolean') base.links = parsed.links;
+      if (typeof parsed.teams === 'boolean') base.teams = parsed.teams;
+    }
+    state.navGroupCollapsed = base;
+    return base;
+  }
+
+  function applyNavGroupState() {
+    const open = navGroupState();
+    const links = $('navGroupLinks');
+    const teams = $('navGroupTeams');
+    if (links) {
+      links.classList.toggle('is-closed', open.links === false);
+      const head = links.querySelector('.nav-group-head');
+      if (head) head.setAttribute('aria-expanded', open.links === false ? 'false' : 'true');
+    }
+    if (teams) {
+      teams.classList.toggle('is-closed', open.teams === false);
+      const head = teams.querySelector('.nav-group-head');
+      if (head) head.setAttribute('aria-expanded', open.teams === false ? 'false' : 'true');
+    }
+  }
+
+  function toggleNavGroup(group) {
+    if (group !== 'links' && group !== 'teams') return;
+    const value = navGroupState();
+    value[group] = value[group] === false;
+    state.navGroupCollapsed = value;
+    storageSet(LS_NAV_GROUPS, JSON.stringify(value));
+    applyNavGroupState();
+  }
+
+  function deviceGroupsList() {
+    const ds = state.deviceStatus;
+    if (!ds || typeof ds !== 'object') return [];
+    if (Array.isArray(ds.groups) && ds.groups.length) return ds.groups;
+    const list = [];
+    if (ds.link) list.push(ds.link);
+    if (Array.isArray(ds.teams)) list.push(...ds.teams);
+    return list;
+  }
+
+  function teamAccountLabel(member) {
+    if (!member) return 'Локальный аккаунт не привязан';
+    const account = member.account;
+    if (!account) return 'Локальный аккаунт не привязан';
+    const name = account.label || account.displayName || account.login || 'Локальный аккаунт';
+    return `Аккаунт: ${name}`;
+  }
+
+  function renderSidebarGroups() {
+    const linksEl = $('navLinksItems');
+    const teamsEl = $('navTeamsItems');
+    if (!linksEl || !teamsEl) return;
+    const groups = deviceGroupsList();
+    const link = state.deviceStatus && state.deviceStatus.link
+      ? state.deviceStatus.link
+      : (groups.find((g) => g && (g.kind === 'link' || g.label === 'связка')) || null);
+    const teams = (Array.isArray(state.deviceStatus && state.deviceStatus.teams) && state.deviceStatus.teams.length
+      ? state.deviceStatus.teams
+      : groups.filter((g) => g && g.kind !== 'link' && g.label !== 'связка'))
+      .filter((g) => g && Array.isArray(g.members) ? g.members.some((m) => m.isLocal && !m.revoked) : true);
+    const linkHtml = link
+      ? `<button class="nav-item nav-sub-item ${state.view === 'link' ? 'is-active' : ''}" type="button" data-action="open-group" data-kind="link" data-team-id="${esc(link.id)}"><span class="fi">◇</span><span class="nav-label">Связка «${esc(link.name)}»</span></button>`
+      : `<button class="nav-item nav-sub-item ${state.view === 'link-create' ? 'is-active' : ''}" type="button" data-action="nav" data-view="link-create"><span class="fi">＋</span><span class="nav-label">Создать связку</span></button>`;
+    linksEl.innerHTML = linkHtml;
+    const teamItems = teams.map((team) => `<button class="nav-item nav-sub-item ${state.view === 'team' && state.selectedGroupId === team.id ? 'is-active' : ''}" type="button" data-action="open-group" data-kind="team" data-team-id="${esc(team.id)}"><span class="fi">◇</span><span class="nav-label">Команда «${esc(team.name)}»</span></button>`).join('');
+    teamsEl.innerHTML = `<button class="nav-item nav-sub-item ${state.view === 'team-create' ? 'is-active' : ''}" type="button" data-action="nav" data-view="team-create"><span class="fi">＋</span><span class="nav-label">Создать команду</span></button>
+      <button class="nav-item nav-sub-item ${state.view === 'team-join' ? 'is-active' : ''}" type="button" data-action="nav" data-view="team-join"><span class="fi">↳</span><span class="nav-label">Вступить в команду</span></button>${teamItems}`;
+    applyNavGroupState();
+  }
+
+  function currentGroup() {
+    const groups = deviceGroupsList();
+    if (state.selectedGroupId) {
+      const found = groups.find((g) => g && g.id === state.selectedGroupId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function groupViewMeta(view) {
+    if (view === 'link' || view === 'team') {
+      const group = currentGroup();
+      if (group) {
+        return {
+          eyebrow: view === 'link' ? 'Связки' : 'Команды',
+          title: `${view === 'link' ? 'Связка' : 'Команда'} «${group.name}»`,
+          subtitle: view === 'link'
+            ? 'Личная связка устройств: роли, права, ключи, голосования и синхронизация'
+            : 'Участники, роли, права, ключи, голосования и синхронизация команды',
+        };
+      }
+    }
+    return VIEW_META[view] || VIEW_META.overview;
   }
 
   function navigate(view, { updateHash = true } = {}) {
@@ -974,8 +1115,8 @@
       state.remoteDraft = null;
       state.logsKind = null;
     }
-    document.querySelectorAll('.nav-item').forEach((button) => {
-      const active = button.dataset.view === view;
+    document.querySelectorAll('.nav-item[data-view]').forEach((button) => {
+      const active = button.dataset.view === view && !button.dataset.kind;
       button.classList.toggle('is-active', active);
       if (active) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
@@ -983,7 +1124,7 @@
     document.querySelectorAll('.view').forEach((section) => {
       section.hidden = section.dataset.view !== view;
     });
-    const meta = VIEW_META[view];
+    const meta = groupViewMeta(view);
     const eyebrow = $('pageEyebrow');
     const title = $('pageTitle');
     const subtitle = $('pageSubtitle');
@@ -1002,6 +1143,7 @@
     } catch {
       // ignore
     }
+    renderSidebarGroups();
     loadView(view);
   }
 
@@ -1047,6 +1189,12 @@
     const refreshButton = document.querySelector('[data-action="refresh"]');
     if (refreshButton) refreshButton.classList.add('is-busy');
     try {
+      if (['link-create', 'link', 'team-create', 'team-join', 'team'].includes(view)) {
+        renderGroupView(view);
+        if (isApp) refreshDeviceStatus();
+        updateChrome();
+        return;
+      }
       if (view === 'settings') {
         if (isApp) {
           await loadAppSettings(token, view, silent);
@@ -1349,7 +1497,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.11.0 · токены</p>
+        <p class="eyebrow">v0.12.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -1779,7 +1927,7 @@
   function accountHeadHtml() {
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.11.0 · профиль</p>
+        <p class="eyebrow">v0.12.0 · профиль</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Локальный профиль без внешнего сервера: пароль хранится только как scrypt-хеш, сессии — как хеши токенов. Устройства привязаны к аккаунту; публичная аналитика по умолчанию выключена.</p>
       </div>
@@ -4266,9 +4414,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.11.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.12.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.11.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.12.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -4330,6 +4478,277 @@ hermes config set model.base_url ""</pre>`;
   }
 
   /* ------------------------------------------------------------------ */
+  /* v0.12.0: связки и команды — коллекция, названия, экраны            */
+  /* ------------------------------------------------------------------ */
+
+  function groupScreenHead(eyebrow, title, lede, actions = '') {
+    return `<div class="section-head group-head">
+      <div>
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h2>${esc(title)}</h2>
+        <p class="section-sub">${esc(lede)}</p>
+      </div>
+      ${actions ? `<div class="section-actions">${actions}</div>` : ''}
+    </div>`;
+  }
+
+  function appOnlyScreen(title, text) {
+    return `<div class="group-screen">
+      ${groupScreenHead('BYOK Dock', title, text)}
+      <div class="section-open">
+        <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>Раздел доступен в приложении BYOK Dock: связки и команды работают с устройствами и локальными аккаунтами на этом Mac.</div></div>
+        <div class="auth-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="overview">На главную</button></div>
+      </div>
+    </div>`;
+  }
+
+  function groupCreateScreenHtml(kind) {
+    const isLink = kind === 'link';
+    const title = isLink ? 'Создать связку' : 'Создать команду';
+    const defaultName = isLink ? 'Моя связка' : 'Моя команда';
+    const hint = isLink
+      ? 'Связка — одна на устройство. Сюда можно собрать свои устройства и общие ключи; команды при этом остаются отдельными.'
+      : 'Команд может быть сколько угодно. Устройство может состоять в своей связке и одновременно в нескольких командах.';
+    const ds = state.deviceStatus;
+    const existingLink = ds && ds.link;
+    if (isLink && existingLink) {
+      return `<div class="group-screen">
+        ${groupScreenHead('Связки', title, 'У этого устройства уже есть связка — она может быть только одна')}
+        <div class="section-open">
+          <p class="body-text">Текущая связка: <strong>«${esc(existingLink.name)}»</strong>.</p>
+          <div class="auth-actions"><button class="btn btn-primary btn-small" type="button" data-action="open-group" data-kind="link" data-team-id="${esc(existingLink.id)}">Открыть связку</button></div>
+        </div>
+      </div>`;
+    }
+    return `<div class="group-screen">
+      ${groupScreenHead(isLink ? 'Связки' : 'Команды', title, hint)}
+      <div class="section-open">
+        <form id="groupCreateForm" class="form-stack group-form" data-kind="${isLink ? 'link' : 'team'}" novalidate>
+          <div class="field-block">
+            <label class="field" for="groupNameInput"><span>Название</span></label>
+            <input id="groupNameInput" class="input" type="text" maxlength="40" autocomplete="off" placeholder="${esc(defaultName)}" value="${esc((state.groupDraft && state.groupDraft[kind]) || defaultName)}">
+            <p class="field-hint">От 1 до 40 печатных символов. Потом название можно изменить.</p>
+          </div>
+          <div class="auth-actions">
+            <button class="btn btn-primary btn-small" type="submit" ${state.groupBusy ? 'disabled' : ''}>${isLink ? 'Создать связку' : 'Создать команду'}</button>
+            <button class="btn btn-small" type="button" data-action="nav" data-view="overview">Отмена</button>
+          </div>
+          <p class="field-hint">Создатель становится владельцем и может передать владение другому основному устройству.</p>
+        </form>
+      </div>
+    </div>`;
+  }
+
+  function teamJoinScreenHtml() {
+    const ds = state.deviceStatus;
+    if (!ds || !ds.device) {
+      return `<div class="group-screen">${groupScreenHead('Команды', 'Вступить в команду', 'Загрузка модуля устройств…')}<div class="section-open"><p class="muted">Загрузка…</p></div></div>`;
+    }
+    const control = ds.control || {};
+    const pending = control.pending || null;
+    const pendingHtml = pending ? `<div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>
+        <strong>Запрос на вступление:</strong> «${esc(pending.name || 'Устройство')}» (<code>${esc(pending.deviceId || '')}</code>) просит роль «${esc(roleLabel(pending.role))}» в команде «${esc(pending.teamName || '')}».
+        <div class="auth-actions">
+          <button class="btn btn-primary btn-small" type="button" data-action="device-pair-confirm" data-request-id="${esc(pending.requestId || '')}" ${state.deviceBusy.control ? 'disabled' : ''}>Подтвердить</button>
+          <button class="btn btn-danger-ghost btn-small" type="button" data-action="device-pair-reject" data-request-id="${esc(pending.requestId || '')}" ${state.deviceBusy.control ? 'disabled' : ''}>Отклонить</button>
+        </div></div></div>` : '';
+    return `<div class="group-screen">
+      ${groupScreenHead('Команды', 'Вступить в команду', 'Основное устройство команды добавляет это устройство по одноразовому коду — роль и права назначит команда')}
+      <div class="section-open">
+        ${pendingHtml}
+        <p class="body-text">1. Включите приём LAN-соединений на этом устройстве. 2. Сообщите основному устройству команды адрес и код спаривания. 3. Подтвердите запрос здесь — устройство появится в команде с назначенной ролью.</p>
+        ${deviceControlCardHtml(ds)}
+      </div>
+    </div>`;
+  }
+
+  function groupActivatePromptHtml(group) {
+    return `<div class="section-open">
+      <p class="body-text">Группа «${esc(group.name)}» не активна. Активная команда/связка используется ключами, голосованиями и синхронизацией.</p>
+      <div class="auth-actions"><button class="btn btn-primary btn-small" type="button" data-action="group-activate" data-team-id="${esc(group.id)}" ${state.groupBusy ? 'disabled' : ''}>Сделать активной</button></div>
+    </div>`;
+  }
+
+  function groupRenameFormHtml(group) {
+    if (!group || !group.capabilities || !group.capabilities.canManageTeam) return '';
+    return `<form id="groupRenameForm" class="inline-form group-rename-form" data-team-id="${esc(group.id)}" novalidate>
+      <div class="field-block">
+        <label class="field" for="groupRenameInput"><span>Название</span></label>
+        <input id="groupRenameInput" class="input" type="text" maxlength="40" autocomplete="off" value="${esc(group.name)}">
+      </div>
+      <button class="btn btn-small" type="submit" ${state.groupBusy ? 'disabled' : ''}>Переименовать</button>
+      <p class="field-hint">1–40 символов. Переименовать может владелец или устройство с правом team.manage.</p>
+    </form>`;
+  }
+
+  function renderGroupView(view) {
+    const target = {
+      'link-create': $('linkCreateContent'),
+      'link': $('linkContent'),
+      'team-create': $('teamCreateContent'),
+      'team-join': $('teamJoinContent'),
+      'team': $('teamContent'),
+    }[view];
+    if (!target) return;
+    const meta = groupViewMeta(view);
+    const eyebrow = $('pageEyebrow');
+    const title = $('pageTitle');
+    const subtitle = $('pageSubtitle');
+    if (eyebrow) eyebrow.textContent = meta.eyebrow;
+    if (title) title.textContent = meta.title;
+    if (subtitle) subtitle.textContent = meta.subtitle;
+    if (!isApp) {
+      target.innerHTML = appOnlyScreen(meta.title, 'Локальные аккаунты, связки и команды доступны в приложении BYOK Dock.');
+      return;
+    }
+    if (view === 'link-create' || view === 'team-create') {
+      target.innerHTML = groupCreateScreenHtml(view === 'link-create' ? 'link' : 'team');
+      return;
+    }
+    if (view === 'team-join') {
+      target.innerHTML = teamJoinScreenHtml();
+      return;
+    }
+    const ds = state.deviceStatus;
+    if (!ds || !ds.device) {
+      target.innerHTML = `<div class="group-screen">${groupScreenHead(meta.eyebrow, meta.title, state.deviceStatusError || 'Загрузка модуля устройств…')}<div class="section-open"><p class="muted">${state.deviceStatusError ? esc(state.deviceStatusError) : 'Загрузка…'}</p><div class="auth-actions"><button class="btn btn-small" type="button" data-action="device-refresh">Повторить</button></div></div></div>`;
+      return;
+    }
+    const groups = deviceGroupsList();
+    const wantKind = view === 'link' ? 'link' : 'team';
+    let group = currentGroup();
+    if (!group) {
+      if (view === 'link') group = ds.link || groups.find((g) => g && (g.kind === 'link' || g.label === 'связка')) || null;
+      else group = groups.find((g) => g && g.kind !== 'link' && g.label !== 'связка') || null;
+    }
+    if (!group) {
+      const text = view === 'link' ? 'Связки пока нет. Создайте её — она может быть только одна на устройство.' : 'Выберите команду в левом меню или создайте новую.';
+      const action = view === 'link'
+        ? '<button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="link-create">Создать связку</button>'
+        : '<button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="team-create">Создать команду</button><button class="btn btn-small" type="button" data-action="nav" data-view="team-join">Вступить в команду</button>';
+      target.innerHTML = `<div class="group-screen">${groupScreenHead(meta.eyebrow, meta.title, meta.subtitle, action)}<div class="section-open"><p class="body-text">${esc(text)}</p></div></div>`;
+      return;
+    }
+    state.selectedGroupId = group.id;
+    const members = Array.isArray(group.members) ? group.members : [];
+    const active = ds.activeId === group.id;
+    const safeCaps = group.capabilities || {};
+    const headActions = `<span class="pill ${active ? 'good' : ''}">${active ? 'Активная' : 'Не активна'}</span>`;
+    let content;
+    if (!active) {
+      content = groupActivatePromptHtml(group);
+    } else {
+      const scopedDs = Object.assign({}, ds, { team: group, capabilities: safeCaps });
+      content = `${groupRenameFormHtml(group)}
+        <div class="group-summary">
+          <p class="body-text"><span class="badge ${group.isOwner ? 'badge--success' : ''}">${esc(group.localRoleLabel || roleLabel(group.localRole))}</span> · участников: ${members.filter((m) => !m.revoked).length} · владелец: <code>${esc(group.ownerDeviceId || '—')}</code></p>
+        </div>
+        <div class="group-sections">
+          ${deviceTeamCardHtml(scopedDs)}
+          ${deviceKeysCardHtml(scopedDs)}
+          ${deviceVoteSettingsCardHtml(scopedDs)}
+          ${deviceSyncCardHtml(scopedDs)}
+          ${deviceRemoteServerCardHtml(scopedDs)}
+        </div>`;
+    }
+    target.innerHTML = `<div class="group-screen">
+      ${groupScreenHead(view === 'link' ? 'Связки' : 'Команды', `${view === 'link' ? 'Связка' : 'Команда'} «${group.name}»`, 'Полноценный раздел: участники, роли, права, ключи, голосования и синхронизация.', headActions)}
+      <div class="section-open">${content}</div>
+    </div>`;
+  }
+
+  async function openGroupFromUI(kind, teamId) {
+    if (!teamId) return;
+    state.selectedGroupId = teamId;
+    state.groupBusy = true;
+    navigate(kind === 'link' ? 'link' : 'team');
+    if (!isApp) return;
+    try {
+      await bridgeCall('team.activate', { teamId });
+      state.groupNotice = null;
+    } catch (err) {
+      state.groupNotice = err && err.message ? err.message : 'Не удалось открыть группу';
+      toast(state.groupNotice, 'error');
+    }
+    state.groupBusy = false;
+    await refreshDeviceStatus({ force: true });
+    renderGroupView(state.view);
+    renderSidebarGroups();
+  }
+
+  async function activateGroupFromUI(teamId) {
+    if (!teamId || state.groupBusy) return;
+    state.groupBusy = true;
+    renderGroupView(state.view);
+    try {
+      await bridgeCall('team.activate', { teamId });
+      toast('Группа активна', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось сделать группу активной', 'error');
+    }
+    state.groupBusy = false;
+    await refreshDeviceStatus({ force: true });
+    renderGroupView(state.view);
+    renderSidebarGroups();
+  }
+
+  async function handleGroupCreateSubmit(event) {
+    event.preventDefault();
+    const form = event.target;
+    const kind = form && form.dataset ? form.dataset.kind : 'team';
+    const nameEl = $('groupNameInput');
+    const raw = String(nameEl ? nameEl.value : '').trim();
+    const name = raw || (kind === 'link' ? 'Моя связка' : 'Моя команда');
+    if (!state.groupDraft) state.groupDraft = {};
+    state.groupDraft[kind] = raw;
+    if (name.length < 1 || name.length > 40) {
+      toast('Название: 1–40 символов', 'error');
+      if (nameEl) nameEl.focus();
+      return;
+    }
+    state.groupBusy = true;
+    renderGroupView(state.view);
+    try {
+      const reply = await bridgeCall('team.create', { label: kind === 'link' ? 'связка' : 'команда', name });
+      const created = reply && reply.team ? reply.team : null;
+      if (state.groupDraft) delete state.groupDraft[kind];
+      state.selectedGroupId = created ? created.id : null;
+      toast(kind === 'link' ? 'Связка создана' : 'Команда создана', 'success');
+      state.groupBusy = false;
+      await refreshDeviceStatus({ force: true });
+      navigate(kind === 'link' ? 'link' : 'team');
+    } catch (err) {
+      state.groupBusy = false;
+      toast(err && err.message ? err.message : 'Не удалось создать группу', 'error');
+      renderGroupView(state.view);
+    }
+  }
+
+  async function handleGroupRenameSubmit(event) {
+    event.preventDefault();
+    const input = $('groupRenameInput');
+    const form = event.target;
+    const teamId = form && form.dataset ? form.dataset.teamId : (state.selectedGroupId || null);
+    const name = String(input ? input.value : '').trim();
+    if (!name || name.length > 40) {
+      toast('Название: 1–40 символов', 'error');
+      if (input) input.focus();
+      return;
+    }
+    state.groupBusy = true;
+    try {
+      await bridgeCall('team.rename', { teamId, name });
+      toast('Название изменено', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось переименовать', 'error');
+    }
+    state.groupBusy = false;
+    await refreshDeviceStatus({ force: true });
+    renderGroupView(state.view);
+    renderSidebarGroups();
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Устройства и команда (v0.9.0, LAN-MVP)                             */
   /* ------------------------------------------------------------------ */
 
@@ -4372,10 +4791,15 @@ hermes config set model.base_url ""</pre>`;
     if (next) {
       state.deviceStatus = next;
       state.deviceStatusError = null;
+      if (state.selectedGroupId && !deviceGroupsList().some((g) => g && g.id === state.selectedGroupId)) {
+        state.selectedGroupId = null;
+      }
       await refreshRemoteDeviceStatus();
+      renderSidebarGroups();
     } else {
       state.deviceStatusError = error;
       state.remoteDeviceStatus = null;
+      renderSidebarGroups();
     }
     const after = JSON.stringify([state.deviceStatus, state.remoteDeviceStatus, state.deviceStatusError]);
     renderVoteOverlay();
@@ -4386,6 +4810,8 @@ hermes config set model.base_url ""</pre>`;
         if (force || !typing) renderSettings();
       } else if (state.view === 'overview') {
         renderOverview();
+      } else if (['link-create', 'link', 'team-create', 'team-join', 'team'].includes(state.view)) {
+        if (force || !typing) renderGroupView(state.view);
       }
     }
     return state.deviceStatus;
@@ -4405,7 +4831,7 @@ hermes config set model.base_url ""</pre>`;
   }
 
   function teamDraftValue() {
-    if (!state.teamDraft) state.teamDraft = { label: 'связка', name: '' };
+    if (!state.teamDraft) state.teamDraft = { label: 'команда', name: '' };
     return state.teamDraft;
   }
 
@@ -4431,36 +4857,29 @@ hermes config set model.base_url ""</pre>`;
     const draft = teamDraftValue();
     const roleText = team ? (device.roleLabel || roleLabel(device.role)) : 'вне команды';
     const teamForm = team
-      ? `<form id="teamRenameForm" class="inline-form device-team-form" novalidate>
+      ? `<form id="teamRenameForm" class="inline-form device-team-form" data-team-id="${esc(team.id)}" novalidate>
           <div class="field-block">
-            <label class="field" for="teamRenameLabel"><span>Режим (подпись)</span></label>
-            <select id="teamRenameLabel" class="select">
-              <option value="связка" ${team.label === 'связка' ? 'selected' : ''}>связка</option>
-              <option value="команда" ${team.label === 'команда' ? 'selected' : ''}>команда</option>
-            </select>
-          </div>
-          <div class="field-block">
-            <label class="field" for="teamRenameInput"><span>Название</span></label>
-            <input id="teamRenameInput" class="input" type="text" maxlength="48" autocomplete="off" value="${esc(team.name)}">
+            <label class="field" for="teamRenameInput"><span>Название (${esc(team.label)})</span></label>
+            <input id="teamRenameInput" class="input" type="text" maxlength="40" autocomplete="off" value="${esc(team.name)}">
           </div>
           <button class="btn btn-small" type="submit">Переименовать</button>
         </form>`
       : `<form id="teamCreateForm" class="form-stack device-team-form" novalidate>
           <div class="device-form-row">
             <div class="field-block">
-              <label class="field" for="teamLabelSelect"><span>Режим (только подпись)</span></label>
+              <label class="field" for="teamLabelSelect"><span>Что создать</span></label>
               <select id="teamLabelSelect" class="select">
-                <option value="связка" ${draft.label === 'связка' ? 'selected' : ''}>связка — один человек, несколько устройств</option>
-                <option value="команда" ${draft.label === 'команда' ? 'selected' : ''}>команда — несколько человек и устройств</option>
+                <option value="команда" ${draft.label !== 'связка' ? 'selected' : ''}>команду — можно несколько</option>
+                <option value="связка" ${draft.label === 'связка' ? 'selected' : ''}>связку — одна на устройство</option>
               </select>
             </div>
             <div class="field-block">
               <label class="field" for="teamNameInput"><span>Название</span></label>
-              <input id="teamNameInput" class="input" type="text" maxlength="48" autocomplete="off" placeholder="Дом" value="${esc(draft.name || '')}">
+              <input id="teamNameInput" class="input" type="text" maxlength="40" autocomplete="off" placeholder="Моя команда" value="${esc(draft.name || '')}">
             </div>
-            <button class="btn btn-primary btn-small" type="submit">Создать команду</button>
+            <button class="btn btn-primary btn-small" type="submit">Создать</button>
           </div>
-          <p class="field-hint">«Связка» и «команда» функционально одинаковы; это только подпись. Создатель становится владельцем и может передать владение другому основному устройству.</p>
+          <p class="field-hint">Название — от 1 до 40 символов. Одна связка на устройство; команд может быть сколько угодно. Создатель становится владельцем.</p>
         </form>`;
     return `<div class="card card-pad">
       <div class="card-head"><h3>Это устройство</h3><span class="badge">${esc(device.platformLabel || device.platform || '—')}</span></div>
@@ -4480,7 +4899,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.11.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.12.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -4635,6 +5054,7 @@ hermes config set model.base_url ""</pre>`;
       <div class="member-head">
         <div class="member-title"><strong>${esc(member.name)}</strong> ${badges}</div>
         <div class="member-meta"><code>${esc(member.deviceId)}</code> · ${esc(member.platform || '—')}${member.address ? ` · ${esc(member.address.host)}:${esc(member.address.port)}` : ''}${member.certPinShort ? ` · pin ${esc(member.certPinShort)}` : ''}</div>
+        <div class="member-account">${esc(teamAccountLabel(member))}</div>
       </div>
       ${roleActions}
       ${permBlock}
@@ -4653,7 +5073,7 @@ hermes config set model.base_url ""</pre>`;
     }
     const remote = deviceRemoteMember(ds);
     return `<div class="card card-pad">
-      <div class="card-head"><h3>Команда: ${esc(team.name)}</h3><span class="badge">${esc(team.label)} · ${team.members.filter((m) => !m.revoked).length} активн.</span></div>
+      <div class="card-head"><h3>${team.label === 'связка' ? 'Связка' : 'Команда'}: ${esc(team.name)}</h3><span class="badge">${esc(team.label)} · ${team.members.filter((m) => !m.revoked).length} активн.</span></div>
       <p class="card-text">Роли: владелец, основное, удалённое (одно), участник. Владелец выдаёт и забирает любые права, может повысить участника выше основного и передать владение другому основному устройству.</p>
       <div class="team-list">${team.members.map((member) => teamMemberRowHtml(member, team, caps)).join('')}</div>
       <p class="field-hint">Удалённое устройство: ${remote ? `<strong>${esc(remote.name)}</strong>` : 'не назначено'}. Участник по умолчанию не видит изначальные ключи, не управляет сервером и не голосует.</p>
@@ -5109,6 +5529,26 @@ hermes config set model.base_url ""</pre>`;
       </div>`;
   }
 
+  function linkSummaryText(ds) {
+    const groups = deviceGroupsList();
+    const link = ds && ds.link ? ds.link : groups.find((g) => g && (g.kind === 'link' || g.label === 'связка'));
+    const teams = groups.filter((g) => g && g.kind !== 'link' && g.label !== 'связка');
+    const parts = [];
+    parts.push(link ? `связка «${link.name}»` : 'связки нет');
+    parts.push(teams.length ? `${teams.length} ${plural(teams.length, 'команда', 'команды', 'команд')}` : 'команд нет');
+    return parts.join(' · ');
+  }
+
+  function localAccountText(ds) {
+    const groups = deviceGroupsList();
+    for (const group of groups) {
+      const members = group && Array.isArray(group.members) ? group.members : [];
+      const local = members.find((m) => m && m.isLocal);
+      if (local && local.account) return local.account.label || local.account.displayName || local.account.login || 'Локальный аккаунт';
+    }
+    return 'Локальный аккаунт не привязан';
+  }
+
   function deviceOverviewCardHtml() {
     if (!isApp) return '';
     const ds = state.deviceStatus;
@@ -5135,7 +5575,9 @@ hermes config set model.base_url ""</pre>`;
       <div class="card-head"><h3>Устройства и команда</h3><span class="badge">${team ? esc(team.label) : 'вне команды'}</span></div>
       <dl class="meta-list">
         <div><dt>Устройство</dt><dd>${esc(ds.device.name)} · ${esc(team ? (ds.device.roleLabel || roleLabel(ds.device.role)) : 'команда не создана')}</dd></div>
-        <div><dt>Команда</dt><dd>${team ? `${esc(team.name)} · ${team.members.filter((m) => !m.revoked).length} активн.` : '—'}</dd></div>
+        <div><dt>Активная группа</dt><dd>${team ? `${esc(team.name)} · ${team.members.filter((m) => !m.revoked).length} активн.` : '—'}</dd></div>
+        <div><dt>Связка и команды</dt><dd>${esc(linkSummaryText(ds))}</dd></div>
+        <div><dt>Локальный аккаунт</dt><dd>${esc(localAccountText(ds))}</dd></div>
         <div><dt>Удалённый сервер</dt><dd>${esc(remoteText)}</dd></div>
       </dl>
       <div class="auth-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="settings">Открыть настройки устройств</button></div>
@@ -5198,14 +5640,19 @@ hermes config set model.base_url ""</pre>`;
     event.preventDefault();
     const labelEl = $('teamLabelSelect');
     const nameEl = $('teamNameInput');
-    const payload = { label: labelEl ? labelEl.value : 'связка' };
+    const payload = { label: labelEl ? labelEl.value : 'команда' };
     const name = String(nameEl ? nameEl.value : '').trim();
+    if (name && name.length > 40) {
+      toast('Название: 1–40 символов', 'error');
+      if (nameEl) nameEl.focus();
+      return;
+    }
     if (name) payload.name = name;
     state.deviceBusy.team = true;
     try {
       await bridgeCall('team.create', payload);
       state.teamDraft = null;
-      toast('Команда создана. Теперь спарьте второе устройство.', 'success');
+      toast(payload.label === 'связка' ? 'Связка создана. Теперь спарьте второе устройство.' : 'Команда создана. Теперь спарьте второе устройство.', 'success');
     } catch (err) {
       toast(err && err.message ? err.message : 'Не удалось создать команду', 'error');
     }
@@ -5215,16 +5662,21 @@ hermes config set model.base_url ""</pre>`;
 
   async function handleTeamRenameSubmit(event) {
     event.preventDefault();
-    const labelEl = $('teamRenameLabel');
     const nameEl = $('teamRenameInput');
+    const form = event.target;
     const payload = {};
-    if (labelEl) payload.label = labelEl.value;
+    if (form && form.dataset && form.dataset.teamId) payload.teamId = form.dataset.teamId;
     const name = String(nameEl ? nameEl.value : '').trim();
-    if (name) payload.name = name;
+    if (!name || name.length > 40) {
+      toast('Название: 1–40 символов', 'error');
+      if (nameEl) nameEl.focus();
+      return;
+    }
+    payload.name = name;
     state.deviceBusy.team = true;
     try {
       await bridgeCall('team.rename', payload);
-      toast('Команда переименована', 'success');
+      toast('Название изменено', 'success');
     } catch (err) {
       toast(err && err.message ? err.message : 'Не удалось переименовать команду', 'error');
     }
@@ -5459,7 +5911,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.11.0')}
+          ${localityCardHtml('0.12.0')}
         </div>
       </div>`;
       return;
@@ -5468,7 +5920,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.11.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.12.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -5957,6 +6409,12 @@ hermes config set model.base_url ""</pre>`;
     if (!action) return;
     if (action === 'nav') {
       navigate(actionEl.dataset.view);
+    } else if (action === 'toggle-nav-group') {
+      toggleNavGroup(actionEl.dataset.group);
+    } else if (action === 'open-group') {
+      openGroupFromUI(actionEl.dataset.kind || 'team', actionEl.dataset.teamId || null);
+    } else if (action === 'group-activate') {
+      activateGroupFromUI(actionEl.dataset.teamId || null);
     } else if (action === 'logout') {
       performLogout();
     } else if (action === 'refresh') {
@@ -6216,6 +6674,8 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'deviceNameForm') handleDeviceNameSubmit(event);
       else if (form.id === 'teamCreateForm') handleTeamCreateSubmit(event);
       else if (form.id === 'teamRenameForm') handleTeamRenameSubmit(event);
+      else if (form.id === 'groupCreateForm') handleGroupCreateSubmit(event);
+      else if (form.id === 'groupRenameForm') handleGroupRenameSubmit(event);
       else if (form.id === 'devicePairForm') handleDevicePairSubmit(event);
       else if (form.id === 'keysTeamForm') handleKeysTeamSubmit(event);
       else if (form.id === 'keysPersonalForm') handleKeysPersonalSubmit(event);
@@ -6390,7 +6850,9 @@ hermes config set model.base_url ""</pre>`;
   function boot() {
     bindEvents();
     applyAppearance();
+    applyNavGroupState();
     showAppShell();
+    renderSidebarGroups();
     window.__byokStatusChanged = function () {
       if (isApp) refreshAppStatus();
     };

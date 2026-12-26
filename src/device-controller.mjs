@@ -46,6 +46,17 @@ export class DeviceController extends EventEmitter {
     return value.trim().slice(0, max);
   }
 
+  _teamId(value, { required = true } = {}) {
+    if (value === undefined || value === null || value === '') {
+      if (required) throw new TeamError('Не указан id команды', 'TEAM_INVALID');
+      return null;
+    }
+    if (typeof value !== 'string' || !/^team_[0-9a-f]{8,32}$/.test(value)) {
+      throw new TeamError('Некорректный id команды', 'TEAM_INVALID');
+    }
+    return value;
+  }
+
   _teamOrThrow() {
     const team = this.store.getTeam();
     if (!team) throw new TeamError('Команда ещё не создана. Создайте связку или команду.', 'TEAM_NOT_FOUND');
@@ -327,8 +338,18 @@ export class DeviceController extends EventEmitter {
         const label = payload.label === undefined ? 'связка' : payload.label;
         if (!TEAM_LABELS.includes(label)) throw new TeamError('Режим команды: «связка» или «команда»', 'TEAM_BAD_LABEL');
         const name = typeof payload.name === 'string' && payload.name.trim() ? payload.name : null;
-        this.store.createTeam({ label, name });
-        return { team: this.store.publicTeam().team, status: await this.agent.getLocalStatus() };
+        const created = this.store.createTeam({ label, name });
+        return { team: this.store.publicTeam(created.id).team, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'team.activate': {
+        const teamId = this._teamId(payload.teamId);
+        const activated = this.store.setActiveTeam(teamId);
+        return {
+          team: this.store.publicTeam(activated.id).team,
+          activeId: this.store.getActiveId(),
+          status: await this.agent.getLocalStatus(),
+        };
       }
 
       case 'team.rename': {
@@ -336,38 +357,43 @@ export class DeviceController extends EventEmitter {
         if (label !== null && !TEAM_LABELS.includes(label)) throw new TeamError('Режим команды: «связка» или «команда»', 'TEAM_BAD_LABEL');
         const name = typeof payload.name === 'string' && payload.name.trim() ? payload.name : null;
         if (label === null && name === null) throw new TeamError('Не указано, что изменить', 'BAD_COMMAND');
-        this.store.renameTeam({ label, name });
+        const teamId = this._teamId(payload.teamId, { required: false });
+        this.store.renameTeam({ label, name, teamId });
         await this.syncTeamToAll();
-        return { team: this.store.publicTeam().team };
+        return { team: this.store.publicTeam(teamId || undefined).team, status: await this.agent.getLocalStatus() };
       }
 
       case 'team.role.set': {
         const deviceId = this._field(payload.deviceId, 64);
         const role = String(payload.role || '');
-        const member = this.store.setRole({ deviceId, role });
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const member = this.store.setRole({ deviceId, role, teamId });
         await this.syncTeamToAll();
-        return { member: this.store.getMember(member.deviceId), team: this.store.publicTeam().team };
+        return { member: this.store.getMember(member.deviceId, teamId || undefined), team: this.store.publicTeam(teamId || undefined).team };
       }
 
       case 'team.permission.set': {
         const deviceId = this._field(payload.deviceId, 64);
         const permission = String(payload.permission || '');
         const enabled = Boolean(payload.enabled);
-        this.store.setPermission({ deviceId, permission, enabled });
+        const teamId = this._teamId(payload.teamId, { required: false });
+        this.store.setPermission({ deviceId, permission, enabled, teamId });
         await this.syncTeamToAll();
-        return { team: this.store.publicTeam().team };
+        return { team: this.store.publicTeam(teamId || undefined).team };
       }
 
       case 'team.owner.transfer': {
         const deviceId = this._field(payload.deviceId, 64);
-        this.store.transferOwnership({ deviceId });
+        const teamId = this._teamId(payload.teamId, { required: false });
+        this.store.transferOwnership({ deviceId, teamId });
         await this.syncTeamToAll();
-        return { team: this.store.publicTeam().team };
+        return { team: this.store.publicTeam(teamId || undefined).team };
       }
 
       case 'device.revoke': {
         const deviceId = this._field(payload.deviceId, 64);
-        const team = this._teamOrThrow();
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const team = this.store.getTeam(teamId) || this._teamOrThrow();
         const target = team.members.find((m) => m.deviceId === deviceId);
         if (!target) throw new TeamError('Устройство не найдено в команде', 'TEAM_MEMBER_NOT_FOUND');
         const wasRemote = team.remoteDeviceId === deviceId;
@@ -387,9 +413,9 @@ export class DeviceController extends EventEmitter {
             await proxy.stop().catch(() => {});
           }
         }
-        const result = this.store.revokeDevice({ deviceId });
+        const result = this.store.revokeDevice({ deviceId, teamId: team.id });
         if (!wasRemote) await this.syncTeamToAll();
-        return { revoked: result.deviceId, wasRemote: result.wasRemote, team: this.store.publicTeam().team };
+        return { revoked: result.deviceId, wasRemote: result.wasRemote, team: this.store.publicTeam(team.id).team };
       }
 
       // MARK: v0.9 — BYOK-ключи, голосование, синхронизация

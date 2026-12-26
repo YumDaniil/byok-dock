@@ -24,6 +24,7 @@ enum BridgeDeviceParser {
         "device.pair.confirm",
         "device.pair.reject",
         "team.create",
+        "team.activate",
         "team.rename",
         "team.role.set",
         "team.permission.set",
@@ -134,6 +135,14 @@ enum BridgeDeviceParser {
             return value
         }
 
+        func teamId(_ key: String = "teamId", required: Bool = false) throws -> String? {
+            guard let value = try string(key, maxLength: 64, required: required, allowSpaces: false) else { return nil }
+            guard value.range(of: "^team_[0-9a-f]{8,32}$", options: .regularExpression) != nil else {
+                throw BridgeCommandError("Некорректный идентификатор команды.")
+            }
+            return value
+        }
+
         func role(_ key: String, required: Bool = false) throws -> String? {
             guard let value = try string(key, maxLength: 16, required: required, allowSpaces: false) else { return nil }
             guard validRoles.contains(value) else {
@@ -195,21 +204,27 @@ enum BridgeDeviceParser {
                 guard validLabels.contains(label) else { throw BridgeCommandError("Режим команды: «связка» или «команда».") }
                 params["label"] = label
             }
-            if let name = try string("name", maxLength: 48, required: false) { params["name"] = name }
+            if let name = try string("name", maxLength: 40, required: false) { params["name"] = name }
+        case "team.activate":
+            params["teamId"] = try teamId("teamId", required: true)
         case "team.rename":
             var changed = false
+            if let team = try teamId("teamId", required: false) {
+                params["teamId"] = team
+            }
             if let label = try string("label", maxLength: 16, required: false, allowSpaces: false) {
                 guard validLabels.contains(label) else { throw BridgeCommandError("Режим команды: «связка» или «команда».") }
                 params["label"] = label
                 changed = true
             }
-            if let name = try string("name", maxLength: 48, required: false) {
+            if let name = try string("name", maxLength: 40, required: false) {
                 params["name"] = name
                 changed = true
             }
             guard changed else { throw BridgeCommandError("Не указано, что изменить в команде.") }
         case "team.role.set":
             params["deviceId"] = try deviceId()
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
             let value = try string("role", maxLength: 16, allowSpaces: false) ?? ""
             guard validRoles.contains(value) else {
                 throw BridgeCommandError("Роль должна быть main, remote или member.")
@@ -217,6 +232,7 @@ enum BridgeDeviceParser {
             params["role"] = value
         case "team.permission.set":
             params["deviceId"] = try deviceId()
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
             let permission = try string("permission", maxLength: 32, allowSpaces: false) ?? ""
             guard validPermissions.contains(permission) else {
                 throw BridgeCommandError("Неизвестное право.")
@@ -225,8 +241,10 @@ enum BridgeDeviceParser {
             params["enabled"] = try boolean("enabled")
         case "team.owner.transfer":
             params["deviceId"] = try deviceId()
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
         case "device.revoke":
             params["deviceId"] = try deviceId()
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
         case "keys.create":
             let type = try string("type", maxLength: 16, allowSpaces: false) ?? ""
             guard type == "team" || type == "personal" else {

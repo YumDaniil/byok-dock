@@ -62,12 +62,27 @@
         </button>
       </nav>
 
+      <div class="nav-groups" aria-label="Связки и команды">
+        <div class="nav-group" id="navGroupLinks">
+          <button class="nav-group-head" type="button" data-action="toggle-nav-group" data-group="links" aria-expanded="true">
+            <span>Связки</span><span class="nav-chev" aria-hidden="true">⌄</span>
+          </button>
+          <div class="nav-group-items" id="navLinksItems"></div>
+        </div>
+        <div class="nav-group" id="navGroupTeams">
+          <button class="nav-group-head" type="button" data-action="toggle-nav-group" data-group="teams" aria-expanded="true">
+            <span>Команды</span><span class="nav-chev" aria-hidden="true">⌄</span>
+          </button>
+          <div class="nav-group-items" id="navTeamsItems"></div>
+        </div>
+      </div>
+
       <div class="sidebar-foot">
         <div class="gateway-card" id="sidebarGateway" aria-live="polite">
           <span class="status-dot" id="sidebarDot"></span>
           <div class="gateway-text">
             <strong id="sidebarStatus">Проверяем шлюз</strong>
-            <span id="sidebarVersion">v0.11.0 · 127.0.0.1</span>
+            <span id="sidebarVersion">v0.12.0 · 127.0.0.1</span>
           </div>
         </div>
         <div class="sidebar-key" id="sidebarKeyState">
@@ -122,6 +137,21 @@
       </section>
       <section class="view" id="view-settings" data-view="settings" hidden>
         <div id="settingsContent"></div>
+      </section>
+      <section class="view" id="view-link-create" data-view="link-create" hidden>
+        <div id="linkCreateContent"></div>
+      </section>
+      <section class="view" id="view-link" data-view="link" hidden>
+        <div id="linkContent"></div>
+      </section>
+      <section class="view" id="view-team-create" data-view="team-create" hidden>
+        <div id="teamCreateContent"></div>
+      </section>
+      <section class="view" id="view-team-join" data-view="team-join" hidden>
+        <div id="teamJoinContent"></div>
+      </section>
+      <section class="view" id="view-team" data-view="team" hidden>
+        <div id="teamContent"></div>
       </section>
     </main>
   </div>

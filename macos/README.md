@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.11.0)
+# BYOK Dock для macOS (v0.12.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.11.0` (build 11; встроенный сервер и CLI — `0.11.0`)
+- Версия приложения: `0.12.0` (build 12; встроенный сервер и CLI — `0.12.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.11.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.12.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -32,7 +32,7 @@ macos/
     WebView.swift           # WKWebView: byokdock://app, мост, тема, drag-зона, навигация
     LocalUISchemeHandler.swift # WKURLSchemeHandler: белый список public, MIME, CSP, 404
     AppBridge.swift         # JS-мост byokdock: команды, валидация, снимки, прокси API, deviceCommand
-    DeviceAgentController.swift # устройства v0.8.0/v0.9.0: BridgeDeviceParser (29 команд), QR (CoreImage), stdio-runtime агента, server.control
+    DeviceAgentController.swift # устройства v0.8.0/v0.9.0: BridgeDeviceParser (30 команд, включая team.activate и teamId), QR (CoreImage), stdio-runtime агента, server.control
     NativeTheme.swift       # токены темы/акцентов (ui.css), геометрия, JS-мост-спецификация
     ThemeSync.swift         # синхронизация темы/акцента с окном (WKScriptMessageHandler)
     MenuBarController.swift # минимальное меню: открыть, статус, выйти полностью
@@ -55,7 +55,7 @@ macos/
 scripts/
   stage-runtime.sh          # официальный Node tar + app files → macos/Resources
   build-macos.sh            # staging → xcodegen → xcodebuild → codesign → проверки → /Applications
-  verify-macos-bundle.sh    # 63 проверки бандла (plutil/codesign/otool/ресурсы)
+  verify-macos-bundle.sh    # 68 проверок бандла (plutil/codesign/otool/ресурсы)
   test-macos-ui.sh          # структурные проверки + NativeThemeSelfTest + AppBridgeSelfTest
   test-macos-integrations.sh # структурные проверки + IntegrationSelfTest (временный HOME)
   test-macos-remote.sh      # структурные проверки SSH-режима + RemoteSelfTest (фейковый ssh)
@@ -658,3 +658,32 @@ PASS для `macos/build/BYOK Dock.app` (0.11.0, build 11). Установка �
 `/Applications`, GUI-прогон и снимок `versions/v0.11.0` — за координатором.
 Windows-версия и мобильный пульт не реализованы. Подробности:
 `docs/v0.11.0.md`, `docs/security.md`.
+
+
+## Команды, связки и визуал v0.12.0
+
+- `team.json` — schemaVersion 2: коллекция команд (`teams[]`) и одна связка
+  (`link`), активная группа (`activeId`); миграция v0.11 автоматически делает
+  старую команду первой (название сохраняется), связки после миграции нет.
+- Левый сайдбар — сворачиваемые группы «Связки»/«Команды» (состояние в
+  `localStorage`), пункты создания/вступления и «Связка/Команда "Название"»;
+  отдельные экраны `view-link-create`, `view-link`, `view-team-create`,
+  `view-team-join`, `view-team` с полноценными разделами активной группы.
+- Названия 1–40 символов, по умолчанию «Моя связка»/«Моя команда»;
+  переименование владельцем или с правом `team.manage`.
+- Локальные аккаунты: у участников показывается «Аккаунт: …» (или «Локальный
+  аккаунт не привязан»); облачных аккаунтов нет.
+- Мост: `team.activate`, необязательный `teamId` у команд команды, название до
+  40; allowlist `BridgeDeviceParser` расширен до 30 команд.
+- Открытый визуал A+B: 12-колоночная сетка с разными спанами, открытые секции,
+  обновлённые палитра/типографика; тёмная/светлая темы и акценты сохранены.
+- Проверено без запуска GUI: `npm test` — 154/154, `npm run check` — без ошибок,
+  `scripts/test-macos-ui.sh` — 398 PASS, `scripts/test-macos-devices.sh` —
+  DeviceSelfTest 163, TeamSelfTest 70, структурные 30,
+  `scripts/test-macos-remote.sh` — 192 PASS,
+  `scripts/test-macos-integrations.sh` — 349 + 22 PASS, `xcodebuild Release` —
+  успешно, без предупреждений компилятора (в журнале только системное
+  сообщение Xcode окружения), `verify-macos-bundle.sh` — 68 PASS для
+  `macos/build/BYOK Dock.app` (0.12.0, build 12). Установка в `/Applications`,
+  GUI-прогон и снимок `versions/v0.12.0` — за координатором. Подробности:
+  `docs/v0.12.0.md`, `docs/security.md`.

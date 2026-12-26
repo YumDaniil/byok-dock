@@ -39,7 +39,7 @@ function expectCode(fn, code) {
   assert.throws(fn, (err) => err instanceof TeamError && err.code === code);
 }
 
-test('team: идентичность устройства и создание команды (связка/команда — подпись)', () => {
+test('team: идентичность устройства и создание связки/команды (v0.12: коллекция)', () => {
   const { home, store } = makeStore();
   try {
     const device = store.publicDevice();
@@ -65,7 +65,13 @@ test('team: идентичность устройства и создание к
     assert.equal(team.members[0].role, 'owner');
     assert.deepEqual(team.members[0].permissions, [...PERMISSIONS]);
     assert.deepEqual(team.permissions, [...PERMISSIONS]);
-    expectCode(() => store.createTeam({ label: 'команда' }), 'TEAM_EXISTS');
+    expectCode(() => store.createTeam({ label: 'связка' }), 'TEAM_LINK_EXISTS');
+    // Команд может быть несколько; устройство остаётся в связке и в командах.
+    const second = store.createTeam({ label: 'команда', name: 'Студия' });
+    assert.equal(second.label, 'команда');
+    assert.equal(second.name, 'Студия');
+    assert.equal(store.listGroups().length, 2);
+    store.setActiveTeam(team.id);
 
     const publicTeam = store.publicTeam();
     assert.equal(publicTeam.device.role, 'owner');
@@ -353,14 +359,14 @@ test('team: сохранение на диск, переименование, п
     const owner = store.getIdentity().deviceId;
     const main = fakeDevice('Ноутбук');
     add(store, main, 'main');
-    store.renameTeam({ label: 'связка', name: 'Дом' });
-    assert.equal(store.getTeam().label, 'связка');
+    store.renameTeam({ name: 'Дом' });
+    assert.equal(store.getTeam().label, 'команда');
     assert.equal(store.getTeam().name, 'Дом');
 
     const reloaded = new TeamStore({ home });
     const team = reloaded.getTeam();
     assert.equal(team.name, 'Дом');
-    assert.equal(team.label, 'связка');
+    assert.equal(team.label, 'команда');
     assert.equal(team.members.length, 2);
     assert.equal(reloaded.publicDevice().name, 'Рабочий Mac');
     assert.equal(reloaded.getMember(main.deviceId).pin, main.pin);
