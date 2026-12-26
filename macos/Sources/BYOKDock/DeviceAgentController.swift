@@ -29,6 +29,9 @@ enum BridgeDeviceParser {
         "team.role.set",
         "team.permission.set",
         "team.owner.transfer",
+        "team.group.create",
+        "team.group.update",
+        "team.group.delete",
         "device.revoke",
         "remote.status",
         "remote.start",
@@ -40,6 +43,9 @@ enum BridgeDeviceParser {
         "keys.reveal",
         "keys.receive",
         "keys.settings.set",
+        "keys.outside.create",
+        "keys.outside.set",
+        "keys.outside.reveal",
         "vote.start",
         "vote.cast",
         "vote.settings.set",
@@ -59,6 +65,7 @@ enum BridgeDeviceParser {
         "keys.sync",
         "vote.participate",
         "devices.manage",
+        "limits.manage",
     ]
 
     static func timeout(for command: String) -> TimeInterval {
@@ -174,6 +181,34 @@ enum BridgeDeviceParser {
             return value
         }
 
+        func groupId(_ key: String = "groupId", required: Bool = true) throws -> String? {
+            guard let value = try string(key, maxLength: 64, required: required, allowSpaces: false) else { return nil }
+            guard value.range(of: "^(main|members|grp_[0-9a-f]{8,32})$", options: .regularExpression) != nil else {
+                throw BridgeCommandError("Некорректный идентификатор группы.")
+            }
+            return value
+        }
+
+        func stringList(_ key: String, maxItems: Int, validate: (String) throws -> Void) throws -> [String]? {
+            guard let raw = payload[key], !(raw is NSNull) else { return nil }
+            guard let list = raw as? [Any] else {
+                throw BridgeCommandError("Поле \(key) должно быть списком.")
+            }
+            guard list.count <= maxItems else {
+                throw BridgeCommandError("Слишком много элементов в поле \(key).")
+            }
+            var out: [String] = []
+            for item in list {
+                guard let text = item as? String else {
+                    throw BridgeCommandError("Поле \(key) должно содержать строки.")
+                }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                try validate(trimmed)
+                if !out.contains(trimmed) { out.append(trimmed) }
+            }
+            return out
+        }
+
         switch command {
         case "device.status", "device.control.code", "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open", "keys.receive", "sync.now":
             break
@@ -246,6 +281,7 @@ enum BridgeDeviceParser {
             params["deviceId"] = try deviceId()
             if let team = try teamId("teamId", required: false) { params["teamId"] = team }
         case "keys.create":
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
             let type = try string("type", maxLength: 16, allowSpaces: false) ?? ""
             guard type == "team" || type == "personal" else {
                 throw BridgeCommandError("Тип ключа: team или personal.")
@@ -260,9 +296,11 @@ enum BridgeDeviceParser {
             }
             params["value"] = value
             if let label = try string("label", maxLength: 48, required: false) { params["label"] = label }
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
         case "keys.reveal":
             if let keyId = try byokKeyId("keyId", required: false) { params["keyId"] = keyId }
         case "keys.settings.set":
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
             var changed = false
             if let required = try boolean("personalRequired", required: false) {
                 params["personalRequired"] = required
@@ -277,6 +315,47 @@ enum BridgeDeviceParser {
                 changed = true
             }
             guard changed else { throw BridgeCommandError("Не указаны настройки личного ключа.") }
+        case "team.group.create":
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
+            params["name"] = try string("name", maxLength: 40)
+            if let devices = try stringList("devices", maxItems: 500, validate: { value in
+                guard value.range(of: "^dev_[0-9a-f]{16}$", options: .regularExpression) != nil else {
+                    throw BridgeCommandError("Некорректный идентификатор устройства.")
+                }
+            }) { params["devices"] = devices }
+            if let accounts = try stringList("accounts", maxItems: 200, validate: { value in
+                guard value.range(of: "^acc_[0-9a-f]{8,32}$", options: .regularExpression) != nil else {
+                    throw BridgeCommandError("Некорректный идентификатор аккаунта.")
+                }
+            }) { params["accounts"] = accounts }
+        case "team.group.update":
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
+            params["groupId"] = try groupId("groupId", required: true)
+            if let name = try string("name", maxLength: 40, required: false) { params["name"] = name }
+            if let devices = try stringList("devices", maxItems: 500, validate: { value in
+                guard value.range(of: "^dev_[0-9a-f]{16}$", options: .regularExpression) != nil else {
+                    throw BridgeCommandError("Некорректный идентификатор устройства.")
+                }
+            }) { params["devices"] = devices }
+            if let accounts = try stringList("accounts", maxItems: 200, validate: { value in
+                guard value.range(of: "^acc_[0-9a-f]{8,32}$", options: .regularExpression) != nil else {
+                    throw BridgeCommandError("Некорректный идентификатор аккаунта.")
+                }
+            }) { params["accounts"] = accounts }
+        case "team.group.delete":
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
+            params["groupId"] = try groupId("groupId", required: true)
+        case "keys.outside.create":
+            if let label = try string("label", maxLength: 48, required: false) { params["label"] = label }
+        case "keys.outside.set":
+            let value = try string("value", maxLength: 200, allowSpaces: false) ?? ""
+            guard value.range(of: "^byokdock_[A-Za-z0-9_-]{24,128}$", options: .regularExpression) != nil else {
+                throw BridgeCommandError("BYOK-ключ должен начинаться с byokdock_ и быть не короче 24 символов.")
+            }
+            params["value"] = value
+            if let label = try string("label", maxLength: 48, required: false) { params["label"] = label }
+        case "keys.outside.reveal":
+            if let keyId = try byokKeyId("keyId", required: false) { params["keyId"] = keyId }
         case "vote.start":
             let keyKind = try string("keyKind", maxLength: 16, allowSpaces: false) ?? ""
             guard keyKind == "provider" || keyKind == "byok" else {

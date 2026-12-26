@@ -418,6 +418,57 @@ export class DeviceController extends EventEmitter {
         return { revoked: result.deviceId, wasRemote: result.wasRemote, team: this.store.publicTeam(team.id).team };
       }
 
+      // MARK: v0.13 — группы участников команды
+
+      case 'team.group.create': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const name = this._field(payload.name, 40);
+        const devices = Array.isArray(payload.devices) ? payload.devices.filter((v) => typeof v === 'string').slice(0, 500) : [];
+        const accounts = Array.isArray(payload.accounts) ? payload.accounts.filter((v) => typeof v === 'string').slice(0, 200) : [];
+        const group = this.store.createMemberGroup({ teamId, name, devices, accounts, actorId: localId });
+        await this.syncTeamToAll();
+        return {
+          ok: true,
+          group,
+          team: this.store.publicTeam(teamId || undefined).team,
+          status: await this.agent.getLocalStatus(),
+        };
+      }
+
+      case 'team.group.update': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const groupId = this._field(payload.groupId, 64);
+        if (!groupId) throw new TeamError('Не указана группа', 'TEAM_GROUP_NOT_FOUND');
+        const patch = {};
+        if (typeof payload.name === 'string') patch.name = this._field(payload.name, 40);
+        if (Array.isArray(payload.devices)) patch.devices = payload.devices.filter((v) => typeof v === 'string').slice(0, 500);
+        if (Array.isArray(payload.accounts)) patch.accounts = payload.accounts.filter((v) => typeof v === 'string').slice(0, 200);
+        const group = this.store.updateMemberGroup({ teamId, groupId, ...patch, actorId: localId });
+        await this.syncTeamToAll();
+        return {
+          ok: true,
+          group,
+          team: this.store.publicTeam(teamId || undefined).team,
+          status: await this.agent.getLocalStatus(),
+        };
+      }
+
+      case 'team.group.delete': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const groupId = this._field(payload.groupId, 64);
+        const result = this.store.deleteMemberGroup({ teamId, groupId, actorId: localId });
+        await this.syncTeamToAll();
+        return {
+          ok: true,
+          removed: result.id,
+          team: this.store.publicTeam(teamId || undefined).team,
+          status: await this.agent.getLocalStatus(),
+        };
+      }
+
       // MARK: v0.9 — BYOK-ключи, голосование, синхронизация
 
       case 'keys.create': {
@@ -425,11 +476,13 @@ export class DeviceController extends EventEmitter {
         const type = payload.type === 'personal' ? 'personal' : 'team';
         const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
         const deviceId = this._field(payload.deviceId, 64) || null;
+        const teamId = this._teamId(payload.teamId, { required: false });
         const result = this.agent.keys.createKey({
           type,
           label,
           deviceId: type === 'personal' ? deviceId : null,
           actorId: localId,
+          teamId,
         });
         if (type === 'personal' && deviceId && deviceId !== localId) {
           this.agent.queueKeyDelivery(deviceId, {
@@ -449,7 +502,8 @@ export class DeviceController extends EventEmitter {
         const localId = this.store.ensureIdentity().deviceId;
         const value = typeof payload.value === 'string' ? payload.value.trim() : '';
         const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
-        const result = this.agent.keys.setPersonalKey({ value, label, actorId: localId });
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const result = this.agent.keys.setPersonalKey({ value, label, actorId: localId, teamId });
         await this.syncKeysToAll();
         return { ok: true, key: result.record, secretKey: result.secretKey, status: await this.agent.getLocalStatus() };
       }
@@ -458,6 +512,29 @@ export class DeviceController extends EventEmitter {
         const localId = this.store.ensureIdentity().deviceId;
         const keyId = this._field(payload.keyId, 64) || null;
         const reveal = this.agent.keys.takeReveal(localId, keyId);
+        if (!reveal) throw new TeamError('Ключ уже показан или недоступен — задайте или замените свой ключ', 'KEY_NO_REVEAL');
+        return { ok: true, reveal };
+      }
+
+      case 'keys.outside.create': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
+        const result = this.agent.personalKeys.createKey({ label, actorId: localId });
+        return { ok: true, key: result.record, secretKey: result.secretKey, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.outside.set': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const value = typeof payload.value === 'string' ? payload.value.trim() : '';
+        const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
+        const result = this.agent.personalKeys.setKey({ value, label, actorId: localId });
+        return { ok: true, key: result.record, secretKey: result.secretKey, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.outside.reveal': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const keyId = this._field(payload.keyId, 64) || null;
+        const reveal = this.agent.personalKeys.takeReveal(localId, keyId);
         if (!reveal) throw new TeamError('Ключ уже показан или недоступен — задайте или замените свой ключ', 'KEY_NO_REVEAL');
         return { ok: true, reveal };
       }
@@ -475,9 +552,10 @@ export class DeviceController extends EventEmitter {
         if (personalRequired === undefined && !deviceId) {
           throw new TeamError('Укажите personalRequired или deviceId+exempt', 'BAD_COMMAND');
         }
-        this.store.updateKeySettings({ personalRequired, deviceId, exempt, actorId: localId });
+        const teamId = this._teamId(payload.teamId, { required: false });
+        this.store.updateKeySettings({ personalRequired, deviceId, exempt, actorId: localId, teamId });
         await this.syncTeamToAll();
-        return { ok: true, team: this.store.publicTeam().team, status: await this.agent.getLocalStatus() };
+        return { ok: true, team: this.store.publicTeam(teamId || undefined).team, status: await this.agent.getLocalStatus() };
       }
 
       case 'vote.start': {

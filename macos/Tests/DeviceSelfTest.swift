@@ -81,9 +81,10 @@ struct DeviceSelfTest {
             "device.status", "device.name.set", "device.control.set", "device.control.code",
             "device.discover", "device.pair", "device.pair.confirm", "device.pair.reject",
             "team.create", "team.activate", "team.rename", "team.role.set", "team.permission.set",
-            "team.owner.transfer", "device.revoke",
+            "team.owner.transfer", "team.group.create", "team.group.update", "team.group.delete", "device.revoke",
             "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open",
             "keys.create", "keys.personal.set", "keys.reveal", "keys.receive", "keys.settings.set",
+            "keys.outside.create", "keys.outside.set", "keys.outside.reveal",
             "vote.start", "vote.cast", "vote.settings.set", "sync.now", "sync.resolve",
         ]
         for command in required {
@@ -95,7 +96,7 @@ struct DeviceSelfTest {
         check(BridgeDeviceParser.timeout(for: "remote.start") == 75, "таймаут запуска 75с")
         check(BridgeDeviceParser.timeout(for: "sync.now") == 120, "таймаут синхронизации 120с")
         check(BridgeDeviceParser.timeout(for: "device.status") == 25, "обычный таймаут 25с")
-        check(BridgeDeviceParser.validPermissions.count == 8, "8 прав v0.8")
+        check(BridgeDeviceParser.validPermissions.count == 9, "9 прав v0.13")
     }
 
     static func testValidParsing() {
@@ -120,6 +121,9 @@ struct DeviceSelfTest {
             ["command": "team.permission.set", "deviceId": deviceId, "permission": "keys.view", "enabled": true],
             ["command": "team.owner.transfer", "deviceId": deviceId],
             ["command": "device.revoke", "deviceId": deviceId],
+            ["command": "team.group.create", "name": "Группа", "devices": [deviceId], "accounts": ["acc_0123456789abcdef"]],
+            ["command": "team.group.update", "groupId": "grp_0123456789abcdef", "name": "Новое"],
+            ["command": "team.group.delete", "groupId": "grp_0123456789abcdef"],
             ["command": "remote.status"],
             ["command": "remote.start"],
             ["command": "remote.stop"],
@@ -134,6 +138,9 @@ struct DeviceSelfTest {
             ["command": "keys.receive"],
             ["command": "keys.settings.set", "personalRequired": false],
             ["command": "keys.settings.set", "deviceId": deviceId, "exempt": true],
+            ["command": "keys.outside.create", "label": "Мой личный"],
+            ["command": "keys.outside.set", "value": "byokdock_my_own_key_0123456789abcdef", "label": "Свой"],
+            ["command": "keys.outside.reveal", "keyId": "key_0123456789abcdef"],
             ["command": "vote.start", "keyKind": "provider", "keyId": "openai", "keyLabel": "OpenAI"],
             ["command": "vote.start", "keyKind": "byok", "keyId": "key_0123456789abcdef", "durationHours": 2],
             ["command": "vote.start", "keyKind": "provider", "keyId": "openai", "deadlineKind": "datetime", "deadlineAt": "2027-01-01T12:00:00.000Z"],

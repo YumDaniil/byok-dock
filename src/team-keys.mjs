@@ -14,7 +14,8 @@ import { TeamError } from './team.mjs';
  * Удаление ключа (и командного, и личного) возможно только через голосование.
  */
 
-export const KEYS_SCHEMA_VERSION = 1;
+export const KEYS_SCHEMA_VERSION = 2;
+/** Типы ключей внутри команды: командный и личный в команде. Личный вне команды — в personal-keys.mjs. */
 export const KEY_TYPES = Object.freeze(['team', 'personal']);
 
 export class KeyError extends TeamError {
@@ -56,10 +57,15 @@ function validHashRecord(hash) {
     && kdf.keyLen === 64;
 }
 
+function isValidGroupId(value) {
+  return typeof value === 'string' && /^team_[0-9a-f]{8,32}$/.test(value);
+}
+
 function validateRecord(record) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
   if (typeof record.id !== 'string' || !/^key_[0-9a-f]{8,32}$/.test(record.id)) return false;
   if (!KEY_TYPES.includes(record.type)) return false;
+  if (!isValidGroupId(record.teamId)) return false;
   if (typeof record.label !== 'string' || !record.label.trim() || record.label.length > 48) return false;
   if (record.type === 'personal' && (typeof record.deviceId !== 'string' || !/^dev_[0-9a-f]{16}$/.test(record.deviceId))) return false;
   if (record.type === 'team' && record.deviceId !== null && record.deviceId !== undefined) return false;
@@ -70,10 +76,16 @@ function validateRecord(record) {
   return true;
 }
 
-function normalizeStoredRecord(raw) {
+function normalizeStoredRecord(raw, legacyTeamId = null) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)
+    && typeof raw.id === 'string' && KEY_TYPES.includes(raw.type)
+    && (!raw.teamId || !isValidGroupId(raw.teamId)) && isValidGroupId(legacyTeamId)) {
+    raw = { ...raw, teamId: legacyTeamId };
+  }
   if (!validateRecord(raw)) throw new KeyError('Файл BYOK-ключей повреждён', 'KEY_INVALID');
   return {
     id: raw.id,
+    teamId: raw.teamId,
     type: raw.type,
     label: raw.label,
     deviceId: raw.type === 'personal' ? raw.deviceId : null,
@@ -92,19 +104,43 @@ function normalizeStoredRecord(raw) {
   };
 }
 
+/** Активная группа локального устройства (для миграции v1 → v2 ключей). */
+function activeGroupIdFromTeamFile(home) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(home, 'team.json'), 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.schemaVersion === 2) {
+      const records = [
+        ...(Array.isArray(parsed.teams) ? parsed.teams : []),
+        ...(parsed.link && typeof parsed.link === 'object' ? [parsed.link] : []),
+      ].filter((r) => r && isValidGroupId(r.id));
+      const active = records.find((r) => r.id === parsed.activeId) || records[0] || null;
+      return active ? active.id : null;
+    }
+    if (parsed.team && isValidGroupId(parsed.team.id)) return parsed.team.id;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 /** Свежие записи для проверки ключа хаба на сервере (без кеша процесса). */
 export function readTeamKeyAuthRecords(home) {
   try {
     const file = path.join(home, 'team-keys.json');
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== KEYS_SCHEMA_VERSION) return [];
+    if (!parsed || typeof parsed !== 'object') return [];
+    const legacy = parsed.schemaVersion === 1;
+    if (!legacy && parsed.schemaVersion !== KEYS_SCHEMA_VERSION) return [];
+    const legacyTeamId = legacy ? activeGroupIdFromTeamFile(home) : null;
     const out = [];
     for (const raw of Object.values(parsed.keys || {})) {
       try {
-        const record = normalizeStoredRecord(raw);
+        const record = normalizeStoredRecord(raw, legacyTeamId);
         if (record.revokedAt) continue;
         out.push({
           keyId: record.id,
+          teamId: record.teamId,
           type: record.type,
           label: record.label,
           deviceId: record.deviceId,
@@ -133,24 +169,55 @@ export class TeamKeyStore {
     this._reveals = []; // только в памяти: показать ключ один раз
   }
 
+  _legacyTeamId() {
+    try {
+      const active = this.teamStore.getActiveId ? this.teamStore.getActiveId() : null;
+      if (typeof active === 'string' && /^team_[0-9a-f]{8,32}$/.test(active)) return active;
+    } catch {
+      // ignore
+    }
+    try {
+      const collections = this.teamStore.getCollections ? this.teamStore.getCollections() : null;
+      if (collections) {
+        const candidates = [
+          ...(Array.isArray(collections.teams) ? collections.teams : []),
+          ...(collections.link ? [collections.link] : []),
+        ].filter((r) => r && typeof r.id === 'string' && /^team_[0-9a-f]{8,32}$/.test(r.id));
+        if (candidates.length) return candidates[0].id;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
   _read() {
     if (this._data !== undefined) return this._data;
     try {
       const raw = fs.readFileSync(this.file, 'utf8');
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.schemaVersion !== KEYS_SCHEMA_VERSION) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new KeyError('Файл BYOK-ключей повреждён', 'KEY_INVALID');
+      }
+      const legacy = parsed.schemaVersion === 1;
+      if (!legacy && parsed.schemaVersion !== KEYS_SCHEMA_VERSION) {
         throw new KeyError('Файл BYOK-ключей повреждён', 'KEY_INVALID');
       }
       if (!parsed.keys || typeof parsed.keys !== 'object' || Array.isArray(parsed.keys)) {
         throw new KeyError('Файл BYOK-ключей повреждён', 'KEY_INVALID');
       }
+      const legacyTeamId = legacy ? this._legacyTeamId() : null;
+      if (legacy && Object.keys(parsed.keys).length > 0 && !legacyTeamId) {
+        throw new KeyError('Файл BYOK-ключей v1 не к чему привязать: нет команды', 'KEY_INVALID');
+      }
       const keys = {};
       for (const [id, value] of Object.entries(parsed.keys)) {
-        const record = normalizeStoredRecord(value);
+        const record = normalizeStoredRecord(value, legacyTeamId);
         if (record.id !== id) throw new KeyError('Файл BYOK-ключей повреждён', 'KEY_INVALID');
         keys[id] = record;
       }
       this._data = { schemaVersion: KEYS_SCHEMA_VERSION, keys };
+      if (legacy) this._write();
       return this._data;
     } catch (err) {
       if (err && err.code === 'ENOENT') {
@@ -170,8 +237,8 @@ export class TeamKeyStore {
     return this.teamStore.getTeam();
   }
 
-  _requireTeam() {
-    const team = this._team();
+  _requireTeam(teamId = null) {
+    const team = this.teamStore.getTeam(teamId);
     if (!team) throw new KeyError('Команда ещё не создана', 'TEAM_NOT_FOUND');
     return team;
   }
@@ -227,13 +294,13 @@ export class TeamKeyStore {
     return data.keys[keyId] ? clone(data.keys[keyId]) : null;
   }
 
-  activeKeys() {
-    return Object.values(this._read().keys).filter((r) => !r.revokedAt);
+  activeKeys({ teamId = null } = {}) {
+    return Object.values(this._read().keys).filter((r) => !r.revokedAt && (!teamId || r.teamId === teamId));
   }
 
-  activePersonalFor(deviceId) {
+  activePersonalFor(deviceId, teamId = null) {
     return Object.values(this._read().keys)
-      .filter((r) => r.type === 'personal' && r.deviceId === deviceId && !r.revokedAt)
+      .filter((r) => r.type === 'personal' && r.deviceId === deviceId && !r.revokedAt && (!teamId || r.teamId === teamId))
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0] || null;
   }
 
@@ -243,6 +310,7 @@ export class TeamKeyStore {
     const creator = team.members.find((m) => m.deviceId === record.createdBy) || null;
     return {
       id: record.id,
+      teamId: record.teamId,
       type: record.type,
       label: record.label,
       deviceId: record.deviceId || null,
@@ -259,9 +327,10 @@ export class TeamKeyStore {
     };
   }
 
-  publicRecords({ deviceId = null } = {}) {
-    const team = this._requireTeam();
+  publicRecords({ deviceId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     return Object.values(this._read().keys)
+      .filter((record) => record.teamId === team.id)
       .map((record) => this._publicRecord(record, team))
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   }
@@ -271,8 +340,8 @@ export class TeamKeyStore {
    * другому устройству — только владелец или keys.manage).
    * Возвращает запись и ОДИН раз сгенерированное значение secretKey.
    */
-  createKey({ type = 'team', label = null, deviceId = null, value = null, actorId = null } = {}) {
-    const team = this._requireTeam();
+  createKey({ type = 'team', label = null, deviceId = null, value = null, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._activeMember(team, actorId || this.teamStore.ensureIdentity().deviceId);
     if (!KEY_TYPES.includes(type)) throw new KeyError('Тип ключа: team или personal', 'KEY_BAD_TYPE');
     let targetDeviceId = null;
@@ -281,7 +350,7 @@ export class TeamKeyStore {
       this._activeMember(team, targetDeviceId);
     }
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
-    const canManage = isOwner || this.teamStore.can(actor.deviceId, 'keys.manage');
+    const canManage = isOwner || this.teamStore.can(actor.deviceId, 'keys.manage', team.id);
     const isSelfPersonal = type === 'personal' && targetDeviceId === actor.deviceId;
     if (!isSelfPersonal && !canManage) {
       throw new KeyError('Недостаточно прав: создать ключ другому может владелец или устройство с keys.manage', 'KEY_FORBIDDEN');
@@ -302,7 +371,7 @@ export class TeamKeyStore {
     // Замена личного ключа: старый активный личный ключ этого устройства помечается replaced.
     if (type === 'personal') {
       for (const old of Object.values(data.keys)) {
-        if (old.type === 'personal' && old.deviceId === targetDeviceId && !old.revokedAt) {
+        if (old.type === 'personal' && old.teamId === team.id && old.deviceId === targetDeviceId && !old.revokedAt) {
           old.revokedAt = now;
           old.revokedByVote = null;
           old.revokedReason = 'replaced';
@@ -313,6 +382,7 @@ export class TeamKeyStore {
     }
     const record = {
       id,
+      teamId: team.id,
       type,
       label: clean,
       deviceId: type === 'personal' ? targetDeviceId : null,
@@ -332,32 +402,32 @@ export class TeamKeyStore {
   }
 
   /** «Задать/заменить свой»: пользователь вводит свой byokdock_... ключ. */
-  setPersonalKey({ value, label = null, actorId = null } = {}) {
-    const team = this._requireTeam();
+  setPersonalKey({ value, label = null, actorId = null, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const actor = this._activeMember(team, actorId || this.teamStore.ensureIdentity().deviceId);
     if (!isValidByokKey(value)) {
       throw new KeyError('BYOK-ключ должен начинаться с byokdock_ и содержать не менее 24 символов', 'KEY_BAD_VALUE');
     }
-    return this.createKey({ type: 'personal', deviceId: actor.deviceId, label, value, actorId: actor.deviceId });
+    return this.createKey({ type: 'personal', deviceId: actor.deviceId, label, value, actorId: actor.deviceId, teamId: team.id });
   }
 
   /**
    * При вступлении в команду создать личный ключ, если он обязателен для
    * этого устройства (не отключён для команды и не исключено устройство).
    */
-  ensurePersonalKey(deviceId, { force = false } = {}) {
-    const team = this._requireTeam();
+  ensurePersonalKey(deviceId, { force = false, teamId = null } = {}) {
+    const team = this._requireTeam(teamId);
     const member = this._activeMember(team, deviceId);
-    const existing = this.activePersonalFor(deviceId);
+    const existing = this.activePersonalFor(deviceId, team.id);
     if (existing) return { created: false, record: this._publicRecord(existing, team), skipped: false, reason: null };
     if (member.role === 'owner' || member.deviceId === team.ownerDeviceId) {
       return { created: false, record: null, skipped: true, reason: 'owner' };
     }
-    const settings = this.teamStore.getSettings();
+    const settings = this.teamStore.getSettings(team.id);
     if (!force && (!settings.key.personalRequired || settings.key.personalOptionalFor.includes(deviceId))) {
       return { created: false, record: null, skipped: true, reason: 'optional' };
     }
-    const created = this.createKey({ type: 'personal', deviceId, actorId: deviceId });
+    const created = this.createKey({ type: 'personal', deviceId, actorId: deviceId, teamId: team.id });
     return { created: true, record: created.record, secretKey: created.secretKey, skipped: false, reason: null };
   }
 
@@ -377,11 +447,19 @@ export class TeamKeyStore {
   }
 
   /** Полный снимок для синхронизации (хеши и метаданные; открытых ключей нет). */
-  buildSyncPayload() {
+  buildSyncPayload(teamId = null) {
     const data = this._read();
+    let filter = null;
+    try {
+      filter = this._requireTeam(teamId).id;
+    } catch {
+      if (teamId) throw new KeyError('Команда ещё не создана', 'TEAM_NOT_FOUND');
+    }
     return {
       schemaVersion: KEYS_SCHEMA_VERSION,
-      records: Object.values(data.keys).map((record) => clone(record)),
+      records: Object.values(data.keys)
+        .filter((record) => !filter || record.teamId === filter)
+        .map((record) => clone(record)),
     };
   }
 
@@ -389,6 +467,7 @@ export class TeamKeyStore {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const candidate = {
       id: raw.id,
+      teamId: raw.teamId,
       type: raw.type,
       label: raw.label,
       deviceId: raw.type === 'personal' ? raw.deviceId : null,
@@ -418,16 +497,22 @@ export class TeamKeyStore {
    * Объединение записей ключей (union): добавления принимаются, удаление —
    * только если оно подкреплено прошедшим голосованием (или заменой ключа).
    */
-  applySyncRecord(raw, { actorId = null, isVotePassed = () => false } = {}) {
+  applySyncRecord(raw, { actorId = null, isVotePassed = () => false, teamId = null } = {}) {
     const candidate = this._sanitizeIncoming(raw);
     if (!candidate) return { status: 'ignored', reason: 'invalid' };
-    const team = this._requireTeam();
+    let team;
+    try {
+      team = this._requireTeam(teamId || candidate.teamId);
+    } catch {
+      return { status: 'ignored', reason: 'team-not-found' };
+    }
+    if (candidate.teamId !== team.id) return { status: 'ignored', reason: 'team-mismatch' };
     let canManage = true;
     let actor = null;
     if (actorId) {
       actor = team.members.find((m) => m.deviceId === actorId);
       if (!actor || actor.revokedAt) return { status: 'ignored', reason: 'forbidden' };
-      canManage = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId || this.teamStore.can(actorId, 'keys.manage');
+      canManage = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId || this.teamStore.can(actorId, 'keys.manage', team.id);
     }
     const revocationAllowed = (record) => {
       if (!record.revokedAt) return true;
@@ -451,7 +536,8 @@ export class TeamKeyStore {
       this._write();
       return { status: 'added', record: candidate };
     }
-    const same = existing.type === candidate.type
+    const same = existing.teamId === candidate.teamId
+      && existing.type === candidate.type
       && existing.label === candidate.label
       && existing.deviceId === candidate.deviceId
       && existing.version === candidate.version
@@ -498,8 +584,16 @@ export class TeamKeyStore {
       throw new KeyError('Некорректный снимок BYOK-ключей', 'KEY_SYNC_INVALID');
     }
     if (snapshot.records.length > 1000) throw new KeyError('Слишком много записей ключей', 'KEY_SYNC_INVALID');
+    let teamId = options.teamId || null;
+    if (!teamId) {
+      try {
+        teamId = this._requireTeam().id;
+      } catch {
+        teamId = null;
+      }
+    }
     for (const record of snapshot.records) {
-      const result = this.applySyncRecord(record, options);
+      const result = this.applySyncRecord(record, { ...options, teamId });
       if (result.status === 'added') summary.added += 1;
       else if (result.status === 'updated') summary.updated += 1;
       else if (result.status === 'conflict') summary.conflicts += 1;
@@ -509,23 +603,26 @@ export class TeamKeyStore {
   }
 
   /** Записи для проверки Bearer-ключа на локальном сервере. */
-  localAuthRecords() {
+  localAuthRecords(teamId = null) {
     const data = this._read();
     return Object.values(data.keys)
-      .filter((record) => !record.revokedAt)
-      .map((record) => ({ keyId: record.id, type: record.type, ...record.hash }));
+      .filter((record) => !record.revokedAt && (!teamId || record.teamId === teamId))
+      .map((record) => ({ keyId: record.id, teamId: record.teamId, type: record.type, ...record.hash }));
   }
 
-  publicState({ deviceId = null } = {}) {
+  publicState({ deviceId = null, teamId = null } = {}) {
     const localId = deviceId || this.teamStore.ensureIdentity().deviceId;
-    const team = this._team();
-    const caps = this.teamStore.publicTeam().capabilities;
+    const team = this.teamStore.getTeam(teamId);
+    const caps = this.teamStore.publicTeam(teamId).capabilities;
     const data = this._read();
     const records = team
-      ? Object.values(data.keys).map((r) => this._publicRecord(r, team)).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      ? Object.values(data.keys)
+        .filter((r) => r.teamId === team.id)
+        .map((r) => this._publicRecord(r, team))
+        .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
       : [];
-    const personalRecord = team ? this.activePersonalFor(localId) : null;
-    const settings = team ? this.teamStore.getSettings().key : { personalRequired: true, personalOptionalFor: [] };
+    const personalRecord = team ? this.activePersonalFor(localId, team.id) : null;
+    const settings = team ? this.teamStore.getSettings(team.id).key : { personalRequired: true, personalOptionalFor: [] };
     const exempt = settings.personalOptionalFor.includes(localId);
     const reveal = this._reveals.find((item) => item.keyId && (personalRecord ? item.keyId === personalRecord.id : false)) || null;
     return {

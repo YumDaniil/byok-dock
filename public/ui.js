@@ -244,6 +244,7 @@
     'keys.sync': 'Синхронизация vault',
     'vote.participate': 'Голосование',
     'devices.manage': 'Управление устройствами',
+    'limits.manage': 'Группы и лимиты',
   };
   const DEVICE_PERMISSIONS = Object.keys(DEVICE_PERMISSION_LABELS);
   const DEVICE_STATUS_LABELS = { ready: 'готов', disabled: 'управление выкл.', starting: 'запуск…' };
@@ -325,7 +326,7 @@
     analyticsError: null,
     analyticsForbidden: false,
     analyticsBusy: false,
-    analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true },
+    analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
     /* v0.11.0: аккаунт, подтверждение ключа, публичная аналитика, relay */
     accountToken: null,
     account: null,
@@ -584,7 +585,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.12.0';
+    return '0.13.0';
   }
 
   function activePortNumber() {
@@ -1413,7 +1414,8 @@
   const ANALYTICS_KEY_TYPE_LABELS = {
     hub: 'Ключ хаба',
     team: 'Командный ключ',
-    personal: 'Личный ключ',
+    personal: 'Личный ключ в команде',
+    'personal-outside': 'Личный ключ вне команды',
     unknown: 'Ключ',
   };
 
@@ -1497,7 +1499,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.12.0 · токены</p>
+        <p class="eyebrow">v0.13.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -1602,6 +1604,206 @@
         <span class="badge">usage-limits.json</span>
       </div>
       ${tableHtml}
+      ${formHtml}
+    </div>`;
+  }
+
+  function analyticsTeamInfo(teamId) {
+    const ds = state.deviceStatus || {};
+    const list = [];
+    for (const team of [ds.team, ...(Array.isArray(ds.teams) ? ds.teams : []), ds.link, ...(Array.isArray(ds.groups) ? ds.groups : [])]) {
+      if (team && team.id && !list.some((x) => x.id === team.id)) list.push(team);
+    }
+    return list.find((team) => team.id === teamId) || null;
+  }
+
+  function analyticsSubjectLabel(item, groups) {
+    const kind = item.subjectKind;
+    const id = item.subjectId;
+    if (kind === 'group') {
+      const group = (groups || []).find((g) => g.id === id && (!item.teamId || g.teamId === item.teamId));
+      return group ? group.name : (id === 'main' ? 'Основные пользователи' : id === 'members' ? 'Участники' : id);
+    }
+    const team = analyticsTeamInfo(item.teamId);
+    const members = team && Array.isArray(team.members) ? team.members : [];
+    if (kind === 'device') {
+      const member = members.find((m) => m.deviceId === id);
+      return member ? member.name : id;
+    }
+    if (kind === 'account') {
+      const member = members.find((m) => m.account && m.account.accountId === id);
+      if (member && member.account) return member.account.label || member.account.login || id;
+      return id;
+    }
+    return `${kind}:${id}`;
+  }
+
+  function renderAnalyticsLimitCardV13(report) {
+    const limits = Array.isArray(report.limits) ? report.limits : [];
+    const subjectLimits = Array.isArray(report.subjectLimits) ? report.subjectLimits : [];
+    const keys = Array.isArray(report.keys) ? report.keys : [];
+    const groups = Array.isArray(report.limitGroups) ? report.limitGroups : [];
+    const canManage = Boolean(report.capabilities && report.capabilities.canManageLimits);
+    const canManageGroups = Boolean(report.capabilities && report.capabilities.canManageGroups);
+    const draft = state.analyticsLimit || { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true };
+    let selectedKeyId = draft.keyId;
+    if (!keys.some((item) => item.keyId === selectedKeyId)) {
+      selectedKeyId = keys.length ? keys[0].keyId : selectedKeyId;
+    }
+    const selectedKey = keys.find((item) => item.keyId === selectedKeyId) || null;
+    const isTeamKey = Boolean(selectedKey && selectedKey.type === 'team');
+    const limitRows = limits.map((limit) => {
+      const pct = limit.tokenLimit > 0 ? Math.min(100, Math.round((limit.used / limit.tokenLimit) * 100)) : 0;
+      let statusBadge = '<span class="badge">выключен</span>';
+      if (limit.enabled) {
+        statusBadge = limit.exceeded
+          ? '<span class="badge badge--prune">исчерпан</span>'
+          : '<span class="badge badge--success">в пределах</span>';
+      }
+      const periodText = limit.period === 'month' ? 'месяц' : 'день';
+      const behaviorText = limit.behavior === 'soft' ? 'мягкий' : 'жёсткий';
+      const removeBtn = canManage
+        ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="analytics-limit-remove" data-key-id="${esc(limit.keyId)}">Убрать</button>`
+        : '';
+      return `<tr>
+        <td><strong>${esc(limit.keyLabel || limit.keyId)}</strong><div class="section-sub">${esc(ANALYTICS_KEY_TYPE_LABELS[limit.keyType] || 'Ключ')} · <code>${esc(limit.keyId)}</code></div></td>
+        <td>${esc(periodText)} · ${esc(behaviorText)}</td>
+        <td>${formatTokenCount(limit.tokenLimit)}</td>
+        <td>${formatTokenCount(limit.used)}</td>
+        <td>${formatTokenCount(limit.remaining)}<div class="section-sub">${pct}%</div></td>
+        <td>${statusBadge}<div class="section-sub">сброс ${esc(formatShortDate(limit.resetAt))}</div></td>
+        <td>${removeBtn}</td>
+      </tr>`;
+    }).join('');
+    const tableHtml = limitRows
+      ? `<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Ключ</th><th>Период · поведение</th><th>Лимит</th><th>Использовано</th><th>Остаток</th><th>Статус</th><th aria-label="Действия"></th></tr></thead>
+          <tbody>${limitRows}</tbody>
+        </table></div>`
+      : `<p class="card-text">Лимитов пока нет — по умолчанию расход BYOK-ключей не ограничен.</p>`;
+
+    const subjectRows = subjectLimits.map((limit) => {
+      const pct = limit.tokenLimit > 0 ? Math.min(100, Math.round((limit.used / limit.tokenLimit) * 100)) : 0;
+      let statusBadge = '<span class="badge">выключен</span>';
+      if (limit.enabled) {
+        statusBadge = limit.exceeded
+          ? '<span class="badge badge--prune">исчерпан</span>'
+          : '<span class="badge badge--success">в пределах</span>';
+      }
+      const periodText = limit.period === 'month' ? 'месяц' : 'день';
+      const behaviorText = limit.behavior === 'soft' ? 'мягкий' : 'жёсткий';
+      const kindText = limit.subjectKind === 'group' ? 'группа' : limit.subjectKind === 'account' ? 'аккаунт' : 'устройство';
+      const removeBtn = canManageGroups
+        ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="analytics-subject-limit-remove" data-key-id="${esc(limit.keyId)}" data-subject-kind="${esc(limit.subjectKind)}" data-subject-id="${esc(limit.subjectId)}">Убрать</button>`
+        : '';
+      return `<tr>
+        <td><strong>${esc(analyticsSubjectLabel(limit, groups))}</strong><div class="section-sub">${esc(kindText)} · <code>${esc(limit.subjectId)}</code></div></td>
+        <td><strong>${esc(limit.keyLabel || limit.keyId)}</strong><div class="section-sub"><code>${esc(limit.keyId)}</code></div></td>
+        <td>${esc(periodText)} · ${esc(behaviorText)}</td>
+        <td>${formatTokenCount(limit.tokenLimit)}</td>
+        <td>${formatTokenCount(limit.used)}<div class="section-sub">${pct}%</div></td>
+        <td>${statusBadge}<div class="section-sub">сброс ${esc(formatShortDate(limit.resetAt))}</div></td>
+        <td>${removeBtn}</td>
+      </tr>`;
+    }).join('');
+    const subjectTableHtml = subjectRows
+      ? `<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Пользователь / группа</th><th>Командный ключ</th><th>Период · поведение</th><th>Лимит</th><th>Использовано</th><th>Статус</th><th aria-label="Действия"></th></tr></thead>
+          <tbody>${subjectRows}</tbody>
+        </table></div>`
+      : `<p class="card-text">Лимитов для пользователей и групп пока нет. Они действуют только на командный BYOK-ключ; при нескольких лимитах применяется самый строгий.</p>`;
+
+    let formHtml = '';
+    if (canManage) {
+      const keyOptions = keys.map((item) => {
+        const suffix = ANALYTICS_KEY_TYPE_LABELS[item.type] || 'Ключ';
+        const extra = item.revoked ? ' · отозван' : '';
+        const forbidden = item.limitAllowed === false ? ' disabled' : '';
+        const selected = item.keyId === selectedKeyId && !forbidden ? 'selected' : '';
+        return `<option value="${esc(item.keyId)}" ${selected}${forbidden}>${esc(item.label || item.keyId)} · ${esc(suffix)}${item.limitAllowed === false ? ' · лимит нельзя' : ''}${esc(extra)}</option>`;
+      }).join('');
+      let subjectOptions = '';
+      if (isTeamKey && canManageGroups) {
+        const team = analyticsTeamInfo(selectedKey.teamId);
+        const selectedSubject = draft.subjectKind && draft.subjectId ? `${draft.subjectKind}:${draft.subjectId}` : '';
+        const opts = ['<option value="">Весь ключ (общий лимит)</option>'];
+        for (const group of groups.filter((g) => g.teamId === selectedKey.teamId)) {
+          const isSel = selectedSubject === `group:${group.id}` ? 'selected' : '';
+          opts.push(`<option value="group:${esc(group.id)}" ${isSel}>Группа: ${esc(group.name)}${group.builtin ? ' (встроенная)' : ''}</option>`);
+        }
+        const members = team && Array.isArray(team.members) ? team.members.filter((m) => !m.revoked) : [];
+        const accounts = [];
+        for (const member of members) {
+          const isSel = selectedSubject === `device:${member.deviceId}` ? 'selected' : '';
+          opts.push(`<option value="device:${esc(member.deviceId)}" ${isSel}>Устройство: ${esc(member.name)}</option>`);
+          if (member.account && member.account.accountId && !accounts.some((a) => a.accountId === member.account.accountId)) {
+            accounts.push(member.account);
+          }
+        }
+        for (const account of accounts) {
+          const isSel = selectedSubject === `account:${account.accountId}` ? 'selected' : '';
+          opts.push(`<option value="account:${esc(account.accountId)}" ${isSel}>Аккаунт: ${esc(account.label || account.login || account.accountId)}</option>`);
+        }
+        subjectOptions = `<div class="field-block">
+          <label class="field" for="analyticsLimitSubject"><span>Ограничение для командного ключа</span></label>
+          <select id="analyticsLimitSubject" class="input" name="subject">${opts.join('')}</select>
+          <p class="field-hint">Общий лимит — на весь ключ; отдельный — для группы, устройства или аккаунта. Действует самый строгий из всех лимитов.</p>
+        </div>`;
+      } else if (isTeamKey && !canManageGroups) {
+        subjectOptions = `${calloutHtml('info', 'Лимиты для пользователей и групп меняет владелец или устройство с правом <code>limits.manage</code>.', 'info')}`;
+      }
+      const period = draft.period === 'month' ? 'month' : 'day';
+      const behavior = draft.behavior === 'soft' ? 'soft' : 'hard';
+      formHtml = `<form id="analyticsLimitForm" class="form analytics-limit-form" novalidate>
+        <div class="field-block">
+          <label class="field" for="analyticsLimitKey"><span>Ключ</span></label>
+          <select id="analyticsLimitKey" class="input" name="keyId">${keyOptions}</select>
+          <p class="field-hint">Лимиты — только на BYOK-ключи (командный и личный в команде). На изначальные API-ключи и на полностью личный BYOK-ключ вне команды лимит поставить нельзя.</p>
+        </div>
+        ${subjectOptions}
+        <div class="field-block">
+          <label class="field" for="analyticsLimitPeriod"><span>Период (сброс по календарю)</span></label>
+          <select id="analyticsLimitPeriod" class="input" name="period">
+            <option value="day" ${period === 'day' ? 'selected' : ''}>День</option>
+            <option value="month" ${period === 'month' ? 'selected' : ''}>Месяц</option>
+          </select>
+        </div>
+        <div class="field-block">
+          <label class="field" for="analyticsLimitValue"><span>Лимит токенов</span></label>
+          <input id="analyticsLimitValue" class="input" name="tokenLimit" type="number" min="1" step="1" inputmode="numeric" placeholder="например, 1000000" value="${esc(draft.tokenLimit)}" required>
+        </div>
+        <div class="field-block">
+          <label class="field" for="analyticsLimitBehavior"><span>Поведение при превышении</span></label>
+          <select id="analyticsLimitBehavior" class="input" name="behavior">
+            <option value="hard" ${behavior === 'hard' ? 'selected' : ''}>Жёсткий — 429 до запроса</option>
+            <option value="soft" ${behavior === 'soft' ? 'selected' : ''}>Мягкий — только предупреждение</option>
+          </select>
+        </div>
+        <div class="field-block analytics-limit-enabled">
+          <label class="field" for="analyticsLimitEnabled"><span>Включён</span></label>
+          <input id="analyticsLimitEnabled" name="enabled" type="checkbox" ${draft.enabled !== false ? 'checked' : ''}>
+          <p class="field-hint">Выключенный лимит сохраняется, но не действует.</p>
+        </div>
+        <p id="analyticsLimitError" class="form-error" role="alert" hidden></p>
+        <div class="drawer-actions analytics-limit-actions">
+          <button class="btn btn-primary btn-small" type="submit" ${state.analyticsBusy ? 'disabled' : ''}>Сохранить лимит</button>
+        </div>
+      </form>`;
+    } else {
+      formHtml = `${calloutHtml('info', '<strong>Только просмотр.</strong> Для изменения лимитов нужно право <code>limits.manage</code> (группы и лимиты) или <code>keys.manage</code> (лимиты ключей), либо владелец.', 'info')}`;
+    }
+
+    return `<div class="card card-pad analytics-limit-card">
+      <div class="card-head">
+        <div>
+          <h3>Лимиты токенов</h3>
+          <p class="section-sub">Проверка выполняется до запроса к провайдеру; уже начатый запрос не обрывается. Estimated-токены учитываются. На изначальные ключи и полностью личный ключ вне команды лимиты не ставятся.</p>
+        </div>
+        <span class="badge">usage-limits.json</span>
+      </div>
+      ${tableHtml}
+      <div class="card-head card-head--spaced"><h3>Лимиты пользователей и групп</h3><span class="badge">только командный ключ</span></div>
+      ${subjectTableHtml}
       ${formHtml}
     </div>`;
   }
@@ -1749,7 +1951,7 @@
       }
     }
 
-    parts.push(renderAnalyticsLimitCard(report));
+    parts.push(renderAnalyticsLimitCardV13(report));
     parts.push(calloutHtml('info', 'Ledger хранит только время, id/метку ключа, устройство, модель, провайдер и токены. Промпты, ответы и сырые ключи не записываются.', 'info'));
     el.innerHTML = `${analyticsHeadHtml()}<div class="analytics-stack">${parts.join('')}</div>`;
   }
@@ -1776,21 +1978,35 @@
       showFormError('analyticsLimitError', 'Слишком большое число.');
       return;
     }
+    const subjectEl = $('analyticsLimitSubject');
+    const subjectRaw = subjectEl && subjectEl.value ? String(subjectEl.value) : '';
+    let subjectKind = '';
+    let subjectId = '';
+    if (subjectRaw.includes(':')) {
+      const idx = subjectRaw.indexOf(':');
+      subjectKind = subjectRaw.slice(0, idx);
+      subjectId = subjectRaw.slice(idx + 1);
+    }
+    const enabled = enabledEl ? Boolean(enabledEl.checked) : true;
     state.analyticsLimit = {
       keyId,
       period,
       tokenLimit: rawValue,
       behavior,
-      enabled: enabledEl ? Boolean(enabledEl.checked) : true,
+      enabled,
+      subjectKind,
+      subjectId,
     };
     state.analyticsBusy = true;
     renderAnalytics();
+    const body = { keyId, period, tokenLimit, behavior, enabled };
+    if (subjectKind && subjectId) {
+      body.subjectKind = subjectKind;
+      body.subjectId = subjectId;
+    }
     try {
-      await api('/api/usage/limits', {
-        method: 'POST',
-        body: { keyId, period, tokenLimit, behavior, enabled: enabledEl ? Boolean(enabledEl.checked) : true },
-      });
-      toast('Лимит сохранён', 'success');
+      await api('/api/usage/limits', { method: 'POST', body });
+      toast(subjectKind && subjectId ? 'Лимит пользователя/группы сохранён' : 'Лимит сохранён', 'success');
     } catch (err) {
       state.analyticsBusy = false;
       renderAnalytics();
@@ -1808,6 +2024,20 @@
     try {
       await api(`/api/usage/limits/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
       toast('Лимит удалён', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось удалить лимит', 'error');
+    }
+    state.analyticsBusy = false;
+    await loadView('analytics');
+  }
+
+  async function removeAnalyticsSubjectLimit(keyId, subjectKind, subjectId) {
+    if (!keyId || !subjectKind || !subjectId) return;
+    state.analyticsBusy = true;
+    renderAnalytics();
+    try {
+      await api(`/api/usage/limits/${encodeURIComponent(keyId)}?subjectKind=${encodeURIComponent(subjectKind)}&subjectId=${encodeURIComponent(subjectId)}`, { method: 'DELETE' });
+      toast('Лимит пользователя/группы удалён', 'success');
     } catch (err) {
       toast(err && err.message ? err.message : 'Не удалось удалить лимит', 'error');
     }
@@ -1927,7 +2157,7 @@
   function accountHeadHtml() {
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.12.0 · профиль</p>
+        <p class="eyebrow">v0.13.0 · профиль</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Локальный профиль без внешнего сервера: пароль хранится только как scrypt-хеш, сессии — как хеши токенов. Устройства привязаны к аккаунту; публичная аналитика по умолчанию выключена.</p>
       </div>
@@ -2146,6 +2376,46 @@
     </div>`;
   }
 
+  function accountPersonalKeyCardHtml() {
+    if (!isApp) return '';
+    const pk = state.deviceStatus && state.deviceStatus.personalKey ? state.deviceStatus.personalKey : null;
+    const busy = state.deviceBusy.keys ? 'disabled' : '';
+    if (!pk) {
+      return `<div class="card card-pad">
+        <div class="card-head"><h3>Личный BYOK-ключ вне команды</h3><span class="badge">полностью личный</span></div>
+        <p class="card-text">${state.deviceStatusError ? esc(state.deviceStatusError) : 'Загрузка личного ключа…'}</p>
+      </div>`;
+    }
+    const record = pk.record || null;
+    const records = Array.isArray(pk.records) ? pk.records : [];
+    const status = record
+      ? `<strong>${esc(record.label)}</strong> <code>${esc(record.id)}</code>`
+      : 'ещё не создан';
+    const buttons = [
+      record && pk.revealAvailable ? `<button class="btn btn-small" type="button" data-action="keys-outside-reveal" data-key-id="${esc(record.id)}" ${busy}>Показать ключ</button>` : '',
+      `<button class="btn btn-small" type="button" data-action="keys-outside-create" ${busy}>${record ? 'Заменить ключ' : 'Создать ключ'}</button>`,
+    ].filter(Boolean).join('');
+    const history = records.filter((r) => r.revoked).slice(-3).map((r) => `<div class="member-meta">заменён: <code>${esc(r.id)}</code> · ${esc(formatVoteTime(r.createdAt))}</div>`).join('');
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Личный BYOK-ключ вне команды</h3><span class="badge">полностью личный</span></div>
+      <p class="card-text">Не относится к командам и связкам, не синхронизируется с ними и не участвует в голосованиях. Работает с личными изначальными ключами аккаунта отдельно от командных. Лимиты на него поставить нельзя. Значение показывается один раз и хранится только как хеш.</p>
+      <p class="card-text"><strong>Мой ключ вне команды:</strong> ${status}</p>
+      ${buttons ? `<div class="auth-actions">${buttons}</div>` : ''}
+      ${history}
+      <form id="keysOutsideSetForm" class="inline-form device-team-form" novalidate>
+        <div class="field-block">
+          <label class="field" for="keysOutsideValue"><span>Задать свой byokdock_-ключ</span></label>
+          <input id="keysOutsideValue" class="input" type="password" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_...">
+        </div>
+        <div class="field-block">
+          <label class="field" for="keysOutsideLabel"><span>Название</span></label>
+          <input id="keysOutsideLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="необязательно">
+        </div>
+        <button class="btn btn-small" type="submit" ${busy}>Задать свой ключ</button>
+      </form>
+    </div>`;
+  }
+
   function renderAccount() {
     const el = $('accountContent');
     if (!el) return;
@@ -2176,6 +2446,7 @@
         ${accountDevicesCardHtml()}
       </div>
       <div class="settings-col">
+        ${accountPersonalKeyCardHtml()}
         ${accountByokCardHtml()}
         ${accountPublicCardHtml()}
         ${accountRelayCardHtml()}
@@ -4414,9 +4685,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.12.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.13.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.12.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.13.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -4646,6 +4917,7 @@ hermes config set model.base_url ""</pre>`;
         <div class="group-sections">
           ${deviceTeamCardHtml(scopedDs)}
           ${deviceKeysCardHtml(scopedDs)}
+          ${deviceMemberGroupsCardHtml(scopedDs)}
           ${deviceVoteSettingsCardHtml(scopedDs)}
           ${deviceSyncCardHtml(scopedDs)}
           ${deviceRemoteServerCardHtml(scopedDs)}
@@ -4899,7 +5171,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.12.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.13.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -5189,8 +5461,8 @@ hermes config set model.base_url ""</pre>`;
     const team = ds.team;
     if (!team) {
       return `<div class="card card-pad">
-        <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные</span></div>
-        <p class="card-text">Создайте команду, чтобы выпускать командные и личные BYOK-ключи. Личный ключ создаётся при вступлении устройства; обязательность можно отключить для команды или выбранных участников.</p>
+        <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные в команде</span></div>
+        <p class="card-text">Создайте команду, чтобы выпускать командные и личные в команде BYOK-ключи. Личный ключ создаётся при вступлении устройства; обязательность можно отключить для команды или выбранных участников. Полностью личный ключ вне команды — в разделе «Аккаунт».</p>
       </div>`;
     }
     const personal = keys.personal || {};
@@ -5208,7 +5480,7 @@ hermes config set model.base_url ""</pre>`;
     ].filter(Boolean).join('');
     const rows = records.length
       ? records.map((record) => {
-        const typeLabel = record.type === 'team' ? 'командный' : 'личный';
+        const typeLabel = record.type === 'team' ? 'командный' : 'личный в команде';
         const target = record.type === 'personal'
           ? (record.deviceName || record.deviceId || '—')
           : 'все устройства команды';
@@ -5262,10 +5534,10 @@ hermes config set model.base_url ""</pre>`;
         </div>`
       : `<p class="field-hint">Обязательность личного ключа: ${settings.personalRequired ? 'включена' : 'отключена для команды'}${(settings.personalOptionalFor || []).length ? ` · исключения: ${esc((settings.personalOptionalFor || []).length)}` : ''}.</p>`;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные</span></div>
-      <p class="card-text">Командных и личных BYOK-ключей может быть сколько угодно. Личный ключ создаётся при вступлении, его можно заменить или задать свой. Значение нового ключа показывается один раз и не хранится на диске.</p>
+      <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные в команде</span></div>
+      <p class="card-text">Командных и личных в команде BYOK-ключей может быть сколько угодно. Личный ключ создаётся при вступлении, его можно заменить или задать свой — в каждой команде он свой. Значение нового ключа показывается один раз и не хранится на диске. Полностью личный ключ вне команды — в разделе «Аккаунт».</p>
       <div class="key-personal">
-        <p class="card-text"><strong>Мой личный ключ:</strong> ${personalStatus}</p>
+        <p class="card-text"><strong>Мой личный ключ в этой команде:</strong> ${personalStatus}</p>
         ${personalButtons ? `<div class="auth-actions">${personalButtons}</div>` : ''}
         <form id="keysPersonalForm" class="inline-form device-team-form" novalidate>
           <div class="field-block">
@@ -5283,7 +5555,66 @@ hermes config set model.base_url ""</pre>`;
       ${teamForm}
       ${forForm}
       ${settingsBlock}
-      <p class="field-hint">Удаление BYOK-ключа, как и изначального ключа, возможно только через голосование устройств команды. Обязательного лимита у ключей нет.</p>
+      <p class="field-hint">Удаление BYOK-ключа, как и изначального ключа, возможно только через голосование устройств команды. Лимиты на командный ключ и личный ключ в команде задаются в разделе «Аналитика»; на изначальные ключи и полностью личный ключ вне команды лимитов нет.</p>
+    </div>`;
+  }
+
+  function deviceMemberGroupsCardHtml(ds) {
+    const team = ds.team;
+    if (!team) return '';
+    const caps = ds.capabilities || {};
+    const canManage = Boolean(caps.canManageGroups);
+    const busy = state.deviceBusy.keys ? 'disabled' : '';
+    const groups = Array.isArray(team.memberGroups) ? team.memberGroups : [];
+    const activeMembers = (team.members || []).filter((m) => !m.revoked);
+    const accounts = [];
+    for (const member of activeMembers) {
+      if (member.account && member.account.accountId && !accounts.some((a) => a.accountId === member.account.accountId)) {
+        accounts.push(member.account);
+      }
+    }
+    const groupRows = groups.length
+      ? groups.map((group) => {
+        const deviceNames = (group.devices || []).map((d) => d.name || d.deviceId).join(', ');
+        const accountNames = (group.accounts || []).map((a) => a.label || a.login || a.accountId).join(', ');
+        const membersText = [deviceNames ? `устройства: ${deviceNames}` : '', accountNames ? `аккаунты: ${accountNames}` : ''].filter(Boolean).join(' · ');
+        const removeBtn = !group.builtin && canManage
+          ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="team-group-delete" data-group-id="${esc(group.id)}" data-group-name="${esc(group.name)}" ${busy}>Удалить группу</button>`
+          : '';
+        return `<div class="key-row">
+          <div class="key-info">
+            <strong>${esc(group.name)}</strong>
+            <span class="badge">${group.builtin ? (group.kind === 'main' ? 'встроенная · основные' : 'встроенная · участники') : 'своя группа'}</span>
+            <div class="member-meta">${esc(membersText || 'участников пока нет')}</div>
+          </div>
+          ${removeBtn}
+        </div>`;
+      }).join('')
+      : '<p class="field-hint">Групп пока нет.</p>';
+    const createForm = canManage
+      ? `<form id="teamGroupForm" class="inline-form device-team-form" novalidate>
+          <div class="field-block">
+            <label class="field" for="teamGroupName"><span>Новая группа</span></label>
+            <input id="teamGroupName" class="input" type="text" maxlength="40" autocomplete="off" placeholder="Например, Дизайнеры">
+          </div>
+          ${activeMembers.length ? `<p class="field-hint">Устройства в группе:</p>
+          <div class="perm-grid">${activeMembers.map((m) => `<label class="checkbox-row perm-row">
+            <input type="checkbox" data-group-device="${esc(m.deviceId)}" ${busy}>
+            <span>${esc(m.name)}${m.account ? ` · ${esc(m.account.label || m.account.login || 'аккаунт')}` : ''}</span>
+          </label>`).join('')}</div>` : ''}
+          ${accounts.length ? `<p class="field-hint">Аккаунты в группе (все их устройства):</p>
+          <div class="perm-grid">${accounts.map((a) => `<label class="checkbox-row perm-row">
+            <input type="checkbox" data-group-account="${esc(a.accountId)}" ${busy}>
+            <span>${esc(a.label || a.login || a.accountId)}</span>
+          </label>`).join('')}</div>` : ''}
+          <button class="btn btn-small" type="submit" ${busy}>Создать группу</button>
+        </form>`
+      : `<p class="field-hint">Создавать группы может владелец или устройство с правом <code>limits.manage</code>.</p>`;
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Группы команды</h3><span class="badge">основные · участники · свои</span></div>
+      <p class="card-text">Группы создаются внутри каждой команды независимо. В группу можно включать аккаунты и отдельные устройства. Встроенные группы «Основные пользователи» и «Участники» считаются по ролям автоматически. Лимиты для групп и пользователей задаются в разделе «Аналитика» на командный ключ.</p>
+      <div class="key-list">${groupRows}</div>
+      ${createForm}
     </div>`;
   }
 
@@ -5523,6 +5854,7 @@ hermes config set model.base_url ""</pre>`;
         ${deviceDiscoverCardHtml(ds)}
         ${deviceTeamCardHtml(ds)}
         ${deviceKeysCardHtml(ds)}
+        ${deviceMemberGroupsCardHtml(ds)}
         ${deviceVoteSettingsCardHtml(ds)}
         ${deviceSyncCardHtml(ds)}
         ${deviceRemoteServerCardHtml(ds)}
@@ -5749,6 +6081,118 @@ hermes config set model.base_url ""</pre>`;
     });
   }
 
+  async function handleTeamGroupSubmit(event) {
+    event.preventDefault();
+    if (state.deviceBusy.keys) return;
+    const nameEl = $('teamGroupName');
+    const name = String(nameEl ? nameEl.value : '').trim();
+    if (!name) {
+      toast('Укажите название группы', 'error');
+      if (nameEl) nameEl.focus();
+      return;
+    }
+    const devices = Array.from(document.querySelectorAll('[data-group-device]'))
+      .filter((el) => el.checked)
+      .map((el) => el.dataset.groupDevice)
+      .filter(Boolean);
+    const accounts = Array.from(document.querySelectorAll('[data-group-account]'))
+      .filter((el) => el.checked)
+      .map((el) => el.dataset.groupAccount)
+      .filter(Boolean);
+    if (!devices.length && !accounts.length) {
+      toast('Выберите хотя бы одно устройство или аккаунт', 'error');
+      return;
+    }
+    state.deviceBusy.keys = true;
+    try {
+      await bridgeCall('team.group.create', { name, devices, accounts });
+      toast('Группа создана', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось создать группу', 'error');
+    }
+    state.deviceBusy.keys = false;
+    await refreshDeviceStatus({ force: true });
+    if (state.view === 'team' || state.view === 'link') renderGroupView(state.view);
+    else if (state.view === 'settings') renderSettings();
+  }
+
+  function deleteTeamGroupConfirm(groupId, name) {
+    if (!groupId) return;
+    openConfirm({
+      title: 'Удалить группу?',
+      bodyHtml: `<p class="vote-lead">Группа «${esc(name || groupId)}» будет удалена из команды. Лимиты, назначенные на эту группу, перестанут действовать; ключи и участники не удаляются.</p>`,
+      confirmLabel: 'Удалить группу',
+      danger: true,
+      onConfirm: async () => {
+        state.deviceBusy.keys = true;
+        try {
+          await bridgeCall('team.group.delete', { groupId });
+          toast('Группа удалена', 'success');
+        } catch (err) {
+          toast(err && err.message ? err.message : 'Не удалось удалить группу', 'error');
+        }
+        state.deviceBusy.keys = false;
+        await refreshDeviceStatus({ force: true });
+        if (state.view === 'team' || state.view === 'link') renderGroupView(state.view);
+        else if (state.view === 'settings') renderSettings();
+      },
+    });
+  }
+
+  async function createOutsideKeyFromUI() {
+    if (state.deviceBusy.keys) return;
+    state.deviceBusy.keys = true;
+    try {
+      const reply = await bridgeCall('keys.outside.create', { label: 'Личный ключ вне команды' });
+      if (reply && reply.secretKey) {
+        showSecretOnce({ keyId: reply.key ? reply.key.id : null, secretKey: reply.secretKey, label: reply.key ? reply.key.label : 'Личный ключ вне команды' });
+      }
+      toast('Личный ключ вне команды создан', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось создать личный ключ', 'error');
+    }
+    state.deviceBusy.keys = false;
+    await refreshDeviceStatus({ force: true });
+    renderAccount();
+  }
+
+  async function revealOutsideKeyFromUI(keyId) {
+    try {
+      const reply = await bridgeCall('keys.outside.reveal', keyId ? { keyId } : {});
+      if (reply && reply.reveal) showSecretOnce(reply.reveal);
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Ключ уже недоступен для показа', 'error');
+    }
+  }
+
+  async function handleKeysOutsideSubmit(event) {
+    event.preventDefault();
+    const valueEl = $('keysOutsideValue');
+    const labelEl = $('keysOutsideLabel');
+    const value = String(valueEl ? valueEl.value : '').trim();
+    const label = String(labelEl ? labelEl.value : '').trim();
+    if (!value) {
+      toast('Введите byokdock_-ключ.', 'error');
+      if (valueEl) valueEl.focus();
+      return;
+    }
+    state.deviceBusy.keys = true;
+    try {
+      const reply = await bridgeCall('keys.outside.set', { value, label: label || null });
+      if (valueEl) valueEl.value = '';
+      if (labelEl) labelEl.value = '';
+      if (reply && reply.secretKey) {
+        showSecretOnce({ keyId: reply.key ? reply.key.id : null, secretKey: reply.secretKey, label: reply.key ? reply.key.label : 'Личный ключ вне команды' });
+      }
+      toast('Личный ключ вне команды задан', 'success');
+    } catch (err) {
+      toast(err && err.message ? err.message : 'Не удалось задать ключ', 'error');
+    }
+    state.deviceBusy.keys = false;
+    await refreshDeviceStatus({ force: true });
+    renderAccount();
+  }
+
   /* v0.9.0: действия BYOK-ключей, голосования и синхронизации */
 
   async function castVoteFromUI(proposalId, choice) {
@@ -5911,7 +6355,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.12.0')}
+          ${localityCardHtml('0.13.0')}
         </div>
       </div>`;
       return;
@@ -5920,7 +6364,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.12.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.13.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -6433,6 +6877,8 @@ hermes config set model.base_url ""</pre>`;
       loadView('analytics');
     } else if (action === 'analytics-limit-remove') {
       removeAnalyticsLimit(actionEl.dataset.keyId || '');
+    } else if (action === 'analytics-subject-limit-remove') {
+      removeAnalyticsSubjectLimit(actionEl.dataset.keyId || '', actionEl.dataset.subjectKind || '', actionEl.dataset.subjectId || '');
     } else if (action === 'mode-set') {
       setModeFromUI(actionEl.dataset.mode);
     } else if (action === 'server-start' || action === 'server-retry') {
@@ -6589,6 +7035,12 @@ hermes config set model.base_url ""</pre>`;
       revealKeyFromUI(actionEl.dataset.keyId || null);
     } else if (action === 'keys-create-self') {
       createKeyFromUI({ type: 'personal', label: 'Мой личный ключ' });
+    } else if (action === 'team-group-delete') {
+      deleteTeamGroupConfirm(actionEl.dataset.groupId || '', actionEl.dataset.groupName || '');
+    } else if (action === 'keys-outside-create') {
+      createOutsideKeyFromUI();
+    } else if (action === 'keys-outside-reveal') {
+      revealOutsideKeyFromUI(actionEl.dataset.keyId || null);
     } else if (action === 'keys-receive') {
       state.deviceBusy.keys = true;
       if (state.view === 'settings') renderSettings();
@@ -6680,6 +7132,8 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'keysTeamForm') handleKeysTeamSubmit(event);
       else if (form.id === 'keysPersonalForm') handleKeysPersonalSubmit(event);
       else if (form.id === 'keysPersonalForForm') handleKeysPersonalForSubmit(event);
+      else if (form.id === 'teamGroupForm') handleTeamGroupSubmit(event);
+      else if (form.id === 'keysOutsideSetForm') handleKeysOutsideSubmit(event);
       else if (form.id === 'voteSettingsForm') handleVoteSettingsSubmit(event);
       else if (form.id === 'voteStartForm') { event.preventDefault(); handleModalConfirm(); }
       else if (form.id === 'analyticsLimitForm') handleAnalyticsLimitSubmit(event);
@@ -6736,6 +7190,21 @@ hermes config set model.base_url ""</pre>`;
         return;
       }
       if (!target.id) return;
+      if (target.id === 'analyticsLimitKey') {
+        const draft = state.analyticsLimit || { period: 'day', tokenLimit: '', behavior: 'hard', enabled: true };
+        state.analyticsLimit = { ...draft, keyId: target.value, subjectKind: '', subjectId: '' };
+        renderAnalytics();
+        return;
+      }
+      if (target.id === 'analyticsLimitSubject') {
+        const draft = state.analyticsLimit || { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true };
+        const raw = target.value || '';
+        const idx = raw.indexOf(':');
+        state.analyticsLimit = idx === -1
+          ? { ...draft, subjectKind: '', subjectId: '' }
+          : { ...draft, subjectKind: raw.slice(0, idx), subjectId: raw.slice(idx + 1) };
+        return;
+      }
       if (target.id === 'keysPersonalRequired') {
         const personalRequired = Boolean(target.checked);
         bridgeCall('keys.settings.set', { personalRequired }).then(() => {

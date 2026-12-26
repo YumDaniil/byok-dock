@@ -149,7 +149,7 @@ test('team: владелец выдаёт/забирает любые права
     assert.equal(store.can(member.deviceId, 'server.control'), true);
 
     // Участник получает team.manage и devices.manage — выше основного (у main их нет).
-    for (const permission of ['team.manage', 'devices.manage', 'keys.view', 'keys.edit', 'keys.manage', 'keys.sync', 'vote.participate']) {
+    for (const permission of ['team.manage', 'devices.manage', 'keys.view', 'keys.edit', 'keys.manage', 'keys.sync', 'vote.participate', 'limits.manage']) {
       store.setPermission({ deviceId: member.deviceId, permission, enabled: true, actorId: owner });
     }
     assert.deepEqual(new Set(store.effectivePermissions(member.deviceId)), new Set(PERMISSIONS));

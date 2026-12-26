@@ -27,6 +27,7 @@ import { DiscoveryService, DISCOVERY_PORT } from './lan-discovery.mjs';
 import { PairingManager, PairingError } from './device-pairing.mjs';
 import { TeamStore, TEAM_SCHEMA_VERSION, TeamError } from './team.mjs';
 import { TeamKeyStore } from './team-keys.mjs';
+import { PersonalKeyStore } from './personal-keys.mjs';
 import { VoteStore } from './vote-store.mjs';
 import { SyncEngine } from './sync-engine.mjs';
 import { isAllowedProxyMethod, isAllowedProxyPath } from './device-http-path.mjs';
@@ -240,6 +241,7 @@ export class DeviceAgent extends EventEmitter {
     now = () => Date.now(),
     logger = () => {},
     keys = null,
+    personalKeys = null,
     votes = null,
     sync = null,
     vaultPassword = null,
@@ -280,6 +282,7 @@ export class DeviceAgent extends EventEmitter {
     this.pairing.on('pending', (pending) => this.emit('pairingPending', pending));
     this.pairing.on('paired', (info) => this.emit('paired', info));
     this.keys = keys || new TeamKeyStore({ home, teamStore: this.store, now });
+    this.personalKeys = personalKeys || new PersonalKeyStore({ home, teamStore: this.store, now });
     this.votes = votes || new VoteStore({ home, teamStore: this.store, now, logger });
     this.sync = sync || new SyncEngine({
       home,
@@ -591,7 +594,7 @@ export class DeviceAgent extends EventEmitter {
 
   buildTeamSyncSnapshot() {
     const snapshot = this.store.buildTeamSyncPayload();
-    snapshot.keys = this.keys.buildSyncPayload();
+    snapshot.keys = this.keys.buildSyncPayload(snapshot.teamId);
     snapshot.votes = this.votes.buildSyncPayload();
     return snapshot;
   }
@@ -630,6 +633,7 @@ export class DeviceAgent extends EventEmitter {
     if (params.keys) {
       keysSummary = this.keys.applySync(params.keys, {
         actorId,
+        teamId: params.snapshot && params.snapshot.teamId ? params.snapshot.teamId : null,
         isVotePassed: (voteId, info) => this.votes.isPassed(voteId, info),
       });
     }
@@ -708,6 +712,7 @@ export class DeviceAgent extends EventEmitter {
       case 'keys.sync': {
         const summary = this.keys.applySync(params.snapshot, {
           actorId: deviceId,
+          teamId: params.teamId || null,
           isVotePassed: (voteId, info) => this.votes.isPassed(voteId, info),
         });
         this.emit('keysChanged');
@@ -877,7 +882,7 @@ export class DeviceAgent extends EventEmitter {
       this.ensureLocalPersonalKey();
     }
     const keysState = publicTeam.team
-      ? this.keys.publicState({ deviceId: localId })
+      ? this.keys.publicState({ deviceId: localId, teamId: publicTeam.team.id })
       : { records: [], settings: { personalRequired: true, personalOptionalFor: [] }, personal: { record: null, required: false, exempt: false, active: false, revealAvailable: false, revealKeyId: null }, capabilities: { canViewKeys: false, canEditKeys: false, canManageKeys: false, canManageSettings: false, canCreateForOthers: false, canCreateSelf: false } };
     const votesState = publicTeam.team
       ? this.votes.publicState({ deviceId: localId })
@@ -899,6 +904,7 @@ export class DeviceAgent extends EventEmitter {
       activeKind: publicTeam.activeKind || null,
       capabilities: publicTeam.capabilities,
       keys: keysState,
+      personalKey: this.personalKeys.publicState({ deviceId: localId }),
       votes: votesState,
       sync: {
         enabled: this._syncEnabledLocal(),

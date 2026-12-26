@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.12.0)
+# BYOK Dock для macOS (v0.13.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.12.0` (build 12; встроенный сервер и CLI — `0.12.0`)
+- Версия приложения: `0.13.0` (build 13; встроенный сервер и CLI — `0.13.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.12.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.13.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -687,3 +687,32 @@ Windows-версия и мобильный пульт не реализован�
   `macos/build/BYOK Dock.app` (0.12.0, build 12). Установка в `/Applications`,
   GUI-прогон и снимок `versions/v0.12.0` — за координатором. Подробности:
   `docs/v0.12.0.md`, `docs/security.md`.
+
+## Ключи, группы и лимиты v0.13.0
+
+- Три типа BYOK-ключей: командный (`team`), личный в команде (`personal`) —
+  оба привязаны к команде (`team-keys.json` schemaVersion 2, `teamId`), и
+  полностью личный вне команды (`personal-outside`, отдельный
+  `personal-keys.json`, не синхронизируется и не голосуется).
+- Лимиты только на командный и личный в команде BYOK-ключи; на изначальные
+  ключи провайдеров и на `personal-outside` лимит поставить нельзя. Для
+  командного ключа — общий лимит + лимиты групп/устройств/аккаунтов, действует
+  самый строгий (block > warn > allow).
+- Группы внутри каждой команды: встроенные «Основные пользователи»/«Участники»
+  и свои из устройств/аккаунтов; право `limits.manage` (по умолчанию только
+  владелец, владелец может выдать любому, но не выше владельца).
+- UI: карточка «Личный BYOK-ключ вне команды» в «Аккаунте», «Группы команды» на
+  экране команды/связки, лимиты пользователей/групп в «Аналитике».
+- Мост/Swift: `team.group.create/update/delete`, `keys.outside.create/set/reveal`;
+  `BridgeDeviceParser` — 9 прав (добавлено `limits.manage`), строгий разбор
+  `groupId`, списков устройств/аккаунтов.
+- Проверено без запуска GUI: `npm test` — 162/162, `npm run check` — без ошибок,
+  `scripts/test-macos-ui.sh` — 421 PASS, `scripts/test-macos-devices.sh` —
+  DeviceSelfTest 175, TeamSelfTest 70, структурные 30,
+  `scripts/test-macos-remote.sh` — 192 PASS,
+  `scripts/test-macos-integrations.sh` — 349 + 22 PASS, `xcodebuild Release` —
+  успешно, `verify-macos-bundle.sh` — 69 PASS для `macos/build/BYOK Dock.app`
+  (0.13.0, build 13). Установка в `/Applications`, GUI-прогон и снимок
+  `versions/v0.13.0` — за координатором. Подробности: `docs/v0.13.0.md`,
+  `docs/security.md`.
+

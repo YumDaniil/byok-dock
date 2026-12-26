@@ -5,8 +5,8 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$ROOT/macos/build/BYOK Dock.app}"
-EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.12.0}"
-EXPECTED_BUILD="${BYOKDOCK_BUILD:-12}"
+EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.13.0}"
+EXPECTED_BUILD="${BYOKDOCK_BUILD:-13}"
 EXPECTED_BUNDLE_ID="ru.byokdock.app"
 EXPECTED_DISPLAY_NAME="BYOK Dock"
 EXPECTED_NODE_VERSION="v${BYOKDOCK_NODE_VERSION:-26.13.0}"
@@ -110,6 +110,7 @@ for rel in \
   "app/src/vault.mjs" \
   "app/src/hermes-sync.mjs" \
   "app/src/team.mjs" \
+  "app/src/personal-keys.mjs" \
   "app/src/device-identity.mjs" \
   "app/src/device-cert.mjs" \
   "app/src/device-channel.mjs" \

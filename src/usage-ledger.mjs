@@ -32,7 +32,7 @@ const STATUSES = Object.freeze([
   'upstream_error',
   'limit_exceeded',
 ]);
-const KEY_TYPES = Object.freeze(['hub', 'team', 'personal', 'unknown']);
+const KEY_TYPES = Object.freeze(['hub', 'team', 'personal', 'personal-outside', 'unknown']);
 const KEY_ID_RE = /^(hub|key_[0-9a-f]{8,32}|local|unknown)$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const FILE_RE = /^usage-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.jsonl$/;

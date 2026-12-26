@@ -204,7 +204,7 @@ struct TeamSelfTest {
 
         let status0 = client.send("device.status")
         check(status0["ok"] as? Bool == true, "device.status: ok")
-        checkEqual(status0["version"] as? String ?? "", "0.12.0", "версия runtime 0.12.0")
+        checkEqual(status0["version"] as? String ?? "", "0.13.0", "версия runtime 0.13.0")
         check(status0["team"] is NSNull || status0["team"] == nil, "команды ещё нет")
         check(status0["control"] is [String: Any], "control в статусе")
         let device = status0["device"] as? [String: Any] ?? [:]
@@ -226,7 +226,7 @@ struct TeamSelfTest {
         let members = team["members"] as? [[String: Any]] ?? []
         check(members.count == 1, "в команде один участник")
         checkEqual(members.first?["role"] as? String ?? "", "owner", "создатель — владелец")
-        check((members.first?["permissions"] as? [String] ?? []).count == 8, "у владельца все 8 прав")
+        check((members.first?["permissions"] as? [String] ?? []).count == 9, "у владельца все 9 прав")
         let createdAgain = client.send("team.create", ["label": "команда", "name": "Вторая"])
         check(createdAgain["ok"] as? Bool == true, "вторая команда создаётся")
         let createdLink = client.send("team.create", ["label": "связка", "name": "Дом-связка"])

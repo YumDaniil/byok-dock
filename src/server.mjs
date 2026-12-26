@@ -9,7 +9,7 @@ import { createProxy, HttpError, readJsonBody, MAX_BODY_BYTES } from './proxy.mj
 import { createRuntime, RuntimeError } from './runtime.mjs';
 import { decorateModelGroups } from './models.mjs';
 import { HUB_KEY_ID, UsageLedger, maskByokKey } from './usage-ledger.mjs';
-import { LimitsStore, UsageLimitError, limitsSnapshot } from './usage-limits.mjs';
+import { LimitsStore, UsageLimitError, limitsSnapshot, subjectLimitsSnapshot } from './usage-limits.mjs';
 import {
   UsageReportError,
   buildUsageReport,
@@ -18,8 +18,11 @@ import {
 import {
   availableKeys,
   buildKeyMeta,
+  findTeamRecord,
+  limitTargetInfo,
   readUsageContext,
   resolveUsageAccess,
+  teamKeyInfo,
 } from './usage-access.mjs';
 import {
   HermesSyncError,
@@ -163,6 +166,7 @@ export function createDockServer({
     modelsTimeoutMs,
     ledger,
     limits,
+    usageHome,
     now,
   });
   const readAuth = typeof getAuthRecord === 'function' ? getAuthRecord : () => authRecord;
@@ -248,6 +252,10 @@ export function createDockServer({
     const authenticate = () => {
       const token = extractBearer(req.headers.authorization);
       if (!token) return null;
+      const rawHeaderDevice = req.headers['x-byokdock-device'];
+      const headerDeviceId = typeof rawHeaderDevice === 'string' && /^dev_[0-9a-f]{16}$/.test(rawHeaderDevice.trim())
+        ? rawHeaderDevice.trim()
+        : null;
       const ctx = usageContext();
       const teamId = ctx.team && typeof ctx.team.id === 'string' ? ctx.team.id : null;
       const deviceNameById = new Map();
@@ -274,8 +282,15 @@ export function createDockServer({
       }
       for (const extra of readExtraAuth()) {
         if (extra && verifyHubKey(token, extra)) {
-          const keyType = extra.type === 'personal' || extra.type === 'team' ? extra.type : 'unknown';
-          const deviceId = keyType === 'personal' && typeof extra.deviceId === 'string' ? extra.deviceId : null;
+          const keyType = extra.type === 'personal' || extra.type === 'team' || extra.type === 'personal-outside'
+            ? extra.type
+            : 'unknown';
+          const deviceId = (keyType === 'personal' || keyType === 'personal-outside') && typeof extra.deviceId === 'string'
+            ? extra.deviceId
+            : null;
+          const extraTeamId = keyType === 'personal-outside'
+            ? null
+            : (typeof extra.teamId === 'string' && /^team_[0-9a-f]{8,32}$/.test(extra.teamId) ? extra.teamId : teamId);
           return {
             token,
             keyId: typeof extra.keyId === 'string' ? extra.keyId : 'unknown',
@@ -284,7 +299,8 @@ export function createDockServer({
             keyMask: maskByokKey(token),
             deviceId,
             deviceName: deviceId ? (deviceNameById.get(deviceId) || null) : null,
-            teamId,
+            teamId: extraTeamId,
+            actorDeviceId: headerDeviceId,
           };
         }
       }
@@ -618,17 +634,44 @@ export function createDockServer({
           res,
           403,
           manage
-            ? 'Недостаточно прав для изменения лимитов: нужно право keys.manage (владелец или основное устройство).'
+            ? 'Недостаточно прав для изменения лимитов: нужно право limits.manage (группы и лимиты) или keys.manage (лимиты ключей), либо владелец.'
             : 'Недостаточно прав для просмотра аналитики: нужно право keys.view (владелец, основное устройство или keys.manage).',
           'forbidden',
         );
+      };
+      const forbiddenGroups = () => {
+        sendError(
+          res,
+          403,
+          'Недостаточно прав для изменения групп и лимитов пользователей: нужно право limits.manage или владелец.',
+          'forbidden',
+        );
+      };
+      const limitGroupsState = () => {
+        const ctx = usageContext();
+        const teams = [...(Array.isArray(ctx.teams) ? ctx.teams : []), ...(ctx.link ? [ctx.link] : [])];
+        const out = [];
+        const seen = new Set();
+        for (const team of teams) {
+          if (!team || !team.id || seen.has(team.id)) continue;
+          seen.add(team.id);
+          out.push({ teamId: team.id, id: 'main', name: 'Основные пользователи', builtin: true });
+          out.push({ teamId: team.id, id: 'members', name: 'Участники', builtin: true });
+          for (const group of Array.isArray(team.memberGroups) ? team.memberGroups : []) {
+            if (group && typeof group.id === 'string' && typeof group.name === 'string') {
+              out.push({ teamId: team.id, id: group.id, name: group.name, builtin: false });
+            }
+          }
+        }
+        return out;
       };
       const limitMetaState = () => {
         const records = ledger.all();
         const meta = buildKeyMeta({ home: usageHome, records });
         const snapshot = limitsSnapshot({ limitsStore: limits, ledger, atMs: now(), keyMeta: meta });
+        const subjectSnapshot = subjectLimitsSnapshot({ limitsStore: limits, ledger, atMs: now(), keyMeta: meta });
         const keys = availableKeys({ home: usageHome, ledgerRecords: records, limitsStore: limits });
-        return { meta, snapshot, keys };
+        return { meta, snapshot, subjectSnapshot, keys, groups: limitGroupsState() };
       };
 
       if (pathname === '/api/usage') {
@@ -661,6 +704,11 @@ export function createDockServer({
           teamName: access.teamName || null,
           canManageLimits: manageAccess.allowed,
         });
+        report.subjectLimits = subjectLimitsSnapshot({ limitsStore: limits, ledger, atMs: now(), keyMeta: meta });
+        report.limitGroups = limitGroupsState();
+        if (report.capabilities && typeof report.capabilities === 'object') {
+          report.capabilities.canManageGroups = Boolean(manageAccess.canManageGroups);
+        }
         sendJson(res, 200, report);
         return;
       }
@@ -678,8 +726,13 @@ export function createDockServer({
           sendJson(res, 200, {
             generatedAt: new Date(now()).toISOString(),
             limits: state.snapshot,
+            subjectLimits: state.subjectSnapshot,
             keys: state.keys,
-            capabilities: { canManageLimits: manageAccess.allowed },
+            groups: state.groups,
+            capabilities: {
+              canManageLimits: manageAccess.allowed,
+              canManageGroups: Boolean(manageAccess.canManageGroups),
+            },
           });
           return;
         }
@@ -693,19 +746,64 @@ export function createDockServer({
           if (!body || typeof body !== 'object' || Array.isArray(body)) {
             throw new HttpError(400, 'Тело запроса должно быть JSON-объектом', 'invalid_request_error');
           }
+          const wantsSubject = body.subjectKind !== undefined || body.subjectId !== undefined;
           let saved;
-          try {
-            saved = limits.set(body, { actor: auth.keyId });
-          } catch (err) {
-            if (err instanceof UsageLimitError) throw new HttpError(400, err.message, 'invalid_request_error');
-            throw err;
+          if (wantsSubject) {
+            if (!manageAccess.canManageGroups) {
+              forbiddenGroups();
+              return;
+            }
+            if (!usageHome) throw new HttpError(400, 'Лимиты субъектов требуют каталога данных', 'invalid_request_error');
+            const keyInfo = teamKeyInfo({ home: usageHome, keyId: body.keyId });
+            if (!keyInfo || keyInfo.type !== 'team') {
+              throw new HttpError(400, 'Лимиты пользователей/групп — только для командного BYOK-ключа', 'invalid_request_error');
+            }
+            const teamId = typeof body.teamId === 'string' && body.teamId ? body.teamId : keyInfo.teamId;
+            if (teamId !== keyInfo.teamId) {
+              throw new HttpError(400, 'Командный ключ принадлежит другой команде', 'invalid_request_error');
+            }
+            const ctx = usageContext();
+            const team = findTeamRecord(ctx, teamId);
+            if (!team) throw new HttpError(400, 'Команда ключа не найдена', 'invalid_request_error');
+            const kind = body.subjectKind;
+            const subjectId = body.subjectId;
+            if (kind === 'group') {
+              const builtin = subjectId === 'main' || subjectId === 'members';
+              const custom = Array.isArray(team.memberGroups) && team.memberGroups.some((g) => g && g.id === subjectId);
+              if (!builtin && !custom) throw new HttpError(400, 'Группа не найдена в команде', 'invalid_request_error');
+            } else if (kind === 'device') {
+              const member = (team.members || []).find((m) => m.deviceId === subjectId && !m.revokedAt);
+              if (!member) throw new HttpError(400, 'Устройство не входит в команду', 'invalid_request_error');
+            } else if (kind === 'account') {
+              const known = Object.values(ctx.accountDirectory || {}).some((a) => a && a.accountId === subjectId);
+              if (!known) throw new HttpError(400, 'Локальный аккаунт не найден', 'invalid_request_error');
+            }
+            try {
+              saved = limits.setSubjectLimit({ ...body, keyId: keyInfo.keyId, teamId }, { actor: auth.keyId });
+            } catch (err) {
+              if (err instanceof UsageLimitError) throw new HttpError(400, err.message, 'invalid_request_error');
+              throw err;
+            }
+          } else {
+            const target = limitTargetInfo({ home: usageHome, keyId: body.keyId });
+            if (!target.allowed) {
+              throw new HttpError(400, target.reason || 'На этот ключ нельзя поставить лимит', 'invalid_request_error');
+            }
+            try {
+              saved = limits.set(body, { actor: auth.keyId });
+            } catch (err) {
+              if (err instanceof UsageLimitError) throw new HttpError(400, err.message, 'invalid_request_error');
+              throw err;
+            }
           }
           const state = limitMetaState();
           sendJson(res, 200, {
             limit: saved,
             limits: state.snapshot,
+            subjectLimits: state.subjectSnapshot,
             keys: state.keys,
-            capabilities: { canManageLimits: true },
+            groups: state.groups,
+            capabilities: { canManageLimits: true, canManageGroups: Boolean(manageAccess.canManageGroups) },
           });
           return;
         }
@@ -727,7 +825,34 @@ export function createDockServer({
         } catch {
           throw new HttpError(400, 'Некорректный keyId в пути', 'invalid_request_error');
         }
+        const subjectKind = searchParams.get('subjectKind');
+        const subjectId = searchParams.get('subjectId');
         let existed;
+        if (subjectKind || subjectId) {
+          if (!manageAccess.canManageGroups) {
+            forbiddenGroups();
+            return;
+          }
+          try {
+            existed = limits.removeSubjectLimit(keyId, subjectKind, subjectId);
+          } catch (err) {
+            if (err instanceof UsageLimitError) throw new HttpError(400, err.message, 'invalid_request_error');
+            throw err;
+          }
+          const state = limitMetaState();
+          sendJson(res, 200, {
+            removed: keyId,
+            subjectKind,
+            subjectId,
+            existed,
+            limits: state.snapshot,
+            subjectLimits: state.subjectSnapshot,
+            keys: state.keys,
+            groups: state.groups,
+            capabilities: { canManageLimits: true, canManageGroups: true },
+          });
+          return;
+        }
         try {
           existed = limits.remove(keyId);
         } catch (err) {
@@ -739,8 +864,10 @@ export function createDockServer({
           removed: keyId,
           existed,
           limits: state.snapshot,
+          subjectLimits: state.subjectSnapshot,
           keys: state.keys,
-          capabilities: { canManageLimits: true },
+          groups: state.groups,
+          capabilities: { canManageLimits: true, canManageGroups: Boolean(manageAccess.canManageGroups) },
         });
         return;
       }

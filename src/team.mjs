@@ -33,7 +33,16 @@ export const PERMISSIONS = Object.freeze([
   'keys.sync',
   'vote.participate',
   'devices.manage',
+  'limits.manage',
 ]);
+
+/** Встроенные группы участников (v0.13.0): по ролям устройств команды. */
+export const BUILTIN_MEMBER_GROUPS = Object.freeze([
+  Object.freeze({ id: 'main', kind: 'main', name: 'Основные пользователи' }),
+  Object.freeze({ id: 'members', kind: 'members', name: 'Участники' }),
+]);
+export const MEMBER_GROUP_ID_RE = /^(main|members|grp_[0-9a-f]{8,32})$/;
+export const ACCOUNT_ID_RE = /^acc_[0-9a-f]{8,32}$/;
 
 export const ROLES = Object.freeze(['owner', 'main', 'remote', 'member']);
 
@@ -112,6 +121,44 @@ function normalizeTeamSettings(raw, deviceIds = null) {
     key: normalizeKeySettings(source.key, deviceIds),
     vote: normalizeVoteSettings(source.vote),
   };
+}
+
+/** Пользовательские группы участников внутри одной команды/связки (v0.13.0). */
+function normalizeMemberGroups(raw, team) {
+  const members = Array.isArray(team && team.members) ? team.members : [];
+  const deviceIds = new Set(members.filter((m) => m && !m.revokedAt).map((m) => m.deviceId));
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = typeof item.id === 'string' && /^grp_[0-9a-f]{8,32}$/.test(item.id) ? item.id : null;
+    if (!id || seen.has(id)) continue;
+    let name;
+    try {
+      name = cleanGroupName(item.name);
+    } catch {
+      continue;
+    }
+    const devices = [];
+    for (const deviceId of Array.isArray(item.devices) ? item.devices : []) {
+      if (isValidDeviceId(deviceId) && deviceIds.has(deviceId) && !devices.includes(deviceId)) devices.push(deviceId);
+      if (devices.length >= 500) break;
+    }
+    const accounts = [];
+    for (const accountId of Array.isArray(item.accounts) ? item.accounts : []) {
+      if (typeof accountId === 'string' && ACCOUNT_ID_RE.test(accountId) && !accounts.includes(accountId)) accounts.push(accountId);
+      if (accounts.length >= 200) break;
+    }
+    seen.add(id);
+    out.push({ id, name, devices, accounts });
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function memberGroupId(kind) {
+  return `grp_${crypto.randomBytes(8).toString('hex')}`;
 }
 
 export class TeamError extends Error {
@@ -352,6 +399,8 @@ export class TeamStore {
     }
     if (record.remoteDeviceId === undefined) record.remoteDeviceId = null;
     if (!Array.isArray(record.permissions)) record.permissions = [...PERMISSIONS];
+    if (record.memberGroups === undefined) record.memberGroups = [];
+    record.memberGroups = normalizeMemberGroups(record.memberGroups, record);
     return record;
   }
 
@@ -703,6 +752,7 @@ export class TeamStore {
       remoteDeviceId: null,
       permissions: [...PERMISSIONS],
       settings: defaultTeamSettings(),
+      memberGroups: [],
       createdAt: now,
       members: [local],
     };
@@ -1084,6 +1134,7 @@ export class TeamStore {
       remoteDeviceId: remoteId,
       permissions: [...PERMISSIONS],
       settings: defaultTeamSettings(),
+      memberGroups: [],
       createdAt: teamInfo.createdAt || now,
       members: [
         baseMember(this.now, {
@@ -1126,6 +1177,7 @@ export class TeamStore {
       ownerDeviceId: team.ownerDeviceId,
       remoteDeviceId: team.remoteDeviceId,
       settings: normalizeTeamSettings(team.settings),
+      memberGroups: normalizeMemberGroups(team.memberGroups, team).map((g) => ({ ...g, devices: [...g.devices], accounts: [...g.accounts] })),
       members: team.members.map((m) => ({
         deviceId: m.deviceId,
         name: m.name,
@@ -1200,6 +1252,9 @@ export class TeamStore {
     team.remoteDeviceId = snapshot.remoteDeviceId || null;
     if (snapshot.settings !== undefined) {
       team.settings = normalizeTeamSettings(snapshot.settings, seen);
+    }
+    if (snapshot.memberGroups !== undefined) {
+      team.memberGroups = normalizeMemberGroups(snapshot.memberGroups, { members: incoming });
     }
     const next = [];
     for (const m of incoming) {
@@ -1317,6 +1372,176 @@ export class TeamStore {
     return dir;
   }
 
+  /** Пользовательские группы и встроенные группы участников (v0.13.0). */
+  _publicMemberGroups(team, accountDir) {
+    const active = (team.members || []).filter((m) => !m.revokedAt);
+    const accounts = new Map();
+    for (const info of Object.values(accountDir || {})) {
+      if (info && info.accountId && !accounts.has(info.accountId)) {
+        accounts.set(info.accountId, { accountId: info.accountId, label: info.label || 'Локальный аккаунт', login: info.login || null });
+      }
+    }
+    const deviceView = (m) => ({
+      deviceId: m.deviceId,
+      name: m.name,
+      role: m.role,
+      roleLabel: ROLE_LABELS[m.role] || m.role,
+      account: accountDir[m.deviceId] || null,
+    });
+    const out = [];
+    for (const def of BUILTIN_MEMBER_GROUPS) {
+      const members = def.id === 'main'
+        ? active.filter((m) => m.role === 'main')
+        : active.filter((m) => m.role === 'member');
+      out.push({
+        id: def.id,
+        name: def.name,
+        builtin: true,
+        kind: def.kind,
+        devices: members.map(deviceView),
+        accounts: [],
+        deviceIds: members.map((m) => m.deviceId),
+        accountIds: [],
+      });
+    }
+    for (const group of team.memberGroups || []) {
+      const devices = group.devices.map((deviceId) => {
+        const m = active.find((x) => x.deviceId === deviceId);
+        return m ? deviceView(m) : null;
+      }).filter(Boolean);
+      const accountIds = [...group.accounts];
+      // Аккаунт может быть связан с устройством — показываем и такие привязки.
+      for (const m of active) {
+        const acc = accountDir[m.deviceId];
+        if (acc && acc.accountId && accountIds.includes(acc.accountId) && !devices.some((d) => d.deviceId === m.deviceId)) {
+          devices.push(deviceView(m));
+        }
+      }
+      out.push({
+        id: group.id,
+        name: group.name,
+        builtin: false,
+        kind: 'custom',
+        devices,
+        accounts: accountIds.map((accountId) => accounts.get(accountId) || { accountId, label: 'Локальный аккаунт', login: null }),
+        deviceIds: [...new Set([...group.devices, ...devices.map((d) => d.deviceId)])],
+        accountIds,
+      });
+    }
+    return out;
+  }
+
+  listMemberGroups(teamId = null) {
+    const team = this._requireTeam(teamId);
+    return this._publicMemberGroups(team, this.accountDirectory());
+  }
+
+  _requireLimitsManage(team, actor) {
+    const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
+    if (!isOwner && !this._effectiveIn(team, actor.deviceId).includes('limits.manage')) {
+      throw new TeamError('Недостаточно прав: требуется limits.manage или владелец', 'TEAM_FORBIDDEN');
+    }
+    return isOwner;
+  }
+
+  _knownAccountIds(accountDir) {
+    const ids = new Set();
+    for (const info of Object.values(accountDir || {})) {
+      if (info && typeof info.accountId === 'string') ids.add(info.accountId);
+    }
+    return ids;
+  }
+
+  _cleanGroupPayload(team, { name, devices, accounts } = {}, accountDir = null) {
+    const cleanName = cleanGroupName(name);
+    const activeIds = new Set((team.members || []).filter((m) => !m.revokedAt).map((m) => m.deviceId));
+    const outDevices = [];
+    for (const id of Array.isArray(devices) ? devices : []) {
+      if (typeof id !== 'string' || !isValidDeviceId(id) || !activeIds.has(id)) {
+        throw new TeamError('В группу можно включить только активное устройство этой команды', 'TEAM_BAD_GROUP_DEVICE');
+      }
+      if (!outDevices.includes(id)) outDevices.push(id);
+      if (outDevices.length >= 500) break;
+    }
+    const known = this._knownAccountIds(accountDir || this.accountDirectory());
+    const outAccounts = [];
+    for (const id of Array.isArray(accounts) ? accounts : []) {
+      if (typeof id !== 'string' || !ACCOUNT_ID_RE.test(id) || !known.has(id)) {
+        throw new TeamError('В группу можно включить только локальный аккаунт', 'TEAM_BAD_GROUP_ACCOUNT');
+      }
+      if (!outAccounts.includes(id)) outAccounts.push(id);
+      if (outAccounts.length >= 200) break;
+    }
+    if (outDevices.length === 0 && outAccounts.length === 0) {
+      throw new TeamError('Группа должна содержать хотя бы одно устройство или аккаунт', 'TEAM_BAD_GROUP_EMPTY');
+    }
+    return { name: cleanName, devices: outDevices, accounts: outAccounts };
+  }
+
+  createMemberGroup({ teamId = null, name, devices = [], accounts = [], actorId = null } = {}) {
+    const team = this._requireTeam(teamId);
+    const actor = this._actor(team, actorId);
+    this._requireLimitsManage(team, actor);
+    const clean = this._cleanGroupPayload(team, { name, devices, accounts });
+    const groups = Array.isArray(team.memberGroups) ? team.memberGroups : [];
+    if (groups.length >= 100) throw new TeamError('Слишком много групп в команде', 'TEAM_GROUP_LIMIT');
+    const group = { id: memberGroupId(), ...clean };
+    team.memberGroups = [...groups, group];
+    this._writeTeam(team);
+    return clone(group);
+  }
+
+  updateMemberGroup({ teamId = null, groupId, name, devices, accounts, actorId = null } = {}) {
+    const team = this._requireTeam(teamId);
+    const actor = this._actor(team, actorId);
+    this._requireLimitsManage(team, actor);
+    const groups = Array.isArray(team.memberGroups) ? team.memberGroups : [];
+    const index = groups.findIndex((g) => g.id === groupId);
+    if (index === -1) throw new TeamError('Группа не найдена', 'TEAM_GROUP_NOT_FOUND');
+    const current = groups[index];
+    const clean = this._cleanGroupPayload(team, {
+      name: name === undefined || name === null ? current.name : name,
+      devices: devices === undefined ? current.devices : devices,
+      accounts: accounts === undefined ? current.accounts : accounts,
+    });
+    const next = { id: current.id, ...clean };
+    const copy = [...groups];
+    copy[index] = next;
+    team.memberGroups = copy;
+    this._writeTeam(team);
+    return clone(next);
+  }
+
+  deleteMemberGroup({ teamId = null, groupId, actorId = null } = {}) {
+    const team = this._requireTeam(teamId);
+    const actor = this._actor(team, actorId);
+    this._requireLimitsManage(team, actor);
+    if (!/^grp_[0-9a-f]{8,32}$/.test(String(groupId || ''))) {
+      throw new TeamError('Встроенную группу удалить нельзя', 'TEAM_GROUP_BUILTIN');
+    }
+    const groups = Array.isArray(team.memberGroups) ? team.memberGroups : [];
+    const rest = groups.filter((g) => g.id !== groupId);
+    if (rest.length === groups.length) throw new TeamError('Группа не найдена', 'TEAM_GROUP_NOT_FOUND');
+    team.memberGroups = rest;
+    this._writeTeam(team);
+    return { id: groupId, removed: true };
+  }
+
+  /** Группы, в которые входит устройство (и его аккаунт), для лимитов. */
+  memberGroupIdsForDevice(teamId, deviceId, accountId = null) {
+    const team = this._readTeam(teamId);
+    if (!team) return [];
+    const member = (team.members || []).find((m) => m.deviceId === deviceId && !m.revokedAt);
+    if (!member) return [];
+    const out = [];
+    if (member.role === 'main') out.push('main');
+    if (member.role === 'member') out.push('members');
+    for (const group of team.memberGroups || []) {
+      if (group.devices.includes(deviceId) || (accountId && group.accounts.includes(accountId))) out.push(group.id);
+    }
+    return out;
+  }
+
   _publicGroup(team, device, accountDir, activeId) {
     const local = team.members.find((m) => m.deviceId === device.deviceId) || null;
     const localPerms = this._effectiveIn(team, device.deviceId);
@@ -1360,6 +1585,7 @@ export class TeamStore {
       permissions: [...PERMISSIONS],
       settings,
       members,
+      memberGroups: this._publicMemberGroups(team, accountDir),
       active: team.id === activeId,
       localRole: localMember ? localMember.role : null,
       localRoleLabel: localMember ? localMember.roleLabel : null,
@@ -1375,6 +1601,8 @@ export class TeamStore {
         canManageKeys: isOwner || localPerms.includes('keys.manage'),
         canSync: localPerms.includes('keys.sync'),
         canManageVoteSettings: isOwner || localPerms.includes('team.manage'),
+        canManageGroups: isOwner || localPerms.includes('limits.manage'),
+        canManageLimits: isOwner || localPerms.includes('limits.manage') || localPerms.includes('keys.manage'),
         canVote: this.isVoteEligible(device.deviceId, team, settings),
       },
     };
@@ -1396,6 +1624,8 @@ export class TeamStore {
       canManageKeys: false,
       canSync: false,
       canManageVoteSettings: false,
+      canManageGroups: false,
+      canManageLimits: false,
       canVote: false,
     };
     const teams = state.teams.map((t) => this._publicGroup(t, device, accountDir, activeId));

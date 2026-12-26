@@ -13,7 +13,8 @@ import {
   extractUsageFromResponse,
   generateRequestId,
 } from './usage-ledger.mjs';
-import { evaluateUsageLimit } from './usage-limits.mjs';
+import { evaluateRequestLimits } from './usage-limits.mjs';
+import { teamKeySubjectsForRequest } from './usage-access.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 120_000;
@@ -180,6 +181,7 @@ export function createProxy({
   catalog = null,
   ledger = null,
   limits = null,
+  usageHome = null,
   now = () => Date.now(),
 } = {}) {
   const getConfig = runtime ? () => runtime.config : () => config;
@@ -414,7 +416,17 @@ export function createProxy({
     if (limits) {
       let decision;
       try {
-        decision = evaluateUsageLimit({ limitsStore: limits, ledger, keyId: meta.keyId, atMs: startedMs });
+        const subjects = usageHome
+          ? teamKeySubjectsForRequest({ home: usageHome, auth, headerDeviceId: auth.actorDeviceId || null })
+          : [];
+        decision = evaluateRequestLimits({
+          limitsStore: limits,
+          ledger,
+          keyId: meta.keyId,
+          keyType: meta.keyType,
+          subjects,
+          atMs: startedMs,
+        });
       } catch {
         recordOnce({ status: 'error' });
         throw new HttpError(500, 'Файл лимитов повреждён: запросы остановлены до исправления', 'server_error');
