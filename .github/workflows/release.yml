@@ -158,8 +158,6 @@ jobs:
           ls -lh artifacts
           cp "artifacts/BYOK Dock-0.14.0-win-x64.zip" .
           cp "artifacts/BYOK Dock-0.14.0-macos-arm64.zip" .
-          sha256sum "BYOK Dock-0.14.0-win-x64.zip" "BYOK Dock-0.14.0-macos-arm64.zip" > SHA256SUMS-0.14.0.txt
-          cat SHA256SUMS-0.14.0.txt
       - name: Create or update release
         shell: bash
         env:
@@ -180,6 +178,5 @@ jobs:
           gh release upload "$TAG" \
             "BYOK Dock-0.14.0-win-x64.zip" \
             "BYOK Dock-0.14.0-macos-arm64.zip" \
-            "SHA256SUMS-0.14.0.txt" \
             --clobber
           gh release view "$TAG" --json name,tagName,assets,url
