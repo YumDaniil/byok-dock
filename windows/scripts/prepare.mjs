@@ -50,7 +50,7 @@ for (const rel of required) {
   }
 }
 const version = pkg.version;
-if (version !== '0.14.0') {
-  throw new Error(`package.json версии ${version}, а Windows-сборка ожидает 0.14.0`);
+if (version !== '0.14.1') {
+  throw new Error(`package.json версии ${version}, а Windows-сборка ожидает 0.14.1`);
 }
 console.log(`runtime/app готов: версия ${version}, файлов: ${fs.readdirSync(path.join(runtimeApp, 'src')).length} в src`);

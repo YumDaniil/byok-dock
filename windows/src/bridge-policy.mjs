@@ -22,7 +22,7 @@ export function validateApiPath(raw) {
   if (raw.length > MAX_PATH_LENGTH) return 'Слишком длинный путь API.';
   if (!raw.startsWith('/')) return 'Путь API должен начинаться с /.';
   const lowered = raw.toLowerCase();
-  if (raw.includes('://') || raw.includes('\\') || raw.includes('..') || raw.includes('\0')
+  if (raw.includes('://') || raw.includes('\\') || raw.includes('..') || raw.includes('\x00')
     || raw.includes('#') || lowered.includes('%2e') || lowered.includes('%2f')
     || lowered.includes('%5c') || lowered.includes('%00')) {
     return 'Недопустимый путь API.';
@@ -86,7 +86,7 @@ export function parseSettingsPatch(payload) {
     }
     for (const key of ['alias', 'host', 'user', 'identityFile', 'command']) {
       if (p[key] !== undefined && p[key] !== null) {
-        if (typeof p[key] !== 'string' || p[key].length > 500 || p[key].includes('\0')) {
+        if (typeof p[key] !== 'string' || p[key].length > 500 || p[key].includes('\x00')) {
           throw new BridgeError(`Поле ${key} должно быть строкой.`);
         }
         profile[key] = p[key];
@@ -171,7 +171,7 @@ export function deviceTimeout(command) {
 function cleanScalar(value, key) {
   if (typeof value === 'boolean' || Number.isFinite(value)) return value;
   if (typeof value === 'string') {
-    if (value.length > 4096 || value.includes('\0')) throw new BridgeError(`Поле ${key} содержит недопустимые символы.`);
+    if (value.length > 4096 || value.includes('\x00')) throw new BridgeError(`Поле ${key} содержит недопустимые символы.`);
     return value;
   }
   throw new BridgeError(`Поле ${key} имеет недопустимый тип.`);
@@ -190,7 +190,7 @@ export function parseDevicePayload(payload) {
     if (Array.isArray(value)) {
       if (value.length > 500) throw new BridgeError(`Слишком много элементов в поле ${key}.`);
       params[key] = value.map((item) => {
-        if (typeof item !== 'string' || item.length > 500 || item.includes('\0')) {
+        if (typeof item !== 'string' || item.length > 500 || item.includes('\x00')) {
           throw new BridgeError(`Поле ${key} должно содержать строки.`);
         }
         return item.trim();

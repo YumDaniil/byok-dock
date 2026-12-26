@@ -82,12 +82,15 @@ function contentSecurityPolicy() {
   ].join('; ');
 }
 
-function registerAppProtocol(publicDir) {
+function registerAppProtocol(publicDir, setupDir) {
   const files = new Map([
-    ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
-    ['/index.html', { file: 'index.html', type: 'text/html; charset=utf-8' }],
-    ['/ui.css', { file: 'ui.css', type: 'text/css; charset=utf-8' }],
-    ['/ui.js', { file: 'ui.js', type: 'text/javascript; charset=utf-8' }],
+    ['/', { dir: publicDir, file: 'index.html', type: 'text/html; charset=utf-8' }],
+    ['/index.html', { dir: publicDir, file: 'index.html', type: 'text/html; charset=utf-8' }],
+    ['/ui.css', { dir: publicDir, file: 'ui.css', type: 'text/css; charset=utf-8' }],
+    ['/ui.js', { dir: publicDir, file: 'ui.js', type: 'text/javascript; charset=utf-8' }],
+    ['/setup.html', { dir: setupDir, file: 'setup.html', type: 'text/html; charset=utf-8' }],
+    ['/setup.css', { dir: setupDir, file: 'setup.css', type: 'text/css; charset=utf-8' }],
+    ['/setup.js', { dir: setupDir, file: 'setup.js', type: 'text/javascript; charset=utf-8' }],
   ]);
   protocol.handle('byokdock', async (request) => {
     let url;
@@ -100,7 +103,7 @@ function registerAppProtocol(publicDir) {
     const entry = files.get(url.pathname);
     if (!entry) return new Response('Not found', { status: 404 });
     try {
-      const body = fs.readFileSync(path.join(publicDir, entry.file));
+      const body = fs.readFileSync(path.join(entry.dir, entry.file));
       return new Response(body, {
         status: 200,
         headers: {
@@ -165,6 +168,13 @@ async function runSmokeTest() {
     if (!settings.ok || settings.settings.version !== APP_VERSION) {
       throw new Error('settings.get не вернул версию');
     }
+    const setupStatus = await bridgeLocal.handle({ command: 'setup.status' });
+    if (!setupStatus.ok || setupStatus.needsSetup !== false || !setupStatus.dataDir) {
+      throw new Error(`setup.status неожиданный: ${JSON.stringify(setupStatus)}`);
+    }
+    if (!fs.existsSync(path.join(__dirname, 'setup', 'setup.html'))) {
+      throw new Error('В бандле нет экрана первого запуска setup.html');
+    }
     const origin = status.app;
     smokeReport(`SMOKE_OK ${JSON.stringify({
       version: health.version,
@@ -172,6 +182,7 @@ async function runSmokeTest() {
       server: status.server.state,
       device: deviceRes.device.deviceId,
       resources: fs.existsSync(path.join(resolvePaths().publicDir, 'index.html')),
+      setup: fs.existsSync(path.join(__dirname, 'setup', 'setup.html')),
     })}`);
     await bridgeLocal.shutdown();
     app.exit(0);
@@ -252,7 +263,7 @@ function showWindow() {
   mainWindow.focus();
 }
 
-function createWindow(publicDir) {
+function createWindow(publicDir, startUrl) {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -284,7 +295,7 @@ function createWindow(publicDir) {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!String(url).startsWith('byokdock://app/')) event.preventDefault();
   });
-  mainWindow.loadURL('byokdock://app/index.html');
+  mainWindow.loadURL(startUrl || 'byokdock://app/index.html');
   return mainWindow;
 }
 
@@ -305,7 +316,7 @@ app.whenReady().then(async () => {
     return;
   }
   const { publicDir } = resolvePaths();
-  registerAppProtocol(publicDir);
+  registerAppProtocol(publicDir, path.join(__dirname, 'setup'));
   const userDataDir = process.env.BYOKDOCK_USER_DATA || app.getPath('userData');
   bridge = createBridge(userDataDir);
   ipcMain.handle('byok-bridge', async (event, payload) => {
@@ -314,15 +325,18 @@ app.whenReady().then(async () => {
       return { ok: false, error: 'Мост доступен только локальному UI приложения.' };
     }
     const reply = await bridge.handle(payload);
-    if (reply && (reply.server || payload === undefined || ['server.start', 'server.stop', 'server.restart', 'password.submit', 'password.forget', 'settings.set', 'mode.set'].includes(payload && payload.command))) {
+    if (reply && (reply.server || payload === undefined || ['server.start', 'server.stop', 'server.restart', 'password.submit', 'password.forget', 'settings.set', 'mode.set', 'setup.create'].includes(payload && payload.command))) {
       updateTray(true);
     }
     return reply;
   });
-  createWindow(publicDir);
+  const needsSetup = bridge.needsSetup();
+  createWindow(publicDir, needsSetup ? 'byokdock://app/setup.html' : 'byokdock://app/index.html');
   createTray();
   nativeTheme.themeSource = bridge.settingsStore.get().theme === 'system' ? 'system' : bridge.settingsStore.get().theme;
-  bridge.startOnLaunch().then(() => updateTray(true)).catch(() => {});
+  if (!needsSetup) {
+    bridge.startOnLaunch().then(() => updateTray(true)).catch(() => {});
+  }
 });
 
 app.on('window-all-closed', () => {

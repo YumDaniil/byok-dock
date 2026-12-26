@@ -3,13 +3,17 @@
  * Работает без Electron-зависимостей (для самотестов), внешние действия
  * (открыть браузер) передаются колбэком openExternal.
  */
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DeviceRuntime } from './device-runtime.mjs';
 import { ServerController } from './server-controller.mjs';
 import {
   APP_BUILD,
   APP_VERSION,
   DEFAULT_PORT,
+  dataDirectory,
   profileTarget,
 } from './settings-store.mjs';
 import {
@@ -109,6 +113,84 @@ export class NativeBridge {
 
   appInfo() {
     return { name: 'BYOK Dock', version: APP_VERSION, build: APP_BUILD };
+  }
+
+  _vaultFiles() {
+    const home = dataDirectory(this.baseEnv);
+    const configFile = path.join(home, 'config.json');
+    const vaultFile = path.join(home, 'vault.enc');
+    return { home, configFile, vaultFile, configExists: fs.existsSync(configFile), vaultExists: fs.existsSync(vaultFile) };
+  }
+
+  needsSetup() {
+    const files = this._vaultFiles();
+    return !files.configExists || !files.vaultExists;
+  }
+
+  setupStatus() {
+    const files = this._vaultFiles();
+    return {
+      ok: true,
+      needsSetup: !files.configExists || !files.vaultExists,
+      dataDir: files.home,
+      configExists: files.configExists,
+      vaultExists: files.vaultExists,
+      app: this.appInfo(),
+    };
+  }
+
+  /** Первый запуск: создать config.json и vault.enc, показать ключ хаба один раз. */
+  async createVault({ password, passwordConfirm } = {}) {
+    if (typeof password !== 'string' || !password) throw new BridgeError('Введите пароль хранилища.');
+    if (password.length < 8) throw new BridgeError('Пароль хранилища должен быть не короче 8 символов.');
+    if (password.length > MAX_PASSWORD_LENGTH) throw new BridgeError('Слишком длинный пароль.');
+    if (/[\r\n\x00]/.test(password)) throw new BridgeError('Пароль не может содержать перевод строки.');
+    if (passwordConfirm !== undefined && passwordConfirm !== null && password !== passwordConfirm) {
+      throw new BridgeError('Пароли не совпадают.');
+    }
+    const files = this._vaultFiles();
+    if (files.configExists || files.vaultExists) {
+      throw new BridgeError('Хранилище уже существует. Закройте окно первого запуска и откройте приложение снова.');
+    }
+    let configMod;
+    let vaultMod;
+    let authMod;
+    try {
+      const modUrl = (name) => pathToFileURL(path.join(this.appDir, 'src', name)).href;
+      [configMod, vaultMod, authMod] = await Promise.all([
+        import(modUrl('config.mjs')),
+        import(modUrl('vault.mjs')),
+        import(modUrl('auth.mjs')),
+      ]);
+    } catch {
+      throw new BridgeError('Не удалось загрузить модули хранилища из бандла приложения.');
+    }
+    const hubKey = authMod.generateHubKey();
+    try {
+      fs.mkdirSync(files.home, { recursive: true });
+      vaultMod.writeVaultFile(files.vaultFile, vaultMod.emptyVaultData(), password);
+      configMod.saveConfig(files.home, {
+        version: APP_VERSION,
+        createdAt: new Date().toISOString(),
+        ...authMod.createHubKeyRecord(hubKey),
+        modelDisplayMode: 'plain',
+        providers: {},
+      });
+    } catch (err) {
+      try { if (fs.existsSync(files.vaultFile)) fs.unlinkSync(files.vaultFile); } catch { /* ignore */ }
+      try { if (fs.existsSync(files.configFile)) fs.unlinkSync(files.configFile); } catch { /* ignore */ }
+      throw new BridgeError(`Не удалось создать хранилище: ${err && err.message ? err.message : 'ошибка записи'}`);
+    }
+    const passwordSaved = this.credentials.save(password);
+    await this.server.submitPassword(password);
+    this._syncDevicePassword();
+    return {
+      ok: true,
+      hubKey,
+      dataDir: files.home,
+      passwordSaved,
+      status: this.statusSnapshot(),
+    };
   }
 
   statusSnapshot() {
@@ -262,6 +344,10 @@ export class NativeBridge {
       switch (command) {
         case 'status':
           return this.statusSnapshot();
+        case 'setup.status':
+          return this.setupStatus();
+        case 'setup.create':
+          return await this.createVault({ password: payload.password, passwordConfirm: payload.passwordConfirm });
         case 'server.start':
           await this.server.startFromUI();
           this._syncDevicePassword();
@@ -298,7 +384,7 @@ export class NativeBridge {
           const password = payload.password;
           if (typeof password !== 'string' || !password) return { ok: false, error: 'Пароль не может быть пустым.' };
           if (password.length > MAX_PASSWORD_LENGTH) return { ok: false, error: 'Слишком длинный пароль.' };
-          if (/[\r\n\0]/.test(password)) return { ok: false, error: 'Пароль не может содержать перевод строки.' };
+          if (/[\r\n\x00]/.test(password)) return { ok: false, error: 'Пароль не может содержать перевод строки.' };
           const kind = payload.kind === 'remote' ? 'remote' : 'local';
           if (kind === 'remote') return { ok: false, error: 'Удалённый SSH-режим пока не поддерживается в Windows-версии.' };
           await this.server.submitPassword(password);

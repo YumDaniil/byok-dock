@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.14.0)
+# BYOK Dock для macOS (v0.14.1)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.14.0` (build 14; встроенный сервер и CLI — `0.14.0`)
+- Версия приложения: `0.14.1` (build 15; встроенный сервер и CLI — `0.14.1`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.14.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.14.1 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
