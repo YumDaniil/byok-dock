@@ -1,4 +1,4 @@
-# BYOK Dock для macOS (v0.13.0)
+# BYOK Dock для macOS (v0.14.0)
 
 Нативное macOS-приложение: **минимальная SwiftUI-оболочка** + **WKWebView** с
 локальным веб-UI из бандла (`index.html` из public; `byokdock://app/` как резерв; v0.7.0) + **встроенный
@@ -9,9 +9,9 @@ Node-сервер** и JS-мост `byokdock`. Это не Electron: оболо�
 
 - Bundle ID: `ru.byokdock.app`
 - Display name: `BYOK Dock`
-- Версия приложения: `0.13.0` (build 13; встроенный сервер и CLI — `0.13.0`)
+- Версия приложения: `0.14.0` (build 14; встроенный сервер и CLI — `0.14.0`)
 - Минимальная ОС: macOS 14.0, только arm64
-- Установка: `/Applications/BYOK Dock.app` (v0.13.0 собирается в `macos/build/BYOK Dock.app`)
+- Установка: `/Applications/BYOK Dock.app` (v0.14.0 собирается в `macos/build/BYOK Dock.app`)
 
 ## Состав
 
@@ -715,4 +715,14 @@ Windows-версия и мобильный пульт не реализован�
   (0.13.0, build 13). Установка в `/Applications`, GUI-прогон и снимок
   `versions/v0.13.0` — за координатором. Подробности: `docs/v0.13.0.md`,
   `docs/security.md`.
+
+## v0.14.0
+
+- macOS-версия 0.14.0 — то же, что 0.13.0 по функциям, без изменений логики;
+  изменены только номер версии и build (14). Пересобрана и проверена в GitHub
+  Actions (`macos-15`); архив `BYOK Dock-0.14.0-macos-arm64.zip` приложен к
+  релизу **BYOK Dock v0.14.0**.
+- В релиз также входит Windows-версия 0.14.0 (Electron-оболочка в `windows/`).
+  Подробности: `docs/v0.14.0.md`, `windows/README.md`.
+
 

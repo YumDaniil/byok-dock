@@ -26,3 +26,9 @@ macos/.cache/
 macos/Resources/node
 macos/Resources/app/
 macos/Resources/Node-LICENSE.txt
+
+# Windows-оболочка: зависимости, staged runtime и сборка
+windows/node_modules/
+windows/runtime/
+windows/dist/
+windows/.cache/

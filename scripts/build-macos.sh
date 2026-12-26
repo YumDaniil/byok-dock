@@ -1,5 +1,5 @@
 #!/bin/bash
-# Сборка и упаковка BYOK Dock.app (v0.13.0) без запуска приложения.
+# Сборка и упаковка BYOK Dock.app (v0.14.0) без запуска приложения.
 #   1) staging официального Node + файлов сервера (scripts/stage-runtime.sh)
 #   2) xcodegen generate
 #   3) xcodebuild Release (arm64, без подписи Xcode)
@@ -20,7 +20,7 @@ PROJECT="$MACOS_DIR/BYOKDock.xcodeproj"
 SCHEME="BYOKDock"
 DERIVED="$BUILD_DIR/DerivedData"
 LOG="$BUILD_DIR/xcodebuild.log"
-VERSION="0.13.0"
+VERSION="0.14.0"
 XCODEGEN="${XCODEGEN:-/opt/homebrew/bin/xcodegen}"
 SKIP_INSTALL="${BYOKDOCK_SKIP_INSTALL:-0}"
 
@@ -31,10 +31,11 @@ fail() {
 
 echo "== BYOK Dock macOS build v${VERSION} =="
 
-# 0. Диск: порог 50 ГБ.
+# 0. Диск: порог 50 ГБ (в CI можно снизить через BYOKDOCK_MIN_FREE_GB).
+MIN_FREE_GB="${BYOKDOCK_MIN_FREE_GB:-50}"
 AVAIL_GB="$(df -g / | awk 'NR == 2 { print $4 }')"
-if [ "${AVAIL_GB:-0}" -lt 50 ]; then
-  fail "свободно ${AVAIL_GB} ГБ (< 50 ГБ). Сборка остановлена."
+if [ "${AVAIL_GB:-0}" -lt "$MIN_FREE_GB" ]; then
+  fail "свободно ${AVAIL_GB} ГБ (< ${MIN_FREE_GB} ГБ). Сборка остановлена."
 fi
 echo "Свободно на диске: ${AVAIL_GB} ГБ"
 
