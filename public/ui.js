@@ -585,7 +585,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.14.1';
+    return '0.15.0';
   }
 
   function activePortNumber() {
@@ -1499,7 +1499,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.14.1 · токены</p>
+        <p class="eyebrow">v0.15.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2157,7 +2157,7 @@
   function accountHeadHtml() {
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.14.1 · профиль</p>
+        <p class="eyebrow">v0.15.0 · профиль</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Локальный профиль без внешнего сервера: пароль хранится только как scrypt-хеш, сессии — как хеши токенов. Устройства привязаны к аккаунту; публичная аналитика по умолчанию выключена.</p>
       </div>
@@ -4685,9 +4685,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.14.1')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.15.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.14.1')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.15.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -4720,7 +4720,7 @@ hermes config set model.base_url ""</pre>`;
         <li>${isApp ? 'Веб-UI загружается из бандла приложения по схеме <code>byokdock://app/</code>; сервер — отдельный процесс Node, которым управляет мост. Внешние CDN, шрифты и аналитика не используются.' : 'Страница и API обслуживаются локальным <code>byokdock serve</code>; внешние CDN, шрифты и аналитика не используются.'}</li>
         <li>Ключ хаба хранится только в <code>sessionStorage</code> этой вкладки, не в URL и не в <code>localStorage</code>.</li>
         <li>API key провайдеров шифруются на сервере и в UI показываются только маской.</li>
-        <li>Все <code>/api/*</code> требуют <code>Authorization: *** с ключом хаба; статика публична, но данных не содержит.</li>
+        <li>Все <code>/api/*</code> требуют <code>Authorization: Bearer &lt;ключ хаба&gt;</code>; статика публична, но данных не содержит.</li>
         <li>${isApp ? 'Пароль vault вводится в веб-карточке, передаётся только через stdin и хранится в Keychain (не в HTML и не в логах).' : 'Парольная фраза и vault в браузерном UI не участвуют — управление идёт только ключом хаба.'}</li>
       </ul>
       <p class="settings-note">Версия BYOK Dock: <strong>${esc(version)}</strong>. Тема и акцент хранятся в <code>localStorage</code> как обычные настройки интерфейса.</p>
@@ -5171,7 +5171,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.14.1')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.15.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -6355,7 +6355,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.14.1')}
+          ${localityCardHtml('0.15.0')}
         </div>
       </div>`;
       return;
@@ -6364,7 +6364,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.14.1';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.15.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;

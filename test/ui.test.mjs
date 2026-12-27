@@ -166,7 +166,7 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.14.1');
+  assert.equal(summary.json.version, '0.15.0');
 });
 
 test('ui: HTML содержит основные экраны и элементы управления (v0.10.0, 18 интеграций + устройства + аналитика)', () => {
@@ -344,7 +344,7 @@ test('ui: HTML содержит основные экраны и элемент�
 test('ui: аккаунт v0.11.0 — профиль, устройства и восстановление, подтверждение ключа, публичная аналитика, relay', () => {
   const html = files.html;
   const js = files.js;
-  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.14.1']) {
+  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.15.0']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
   assert.ok(html.includes('id="view-account" data-view="account"'));
@@ -420,7 +420,7 @@ test('ui: аккаунт v0.11.0 — профиль, устройства и в�
   }
 });
 
-test('ui v0.14.1: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
+test('ui v0.15.0: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -500,7 +500,7 @@ test('ui v0.14.1: открытый визуал A+B, 12 колонок, свор
   assert.ok(css.includes('.group-sections'));
 });
 
-test('ui v0.14.1: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
+test('ui v0.15.0: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
   const html = files.html;
   const js = files.js;
   for (const text of [
@@ -545,6 +545,30 @@ test('ui v0.14.1: три типа BYOK-ключей, группы команды
     assert.ok(js.includes(text), `в ui.js нет v0.13-строки: ${text}`);
   }
   assert.ok(!/innerHTML\s*=\s*[^;]*personalKey\.secret/.test(js), 'личный ключ не выводится без esc()');
-  assert.ok(html.includes('v0.14.1'));
+  assert.ok(html.includes('v0.15.0'));
 });
 
+
+
+test('ui v0.15.0: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
+  const html = files.html;
+  const css = files.css;
+  assert.ok(html.includes('private key dock'));
+  for (const needle of [
+    '--panel: #11151b',
+    '--panel-2: #161b22',
+    '--radius-lg: 14px',
+    '--accent: #d7ff73',
+    '.main::before { display: none; }',
+    'box-shadow: inset 2px 0 0 var(--accent)',
+    '.view .card',
+    'font-variant-numeric: tabular-nums',
+    'prefers-reduced-motion',
+    '@media (max-width: 1050px)',
+    '.first-run-icon',
+    '.accent-picker',
+  ]) assert.ok(css.includes(needle), `в ui.css нет: ${needle}`);
+  // Старые тестовые маркеры и 12-колоночная сетка сохранены.
+  assert.ok(css.includes('repeat(12, minmax(0, 1fr))'));
+  assert.ok(css.includes('border-radius: 0'));
+});

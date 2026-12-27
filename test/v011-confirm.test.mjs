@@ -110,7 +110,7 @@ test('v0.11 confirm API: Hermes sync создаёт запрос, код из п
   const hubKey = generateHubKey();
   const mock = await startMockProvider({ key: MOCK_KEY, models: ['alpha'] });
   const gateway = await startGateway({
-    config: { version: '0.14.1', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
+    config: { version: '0.15.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
     keys: { mock: MOCK_KEY },
     authRecord: createHubKeyRecord(hubKey),
     usageHome: home,
