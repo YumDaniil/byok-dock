@@ -296,6 +296,10 @@ function createWindow(publicDir, startUrl) {
     if (!String(url).startsWith('byokdock://app/')) event.preventDefault();
   });
   mainWindow.loadURL(startUrl || 'byokdock://app/index.html');
+  try {
+    const zoom = bridge && bridge.settingsStore ? Number(bridge.settingsStore.get().zoom) || 1 : 1;
+    mainWindow.webContents.setZoomFactor(zoom);
+  } catch { /* ignore */ }
   return mainWindow;
 }
 
@@ -316,6 +320,7 @@ app.whenReady().then(async () => {
     return;
   }
   const { publicDir } = resolvePaths();
+  Menu.setApplicationMenu(null);
   registerAppProtocol(publicDir, path.join(__dirname, 'setup'));
   const userDataDir = process.env.BYOKDOCK_USER_DATA || app.getPath('userData');
   bridge = createBridge(userDataDir);
@@ -325,6 +330,9 @@ app.whenReady().then(async () => {
       return { ok: false, error: 'Мост доступен только локальному UI приложения.' };
     }
     const reply = await bridge.handle(payload);
+    if (reply && payload && payload.command === 'zoom.set' && reply.ok && mainWindow) {
+      try { mainWindow.webContents.setZoomFactor(reply.zoom); } catch { /* ignore */ }
+    }
     if (reply && (reply.server || payload === undefined || ['server.start', 'server.stop', 'server.restart', 'password.submit', 'password.forget', 'settings.set', 'mode.set', 'setup.create'].includes(payload && payload.command))) {
       updateTray(true);
     }

@@ -4695,3 +4695,16 @@ label, .field > span, .field-block label {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* v0.16.0: подсказка о горячих клавишах */
+.hotkey-hint {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.hotkey-hint code { font-size: 10.5px; }

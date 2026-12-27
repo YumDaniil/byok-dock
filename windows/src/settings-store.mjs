@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const APP_VERSION = '0.15.0';
-export const APP_BUILD = '16';
+export const APP_VERSION = '0.16.0';
+export const APP_BUILD = '17';
 export const DEFAULT_PORT = 8787;
 
 export function defaultRemoteProfile() {
@@ -31,6 +31,7 @@ export function defaultSettings() {
     mode: 'local',
     theme: 'system',
     accent: 'neutral',
+    zoom: 1,
     remoteSavePassword: false,
     remoteProfile: defaultRemoteProfile(),
   };
@@ -56,6 +57,9 @@ function normalize(raw) {
   if (raw.mode === 'local' || raw.mode === 'remote') out.mode = raw.mode;
   if (['light', 'dark', 'system'].includes(raw.theme)) out.theme = raw.theme;
   if (['neutral', 'amber', 'blue', 'mint', 'violet'].includes(raw.accent)) out.accent = raw.accent;
+  if (typeof raw.zoom === 'number' && Number.isFinite(raw.zoom)) {
+    out.zoom = Math.round(Math.min(1.6, Math.max(0.8, raw.zoom)) * 10) / 10;
+  }
   if (typeof raw.remoteSavePassword === 'boolean') out.remoteSavePassword = raw.remoteSavePassword;
   if (raw.remoteProfile && typeof raw.remoteProfile === 'object' && !Array.isArray(raw.remoteProfile)) {
     const p = raw.remoteProfile;

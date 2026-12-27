@@ -344,6 +344,18 @@ export class NativeBridge {
       switch (command) {
         case 'status':
           return this.statusSnapshot();
+        case 'zoom.set': {
+          const action = payload.action;
+          const current = Number(this.settingsStore.get().zoom) || 1;
+          let next = null;
+          if (action === 'in') next = current + 0.1;
+          else if (action === 'out') next = current - 0.1;
+          else if (action === 'reset') next = 1;
+          if (next === null) return { ok: false, error: 'Неизвестное действие масштаба.' };
+          next = Math.round(Math.min(1.6, Math.max(0.8, next)) * 10) / 10;
+          this.settingsStore.patch({ zoom: next });
+          return { ok: true, zoom: next, percent: Math.round(next * 100) };
+        }
         case 'setup.status':
           return this.setupStatus();
         case 'setup.create':

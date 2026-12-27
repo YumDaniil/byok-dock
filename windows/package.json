@@ -1,7 +1,7 @@
 {
   "name": "byok-dock-windows",
   "productName": "BYOK Dock",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "BYOK Dock для Windows — локальный пульт API-ключей (Electron-оболочка + встроенный Node-сервер)",
   "type": "module",
   "main": "src/main.mjs",

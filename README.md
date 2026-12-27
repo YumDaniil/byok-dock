@@ -15,11 +15,13 @@ relay для интернет-режима. В v0.12.0 — открытый ви
 (0.14.0); macOS-версия 0.14.0 функционально совпадает с 0.13.0 и отличается
 только номером версии. В v0.14.1 на Windows добавлен экран первого запуска
 (создание хранилища и выдача ключа хаба один раз). В v0.15.0 — новый стиль
-интерфейса Quiet Dock (исследования `research/09-…`, `research/10-…`). Ключи провайдеров лежат только в зашифрованном виде.
+интерфейса Quiet Dock (исследования `research/09-…`, `research/10-…`). В v0.16.0 —
+горячие клавиши: `⌘/Ctrl+1…9`, `⌘/Ctrl+,`, `⌘/Ctrl++/−/0` для масштаба. Ключи
+провайдеров лежат только в зашифрованном виде.
 Управлять провайдерами, моделями, Hermes, аккаунтом и 18 интеграциями можно из
 локального веб-интерфейса на `http://127.0.0.1:8787/`.
 
-- Версия: **0.15.0** (macOS-приложение, Windows-приложение и встроенный сервер)
+- Версия: **0.16.0** (macOS-приложение, Windows-приложение и встроенный сервер)
 - Node.js: **22+**, ESM, **без сторонних runtime-зависимостей**
 - Лицензия: **MIT**
 - Сервер слушает **только `127.0.0.1`** (LAN-доступ — только явным флагом `--lan`)
@@ -87,7 +89,7 @@ byokdock provider list
 
 ```bash
 byokdock serve
-# BYOK Dock 0.15.0 слушает http://127.0.0.1:8787
+# BYOK Dock 0.16.0 слушает http://127.0.0.1:8787
 ```
 
 Другой порт: `byokdock serve --port 9000`. По умолчанию сервер слушает
@@ -102,7 +104,7 @@ byokdock serve
 
 ```bash
 curl http://127.0.0.1:8787/health
-# {"ok":true,"version":"0.15.0"}
+# {"ok":true,"version":"0.16.0"}
 
 export BYOKDOCK_KEY='byokdock_ВАШ_КЛЮЧ'   # ключ, показанный при init
 
@@ -492,7 +494,7 @@ API/UI — только `hasKey`); при включённом `relay.json` ко
   или заголовок `X-BYOKDock-Device`) и его локального аккаунта.
   Подробности и API: [docs/v0.13.0.md](docs/v0.13.0.md).
 
-## Windows-версия и v0.15.0
+## Windows-версия и v0.16.0
 
 - **macOS 0.14.0** — то же, что 0.13.0 (функции не менялись), с новым номером
   версии и build 14.
@@ -505,10 +507,11 @@ API/UI — только `hasKey`); при включённом `relay.json` ко
   сниппеты копирования) и удалённый SSH-режим; сборка без подписи Windows.
 - Сборка и релиз — `.github/workflows/release.yml` в GitHub Actions: Windows
   (`windows-latest`), macOS (`macos-15`), тесты на Linux, релиз
-  **BYOK Dock v0.15.0** с ZIP-архивами для Windows и macOS.
+  **BYOK Dock v0.16.0** с ZIP-архивами для Windows и macOS.
   В Windows 0.14.1 при первом запуске открывается экран создания хранилища;
-  в v0.15.0 на обеих платформах — новый стиль Quiet Dock. Подробности:
-  [docs/v0.15.0.md](docs/v0.15.0.md), [windows/README.md](windows/README.md).
+  в v0.15.0 на обеих платформах — новый стиль Quiet Dock; в v0.16.0 добавлены
+  горячие клавиши. Подробности: [docs/v0.16.0.md](docs/v0.16.0.md),
+  [windows/README.md](windows/README.md).
 
 ## Веб-интерфейс (v0.8.0)
 
@@ -818,12 +821,12 @@ macOS-приложение проверяется отдельно, без за�
 ролей/прав/владельца/ключей/голосования/синхронизации через реальный
 Node-runtime на временном HOME, структурные 30) и
 `bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"`.
-Версия macOS-приложения — `0.15.0` (build 16); серверная часть — `0.15.0`
-(`package.json` и `src/config.mjs`), 163 Node-теста (включая UI-тест стиля
-v0.15.0), плюс `bash scripts/test-macos-devices.sh` (`DeviceSelfTest` и
-`TeamSelfTest` на временном HOME) и 7 тестов Windows-оболочки в `windows/tests/`.
-Windows-версия 0.15.0 собирается в GitHub Actions; Linux и мобильный пульт в
-v0.15.0 не реализованы.
+Версия macOS-приложения — `0.16.0` (build 17); серверная часть — `0.16.0`
+(`package.json` и `src/config.mjs`), 164 Node-теста (включая UI-тесты стиля
+v0.15.0 и горячих клавиш v0.16.0), плюс `bash scripts/test-macos-devices.sh`
+(`DeviceSelfTest` и `TeamSelfTest` на временном HOME) и 7 тестов
+Windows-оболочки в `windows/tests/`. Windows-версия 0.16.0 собирается в GitHub
+Actions; Linux и мобильный пульт в v0.16.0 не реализованы.
 
 ## License
 

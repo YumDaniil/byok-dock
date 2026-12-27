@@ -54,6 +54,7 @@ struct WebContentView: NSViewRepresentable {
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
         webView.underPageBackgroundColor = ThemeSync.shared.theme.bg.nsColor
+        WebZoomController.shared.attach(webView)
 
         let container = WebUIContainerView(webView: webView)
         context.coordinator.webView = webView
@@ -165,6 +166,7 @@ struct WebContentView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             // Страховочный запрос темы и статуса после загрузки.
+            WebZoomController.shared.apply()
             webView.evaluateJavaScript("window.__byokThemeSend && window.__byokThemeSend();", completionHandler: nil)
             webView.evaluateJavaScript(
                 "window.__byokStatusChanged && window.__byokStatusChanged();",

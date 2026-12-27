@@ -585,7 +585,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.15.0';
+    return '0.16.0';
   }
 
   function activePortNumber() {
@@ -1148,6 +1148,103 @@
     loadView(view);
   }
 
+  /* v0.16.0: горячие клавиши — разделы, настройки и масштаб */
+  const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
+  const UI_ZOOM_MIN = 0.8;
+  const UI_ZOOM_MAX = 1.6;
+  const UI_ZOOM_STEP = 0.1;
+  let uiZoom = 1;
+
+  function hotkeyLinkGroup() {
+    const groups = deviceGroupsList();
+    const ds = state.deviceStatus;
+    if (ds && ds.link) return ds.link;
+    return groups.find((g) => g && (g.kind === 'link' || g.label === 'связка')) || null;
+  }
+
+  function hotkeyTeamGroups() {
+    const groups = deviceGroupsList();
+    const ds = state.deviceStatus;
+    const list = ds && Array.isArray(ds.teams) && ds.teams.length
+      ? ds.teams
+      : groups.filter((g) => g && g.kind !== 'link' && g.label !== 'связка');
+    return list.filter((g) => g && (Array.isArray(g.members) ? g.members.some((m) => m.isLocal && !m.revoked) : true));
+  }
+
+  function hotkeyNavigateDigit(digit) {
+    if (digit >= 1 && digit <= 7) {
+      navigate(HOTKEY_VIEWS[digit - 1]);
+      return;
+    }
+    if (digit === 8) {
+      const link = hotkeyLinkGroup();
+      if (link && link.id) openGroupFromUI('link', link.id);
+      else navigate('link-create');
+      return;
+    }
+    if (digit === 9) {
+      const teams = hotkeyTeamGroups();
+      const selected = state.selectedGroupId ? teams.find((team) => team.id === state.selectedGroupId) : null;
+      const target = selected || teams[0] || null;
+      if (target && target.id) openGroupFromUI('team', target.id);
+      else navigate('team-create');
+    }
+  }
+
+  async function changeUiZoom(action) {
+    if (!['in', 'out', 'reset'].includes(action)) return;
+    if (isApp) {
+      try {
+        const reply = await bridgeCall('zoom.set', { action });
+        if (reply && typeof reply.zoom === 'number') {
+          uiZoom = reply.zoom;
+          toast(`Масштаб: ${Math.round(uiZoom * 100)}%`, 'info');
+        }
+      } catch (err) {
+        toast(err && err.message ? err.message : 'Не удалось изменить масштаб', 'error');
+      }
+      return;
+    }
+    let next = action === 'reset' ? 1 : uiZoom + (action === 'in' ? UI_ZOOM_STEP : -UI_ZOOM_STEP);
+    next = Math.round(Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, next)) * 10) / 10;
+    uiZoom = next;
+    try { document.documentElement.style.zoom = String(next); } catch { /* ignore */ }
+    toast(`Масштаб: ${Math.round(next * 100)}%`, 'info');
+  }
+
+  function handleGlobalHotkey(event) {
+    if (!event || event.isComposing) return false;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return false;
+    const code = event.code || '';
+    if (code === 'Comma') {
+      event.preventDefault();
+      navigate('settings');
+      return true;
+    }
+    if (code === 'Equal' || code === 'NumpadAdd') {
+      event.preventDefault();
+      changeUiZoom('in');
+      return true;
+    }
+    if (code === 'Minus' || code === 'NumpadSubtract') {
+      event.preventDefault();
+      changeUiZoom('out');
+      return true;
+    }
+    if (code === 'Digit0' || code === 'Numpad0') {
+      event.preventDefault();
+      changeUiZoom('reset');
+      return true;
+    }
+    const match = /^(?:Digit|Numpad)([1-9])$/.exec(code);
+    if (match) {
+      event.preventDefault();
+      hotkeyNavigateDigit(Number(match[1]));
+      return true;
+    }
+    return false;
+  }
+
   async function loadAppSettings(token, view, silent) {
     try {
       const reply = await bridgeCall('settings.get');
@@ -1499,7 +1596,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.15.0 · токены</p>
+        <p class="eyebrow">v0.16.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2157,7 +2254,7 @@
   function accountHeadHtml() {
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.15.0 · профиль</p>
+        <p class="eyebrow">v0.16.0 · профиль</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Локальный профиль без внешнего сервера: пароль хранится только как scrypt-хеш, сессии — как хеши токенов. Устройства привязаны к аккаунту; публичная аналитика по умолчанию выключена.</p>
       </div>
@@ -4466,6 +4563,7 @@ hermes config set model.base_url ""</pre>`;
           </select>
         </div>
       </div>
+      <p class="settings-note hotkey-hint"><strong>Горячие клавиши:</strong> <code>⌘1</code>–<code>⌘7</code> — разделы, <code>⌘8</code> — связка, <code>⌘9</code> — команда, <code>⌘,</code> — настройки, <code>⌘+</code> / <code>⌘−</code> — масштаб, <code>⌘0</code> — 100%. В Windows — <code>Ctrl</code> вместо <code>⌘</code>.</p>
     </div>`;
   }
 
@@ -4685,9 +4783,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.15.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.16.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.15.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.16.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -5171,7 +5269,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.15.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.16.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -6355,7 +6453,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.15.0')}
+          ${localityCardHtml('0.16.0')}
         </div>
       </div>`;
       return;
@@ -6364,7 +6462,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.15.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.16.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -7300,6 +7398,7 @@ hermes config set model.base_url ""</pre>`;
     });
 
     document.addEventListener('keydown', (event) => {
+      if (handleGlobalHotkey(event)) return;
       if (event.key !== 'Escape') return;
       const modalBackdrop = $('modalBackdrop');
       if (modalBackdrop && modalBackdrop.classList.contains('is-open')) {

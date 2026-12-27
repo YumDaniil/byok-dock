@@ -1,4 +1,4 @@
-# BYOK Dock для Windows (v0.15.0)
+# BYOK Dock для Windows (v0.16.0)
 
 Windows-оболочка на Electron: то же локальное веб-приложение и встроенный
 Node.js-сервер, что на macOS.

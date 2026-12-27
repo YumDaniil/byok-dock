@@ -414,6 +414,9 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return try await backend.integrationsStatus(id)
             case "open.browser":
                 return await backend.openBrowser()
+            case "zoom.set":
+                let action = (payload["action"] as? String) ?? ""
+                return WebZoomController.shared.handle(action)
             case "log.get":
                 let kind = (payload["kind"] as? String) ?? "local"
                 guard BridgePolicy.allowedKinds.contains(kind) else {
@@ -443,7 +446,7 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
 
 enum BridgeSnapshots {
     static func appVersion() -> String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.15.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.16.0"
     }
 
     static func appBuild() -> String {
@@ -879,5 +882,52 @@ extension AppBridgeBackend {
                 "error": "Сервер не отвечает: \(error.localizedDescription)",
             ]
         }
+    }
+}
+
+/// Масштаб локального веб-UI (⌘+ / ⌘− / ⌘0). Хранится в UserDefaults и
+/// применяется через WKWebView.pageZoom; доступен только локальному UI.
+@MainActor
+final class WebZoomController {
+    static let shared = WebZoomController()
+    static let defaultsKey = "ui.zoom"
+    static let minZoom: CGFloat = 0.8
+    static let maxZoom: CGFloat = 1.6
+    static let step: CGFloat = 0.1
+
+    private weak var webView: WKWebView?
+    private(set) var zoom: CGFloat
+
+    private init() {
+        let saved = UserDefaults.standard.double(forKey: Self.defaultsKey)
+        zoom = Self.clamp(saved > 0 ? CGFloat(saved) : 1)
+    }
+
+    static func clamp(_ value: CGFloat) -> CGFloat {
+        min(max(value, minZoom), maxZoom)
+    }
+
+    func attach(_ webView: WKWebView) {
+        self.webView = webView
+        apply()
+    }
+
+    func apply() {
+        webView?.pageZoom = zoom
+    }
+
+    func handle(_ action: String) -> [String: Any] {
+        var next = zoom
+        switch action {
+        case "in": next = zoom + Self.step
+        case "out": next = zoom - Self.step
+        case "reset": next = 1
+        default: return ["ok": false, "error": "Неизвестное действие масштаба."]
+        }
+        next = (Self.clamp(next) * 10).rounded() / 10
+        zoom = next
+        UserDefaults.standard.set(Double(next), forKey: Self.defaultsKey)
+        apply()
+        return ["ok": true, "zoom": Double(next), "percent": Int((next * 100).rounded())]
     }
 }

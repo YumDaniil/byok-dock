@@ -18,12 +18,13 @@ import {
 import { APP_BUILD, APP_VERSION, SettingsStore, dataDirectory, defaultSettings, profileTarget } from '../src/settings-store.mjs';
 import { MemoryCredentials, SafeStorageCredentials } from '../src/credentials.mjs';
 
-test('windows: версия и настройки 0.15.0', () => {
-  assert.equal(APP_VERSION, '0.15.0');
-  assert.equal(APP_BUILD, '16');
+test('windows: версия и настройки 0.16.0', () => {
+  assert.equal(APP_VERSION, '0.16.0');
+  assert.equal(APP_BUILD, '17');
   const def = defaultSettings();
   assert.equal(def.port, 8787);
   assert.equal(def.mode, 'local');
+  assert.equal(def.zoom, 1);
   assert.equal(def.remoteProfile.port, 22);
   assert.equal(profileTarget(def.remoteProfile), 'alias не задан');
   assert.equal(profileTarget({ mode: 'manual', host: '10.0.0.2', user: 'u', port: 2222 }), 'u@10.0.0.2:2222');
