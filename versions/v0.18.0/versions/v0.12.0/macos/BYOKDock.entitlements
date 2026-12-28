@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Минимальные entitlements: App Sandbox намеренно выключен.
+  Причина: приложение запускает встроенный Node из Contents/Resources и слушает
+  loopback (а при явном LAN-режиме — 0.0.0.0), использует Keychain macOS.
+  Других entitlements нет.
+-->
+<dict/>
+</plist>

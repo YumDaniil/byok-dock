@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-accent="neutral">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>BYOK Dock — первый запуск</title>
+  <link rel="stylesheet" href="setup.css">
+  <script src="setup.js" defer></script>
+</head>
+<body>
+  <main class="setup">
+    <header class="setup-head">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="32" height="32"><rect x="2.5" y="2.5" width="27" height="27" rx="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="15" r="3.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.4 15H25v3.2h-2.4V21h-2.6v-2.8h-4.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span>
+          <span class="brand-name">BYOK Dock</span>
+          <span class="brand-tag">первый запуск</span>
+        </span>
+      </div>
+      <span class="version" id="setupVersion">v0.17.0</span>
+    </header>
+
+    <section class="card" id="createPanel">
+      <h1>Создайте хранилище</h1>
+      <p class="lead">BYOK Dock хранит API-ключи провайдеров в зашифрованном файле на этом компьютере. Придумайте пароль хранилища — он понадобится при каждом запуске приложения для расшифровки.</p>
+      <ul class="notes">
+        <li>Пароль хранилища — не ключ хаба и не ключ провайдера.</li>
+        <li>Не короче 8 символов; восстановить забытый пароль нельзя.</li>
+        <li>После запуска пароль сохраняется в защищённом хранилище Windows (DPAPI) и вводить его каждый раз не придётся.</li>
+      </ul>
+      <form id="setupForm" novalidate>
+        <label for="setupPassword">Пароль хранилища</label>
+        <input id="setupPassword" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов" required>
+        <label for="setupPasswordConfirm">Повторите пароль</label>
+        <input id="setupPasswordConfirm" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз" required>
+        <p class="error" id="setupError" role="alert" hidden></p>
+        <p class="muted" id="setupStorageInfo"></p>
+        <button type="submit" class="btn" id="setupSubmit">Создать хранилище</button>
+      </form>
+    </section>
+
+    <section class="card" id="resultPanel" hidden>
+      <h1>Хранилище создано</h1>
+      <p class="lead">Ключ хаба нужен для входа в интерфейс BYOK Dock и для подключения программ к шлюзу. Он показывается <strong>один раз</strong> — скопируйте его и сохраните в надёжном месте.</p>
+      <div class="key-box"><code id="hubKeyValue"></code></div>
+      <div class="actions">
+        <button type="button" class="btn btn-secondary" id="copyHubKey">Скопировать ключ</button>
+      </div>
+      <p class="copied" id="copyStatus" hidden>Ключ скопирован в буфер обмена.</p>
+      <p class="server-state" id="serverState"></p>
+      <div class="actions">
+        <button type="button" class="btn" id="continueBtn">Я сохранил ключ — открыть BYOK Dock</button>
+      </div>
+      <p class="muted">Ключ также подставится в это окно автоматически. Если закрыть окно, не сохранив ключ, восстановить его можно только сбросом ключа хаба через CLI.</p>
+    </section>
+
+    <section class="card" id="blockedPanel" hidden>
+      <h1>Хранилище не создано</h1>
+      <p class="lead" id="blockedText"></p>
+      <div class="actions">
+        <button type="button" class="btn btn-secondary" id="retryBtn">Проверить снова</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

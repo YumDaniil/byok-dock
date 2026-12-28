@@ -1,0 +1,27 @@
+{
+  "name": "byokdock",
+  "version": "0.1.0",
+  "description": "BYOK Dock — локальный OpenAI-совместимый шлюз для ваших API-ключей",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "byokdock": "bin/byokdock.mjs"
+  },
+  "scripts": {
+    "start": "node bin/byokdock.mjs serve",
+    "test": "node --test test/vault.test.mjs test/auth.test.mjs test/proxy.test.mjs test/e2e.test.mjs",
+    "check": "node --check bin/byokdock.mjs && node --check src/cli.mjs && node --check src/config.mjs && node --check src/vault.mjs && node --check src/auth.mjs && node --check src/providers.mjs && node --check src/log.mjs && node --check src/proxy.mjs && node --check src/server.mjs && node --check test/helpers.mjs && node --check test/vault.test.mjs && node --check test/auth.test.mjs && node --check test/proxy.test.mjs && node --check test/e2e.test.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ]
+}
