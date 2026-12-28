@@ -1,0 +1,29 @@
+{
+  "name": "byokdock",
+  "version": "0.10.0",
+  "description": "BYOK Dock — локальный OpenAI-совместимый шлюз для ваших API-ключей",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "byokdock": "bin/byokdock.mjs"
+  },
+  "scripts": {
+    "start": "node bin/byokdock.mjs serve",
+    "live-check": "node live-check.mjs",
+    "test": "node --test test/vault.test.mjs test/auth.test.mjs test/proxy.test.mjs test/e2e.test.mjs test/runtime.test.mjs test/models.test.mjs test/provider-routes.test.mjs test/hermes-sync.test.mjs test/ui.test.mjs test/serve.test.mjs test/team.test.mjs test/device.test.mjs test/v09-keys.test.mjs test/v09-votes.test.mjs test/v09-sync.test.mjs test/v09-devices.test.mjs test/v09-server.test.mjs test/v010-usage.test.mjs test/v010-limits.test.mjs",
+    "check": "node --check live-check.mjs && node --check bin/byokdock.mjs && node --check src/cli.mjs && node --check src/config.mjs && node --check src/vault.mjs && node --check src/auth.mjs && node --check src/providers.mjs && node --check src/log.mjs && node --check src/models.mjs && node --check src/runtime.mjs && node --check src/hermes-sync.mjs && node --check src/proxy.mjs && node --check src/server.mjs && node --check src/team.mjs && node --check src/team-keys.mjs && node --check src/vote-store.mjs && node --check src/sync-engine.mjs && node --check src/device-identity.mjs && node --check src/device-cert.mjs && node --check src/device-channel.mjs && node --check src/lan-discovery.mjs && node --check src/device-pairing.mjs && node --check src/device-client.mjs && node --check src/device-agent.mjs && node --check src/device-controller.mjs && node --check src/device-runtime.mjs && node --check src/device-cli.mjs && node --check src/device-http-path.mjs && node --check src/usage-ledger.mjs && node --check src/usage-limits.mjs && node --check src/usage-access.mjs && node --check src/usage-report.mjs && node --check public/ui.js && node --check test/helpers.mjs && node --check test/vault.test.mjs && node --check test/auth.test.mjs && node --check test/proxy.test.mjs && node --check test/e2e.test.mjs && node --check test/runtime.test.mjs && node --check test/models.test.mjs && node --check test/provider-routes.test.mjs && node --check test/hermes-sync.test.mjs && node --check test/ui.test.mjs && node --check test/serve.test.mjs && node --check test/team.test.mjs && node --check test/device.test.mjs && node --check test/v09-keys.test.mjs && node --check test/v09-votes.test.mjs && node --check test/v09-sync.test.mjs && node --check test/v09-devices.test.mjs && node --check test/v09-server.test.mjs && node --check test/v010-usage.test.mjs && node --check test/v010-limits.test.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ]
+}

@@ -1,0 +1,256 @@
+import Foundation
+
+// Self-тесты v0.8.0: белый список и валидация команд устройств в JS-мосте,
+// QR-код спаривания (CoreImage), маршрутизация device.* / team.* / remote.*
+// в AppBridge. Сеть и реальный runtime не используются: backend — фейковый.
+
+final class DeviceBridgeRecorder {
+    var requests: [BridgeDeviceRequest] = []
+    var calls: [String] = []
+}
+
+@main
+struct DeviceSelfTest {
+    static var passCount = 0
+    static var failCount = 0
+
+    static func check(_ condition: Bool, _ label: String) {
+        if condition {
+            passCount += 1
+            print("  PASS  \(label)")
+        } else {
+            failCount += 1
+            print("  FAIL  \(label)")
+        }
+    }
+
+    static func checkEqual(_ actual: String, _ expected: String, _ label: String) {
+        check(actual == expected, "\(label): \(actual)\(actual == expected ? "" : " (ожидалось \(expected))")")
+    }
+
+    static func makeBackend(_ recorder: DeviceBridgeRecorder) -> AppBridgeBackend {
+        let reply: [String: Any] = ["ok": true]
+        return AppBridgeBackend(
+            status: { reply },
+            start: { reply },
+            stop: { reply },
+            restart: { reply },
+            submitPassword: { _, _, _ in reply },
+            forgetPassword: { _ in reply },
+            settingsGet: { reply },
+            applySettings: { _ in reply },
+            setMode: { _ in reply },
+            remoteCheck: { reply },
+            remoteConnect: { reply },
+            remoteDisconnect: { reply },
+            remoteStop: { reply },
+            remoteRestartTunnel: { reply },
+            apiRequest: { _ in reply },
+            integrationsList: { reply },
+            integrationsPreview: { _ in reply },
+            integrationsApply: { _ in reply },
+            integrationsRestore: { _ in reply },
+            integrationsStatus: { _ in reply },
+            openBrowser: { reply },
+            logs: { _ in reply },
+            deviceCommand: { request in
+                recorder.requests.append(request)
+                recorder.calls.append(request.command)
+                return ["ok": true, "echo": request.command]
+            }
+        )
+    }
+
+    @MainActor
+    static func main() async {
+        print("Device (LAN) self-test")
+        testAllowlist()
+        testValidParsing()
+        testInvalidParsing()
+        testQR()
+        await testBridgeRouting()
+        print("Итого: PASS=\(passCount) FAIL=\(failCount)")
+        if failCount > 0 { exit(1) }
+    }
+
+    static let deviceId = "dev_0123456789abcdef"
+
+    static func testAllowlist() {
+        print("BridgeDeviceParser allowlist")
+        let required = [
+            "device.status", "device.name.set", "device.control.set", "device.control.code",
+            "device.discover", "device.pair", "device.pair.confirm", "device.pair.reject",
+            "team.create", "team.rename", "team.role.set", "team.permission.set",
+            "team.owner.transfer", "device.revoke",
+            "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open",
+        ]
+        for command in required {
+            check(BridgeDeviceParser.allowedCommands.contains(command), "в allowlist: \(command)")
+        }
+        check(BridgeDeviceParser.allowedCommands.count == required.count, "allowlist без лишних команд")
+        check(BridgeDeviceParser.timeout(for: "device.pair") == 180, "таймаут спаривания 180с")
+        check(BridgeDeviceParser.timeout(for: "remote.start") == 75, "таймаут запуска 75с")
+        check(BridgeDeviceParser.timeout(for: "device.status") == 25, "обычный таймаут 25с")
+        check(BridgeDeviceParser.validPermissions.count == 8, "8 прав v0.8")
+    }
+
+    static func testValidParsing() {
+        print("BridgeDeviceParser valid")
+        let validPayloads: [[String: Any]] = [
+            ["command": "device.status"],
+            ["command": "device.name.set", "name": "Домашний сервер"],
+            ["command": "device.control.set", "enabled": true],
+            ["command": "device.control.code"],
+            ["command": "device.discover"],
+            ["command": "device.discover", "timeoutMs": 2000],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 8788, "code": "123456"],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 8788, "code": "012345", "role": "remote"],
+            ["command": "device.pair.confirm", "requestId": "pairreq_abcdef01", "accept": true],
+            ["command": "device.pair.reject", "requestId": "pairreq_abcdef01"],
+            ["command": "team.create", "label": "связка", "name": "Дом"],
+            ["command": "team.rename", "name": "Офис"],
+            ["command": "team.role.set", "deviceId": deviceId, "role": "remote"],
+            ["command": "team.permission.set", "deviceId": deviceId, "permission": "keys.view", "enabled": true],
+            ["command": "team.owner.transfer", "deviceId": deviceId],
+            ["command": "device.revoke", "deviceId": deviceId],
+            ["command": "remote.status"],
+            ["command": "remote.start"],
+            ["command": "remote.stop"],
+            ["command": "remote.restart"],
+            ["command": "remote.open"],
+        ]
+        for payload in validPayloads {
+            do {
+                let request = try BridgeDeviceParser.parse(payload)
+                check(request.command == payload["command"] as? String, "разобран \(payload["command"] ?? "")")
+            } catch {
+                check(false, "разобран \(payload["command"] ?? ""): \(error)")
+            }
+        }
+        if let request = try? BridgeDeviceParser.parse(["command": "device.pair", "host": "h", "port": 8788, "code": "123456", "role": "member"]) {
+            check(request.params["role"] as? String == "member", "роль member передана")
+        }
+        if let request = try? BridgeDeviceParser.parse(["command": "device.discover", "timeoutMs": 500]) {
+            check(request.params["timeoutMs"] as? Int == 500, "timeoutMs передан")
+        }
+        if let request = try? BridgeDeviceParser.parse(["command": "team.permission.set", "deviceId": deviceId, "permission": "server.control", "enabled": false]) {
+            check(request.params["enabled"] as? Bool == false, "enabled=false передан")
+        }
+    }
+
+    static func testInvalidParsing() {
+        print("BridgeDeviceParser invalid")
+        let badPayloads: [[String: Any]] = [
+            [:],
+            ["command": "device.hack"],
+            ["command": "shell.exec", "cmd": "rm -rf /"],
+            ["command": "device.status", "extra": true],
+            ["command": "device.name.set"],
+            ["command": "device.name.set", "name": ""],
+            ["command": "device.name.set", "name": "a\nb"],
+            ["command": "device.name.set", "name": String(repeating: "a", count: 60)],
+            ["command": "device.name.set", "name": 42],
+            ["command": "device.control.set"],
+            ["command": "device.control.set", "enabled": "yes"],
+            ["command": "device.discover", "timeoutMs": 100],
+            ["command": "device.discover", "timeoutMs": 20000],
+            ["command": "device.discover", "timeoutMs": "2000"],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 8788],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 0, "code": "123456"],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 70000, "code": "123456"],
+            ["command": "device.pair", "host": "192.168.1.10", "port": "8788", "code": "123456"],
+            ["command": "device.pair", "host": "bad host", "port": 8788, "code": "123456"],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 8788, "code": "12345"],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 8788, "code": "abcdef"],
+            ["command": "device.pair", "host": "192.168.1.10", "port": 8788, "code": "123456", "role": "owner"],
+            ["command": "device.pair.confirm"],
+            ["command": "device.pair.confirm", "requestId": "x", "accept": "yes"],
+            ["command": "device.pair.reject", "requestId": ""],
+            ["command": "team.create", "label": "хаос"],
+            ["command": "team.rename"],
+            ["command": "team.rename", "label": "other"],
+            ["command": "team.role.set", "deviceId": "not-a-device", "role": "main"],
+            ["command": "team.role.set", "deviceId": deviceId, "role": "owner"],
+            ["command": "team.role.set", "deviceId": deviceId],
+            ["command": "team.permission.set", "deviceId": deviceId, "permission": "root", "enabled": true],
+            ["command": "team.permission.set", "deviceId": deviceId, "permission": "keys.view"],
+            ["command": "team.owner.transfer"],
+            ["command": "team.owner.transfer", "deviceId": "dev_zzzz"],
+            ["command": "device.revoke"],
+            ["command": "device.revoke", "deviceId": deviceId, "force": true],
+            ["command": "remote.start", "force": true],
+            ["command": "remote.open", "url": "http://evil.test"],
+        ]
+        for payload in badPayloads {
+            do {
+                _ = try BridgeDeviceParser.parse(payload)
+                check(false, "отклонён \(payload["command"] ?? "—") \(payload)")
+            } catch {
+                check(true, "отклонён \(payload["command"] ?? "—")")
+            }
+        }
+    }
+
+    static func testQR() {
+        print("BridgeQR")
+        let payload = "byokdock://pair?v=1&device=dev_0123456789abcdef&port=8788&code=123456"
+        if let url = BridgeQR.dataURL(for: payload) {
+            check(url.hasPrefix("data:image/png;base64,"), "QR — PNG data URL")
+            check(url.count > 200, "QR не пустой")
+            check(!url.contains(payload), "QR не содержит исходный payload открытым текстом")
+        } else {
+            check(false, "QR сгенерирован")
+        }
+        check(BridgeQR.dataURL(for: "") == nil, "пустой QR отклонён")
+        check(BridgeQR.dataURL(for: String(repeating: "a", count: 3000)) == nil, "слишком длинный QR отклонён")
+    }
+
+    @MainActor
+    static func testBridgeRouting() async {
+        print("AppBridge device routing")
+        let recorder = DeviceBridgeRecorder()
+        let bridge = AppBridge(backend: makeBackend(recorder))
+
+        let status = await bridge.handle(payload: ["command": "device.status"])
+        check(status["ok"] as? Bool == true, "device.status: ok")
+        check(recorder.calls == ["device.status"], "device.status дошёл до backend")
+
+        let pair = await bridge.handle(payload: [
+            "command": "device.pair",
+            "host": "192.168.1.10",
+            "port": 8788,
+            "code": "123456",
+            "role": "remote",
+        ])
+        check(pair["ok"] as? Bool == true, "device.pair: ok")
+        check(recorder.requests.last?.params["host"] as? String == "192.168.1.10", "device.pair: host")
+        check(recorder.requests.last?.params["port"] as? Int == 8788, "device.pair: port")
+        check(recorder.requests.last?.params["code"] as? String == "123456", "device.pair: code")
+        check(recorder.requests.last?.params["role"] as? String == "remote", "device.pair: role")
+
+        let created = await bridge.handle(payload: ["command": "team.create", "label": "команда", "name": "Дом"])
+        check(created["ok"] as? Bool == true, "team.create: ok")
+        let before = recorder.calls.count
+        let badPair = await bridge.handle(payload: ["command": "device.pair", "host": "h", "port": 0, "code": "123456"])
+        check(badPair["ok"] as? Bool == false, "device.pair: порт 0 отклонён")
+        let badExtra = await bridge.handle(payload: ["command": "device.status", "payload": "x"])
+        check(badExtra["ok"] as? Bool == false, "device.status: лишнее поле отклонено")
+        let unknown = await bridge.handle(payload: ["command": "device.evil"])
+        check(unknown["ok"] as? Bool == false, "неизвестная команда устройств отклонена")
+        let rawShell = await bridge.handle(payload: ["command": "shell.exec", "cmd": "id"])
+        check(rawShell["ok"] as? Bool == false, "shell.exec отклонён")
+        check(recorder.calls.count == before, "backend не вызван для плохих запросов")
+        let pairWithoutCode = await bridge.handle(payload: ["command": "device.pair", "host": "h", "port": 8788])
+        check(pairWithoutCode["ok"] as? Bool == false, "device.pair без кода отклонён")
+        check(recorder.calls.count == before, "backend не вызван без кода")
+
+        let remoteOpen = await bridge.handle(payload: ["command": "remote.open"])
+        check(remoteOpen["ok"] as? Bool == true && recorder.calls.last == "remote.open", "remote.open дошёл до backend")
+
+        // Пароль/ключи не подмешиваются в ответ моста устройств.
+        let secret = "vault-secret-device-test"
+        let echoed = await bridge.handle(payload: ["command": "device.name.set", "name": secret])
+        check(echoed["ok"] as? Bool == true, "device.name.set: ok")
+        check(!String(describing: echoed).contains("privateKey"), "в ответе нет privateKey")
+    }
+}

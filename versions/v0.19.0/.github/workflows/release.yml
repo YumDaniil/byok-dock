@@ -1,0 +1,283 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег релиза (например, v0.19.0)'
+        required: true
+        default: 'v0.19.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: Node tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.0'
+      - run: npm run check
+      - run: npm test
+
+  windows:
+    name: Windows 0.19.0
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.0'
+      - name: Prepare runtime app
+        run: node windows/scripts/prepare.mjs
+      - name: Download Windows Node 26.13.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri 'https://nodejs.org/dist/v26.13.0/node-v26.13.0-win-x64.zip' -OutFile node.zip
+          Expand-Archive node.zip -DestinationPath node_tmp -Force
+          New-Item -ItemType Directory -Force windows/runtime/node | Out-Null
+          Copy-Item 'node_tmp/node-v26.13.0-win-x64/node.exe' 'windows/runtime/node/node.exe' -Force
+          windows/runtime/node/node.exe -v
+      - name: Install Windows shell deps
+        working-directory: windows
+        run: npm ci --no-audit --no-fund
+      - name: Windows shell tests
+        working-directory: windows
+        run: npm test
+      - name: Build Windows portable zip only
+        working-directory: windows
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist
+      - name: Verify Windows artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem windows/dist | Format-Table Name, Length
+          $zip = 'windows/dist/BYOK Dock-0.19.0-win-x64.zip'
+          $unpacked = 'windows/dist/win-unpacked/BYOK Dock.exe'
+          foreach ($p in @($zip, $unpacked)) {
+            if (!(Test-Path $p)) { throw "Не найден артефакт: $p" }
+          }
+          if ((Get-Item $zip).Length -lt 20MB) { throw 'ZIP подозрительно маленький' }
+          if (Test-Path 'windows/dist/BYOK Dock Setup 0.19.0.exe') { throw 'Установщик .exe не должен собираться: только ZIP' }
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $unpacked))[0..1]
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw 'У BYOK Dock.exe нет сигнатуры PE (MZ)' }
+          Get-FileHash $zip -Algorithm SHA256 | Format-List
+      - name: Smoke test packaged Windows app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $smokeHome = Join-Path $env:RUNNER_TEMP 'byokdock-smoke-home'
+          $smokeUser = Join-Path $env:RUNNER_TEMP 'byokdock-smoke-user'
+          $result = Join-Path $env:RUNNER_TEMP 'byokdock-smoke-result.txt'
+          Remove-Item -Recurse -Force $smokeHome, $smokeUser, $result -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $smokeHome, $smokeUser | Out-Null
+          $env:BYOKDOCK_HOME = $smokeHome
+          node windows/scripts/init-smoke-home.mjs $smokeHome 'smoke-test-pass-0140'
+          $env:BYOKDOCK_SMOKE_PASSWORD = 'smoke-test-pass-0140'
+          $env:BYOKDOCK_SMOKE_PORT = '18787'
+          $env:BYOKDOCK_SMOKE_USERDATA = $smokeUser
+          $env:BYOKDOCK_SMOKE_RESULT = $result
+          $proc = Start-Process -FilePath 'windows/dist/win-unpacked/BYOK Dock.exe' -ArgumentList '--smoke-test' -PassThru
+          if (-not $proc.WaitForExit(90000)) {
+            try { $proc.Kill() } catch {}
+            throw 'Smoke-тест не завершился за 90 секунд'
+          }
+          if (Test-Path $result) { Get-Content $result | Write-Output }
+          if ($proc.ExitCode -ne 0) { throw "Smoke-тест завершился с кодом $($proc.ExitCode)" }
+          if (!(Test-Path $result) -or -not (Select-String -Path $result -Pattern 'SMOKE_OK' -Quiet)) {
+            throw 'Smoke-тест не вернул SMOKE_OK'
+          }
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-0.19.0
+          path: |
+            windows/dist/BYOK Dock-0.19.0-win-x64.zip
+            windows/dist/win-unpacked/resources/app/package.json
+
+  linux:
+    name: Linux 0.19.0
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.0'
+      - name: Prepare runtime app
+        run: node windows/scripts/prepare.mjs
+      - name: Download Linux Node 26.13.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o node-linux.tar.xz https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz
+          tar -xJf node-linux.tar.xz
+          mkdir -p windows/runtime/node
+          cp node-v26.13.0-linux-x64/bin/node windows/runtime/node/node
+          chmod +x windows/runtime/node/node
+          windows/runtime/node/node -v
+      - name: Install shell deps
+        working-directory: windows
+        run: npm ci --no-audit --no-fund
+      - name: Shell tests
+        working-directory: windows
+        run: npm test
+      - name: Build Linux portable dir
+        working-directory: windows
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:linux
+      - name: Package Linux zip and launcher
+        run: |
+          set -euo pipefail
+          test -x windows/dist/linux-unpacked/byok-dock
+          mkdir -p dist/linux
+          rm -rf "dist/linux/BYOK Dock"
+          cp -a windows/dist/linux-unpacked "dist/linux/BYOK Dock"
+          {
+            echo '#!/bin/sh'
+            echo '# Запуск BYOK Dock из распакованной папки (--no-sandbox для переносимого ZIP).'
+            echo 'cd "$(dirname "$0")" || exit 1'
+            echo 'exec ./byok-dock --no-sandbox "$@"'
+          } > "dist/linux/BYOK Dock/start-linux.sh"
+          chmod +x "dist/linux/BYOK Dock/start-linux.sh"
+          (cd dist/linux && zip -r -y "../BYOK Dock-0.19.0-linux-x64.zip" "BYOK Dock")
+          ls -lh "dist/BYOK Dock-0.19.0-linux-x64.zip"
+          unzip -l "dist/BYOK Dock-0.19.0-linux-x64.zip" | grep -E "byok-dock$|start-linux.sh" | head
+      - name: Smoke test packaged Linux app
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          SMOKE_HOME="$RUNNER_TEMP/byokdock-smoke-home"
+          SMOKE_USER="$RUNNER_TEMP/byokdock-smoke-user"
+          RESULT="$RUNNER_TEMP/byokdock-smoke-result.txt"
+          rm -rf "$SMOKE_HOME" "$SMOKE_USER" "$RESULT"
+          mkdir -p "$SMOKE_HOME" "$SMOKE_USER"
+          export BYOKDOCK_HOME="$SMOKE_HOME"
+          node windows/scripts/init-smoke-home.mjs "$SMOKE_HOME" "smoke-test-pass-0170"
+          export BYOKDOCK_SMOKE_PASSWORD="smoke-test-pass-0170"
+          export BYOKDOCK_SMOKE_PORT=18787
+          export BYOKDOCK_SMOKE_USERDATA="$SMOKE_USER"
+          export BYOKDOCK_SMOKE_RESULT="$RESULT"
+          timeout 90s xvfb-run -a "dist/linux/BYOK Dock/byok-dock" --no-sandbox --smoke-test || { cat "$RESULT" 2>/dev/null || true; exit 1; }
+          cat "$RESULT"
+          grep -q SMOKE_OK "$RESULT"
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-0.19.0
+          path: dist/BYOK Dock-0.19.0-linux-x64.zip
+
+  web:
+    name: Web 0.19.0
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.0'
+      - name: Build web package
+        run: npm run build:web
+      - name: Verify web package
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          unzip -l "dist/BYOK Dock-0.19.0-web.zip" | head -30
+          unzip -l "dist/BYOK Dock-0.19.0-web.zip" | grep -q "BYOK Dock Web/bin/byokdock.mjs"
+          unzip -l "dist/BYOK Dock-0.19.0-web.zip" | grep -q "BYOK Dock Web/start.sh"
+          unzip -l "dist/BYOK Dock-0.19.0-web.zip" | grep -q "BYOK Dock Web/public/index.html"
+          test -s "dist/BYOK Dock-0.19.0-web.zip"
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-0.19.0
+          path: dist/BYOK Dock-0.19.0-web.zip
+
+  macos:
+    name: macOS 0.19.0
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.0'
+      - name: Ensure xcodegen
+        run: |
+          if [ ! -x /opt/homebrew/bin/xcodegen ]; then brew install xcodegen; fi
+      - name: macOS UI and device self-tests
+        run: |
+          bash scripts/test-macos-ui.sh
+          bash scripts/test-macos-devices.sh
+      - name: Build macOS 0.19.0 app
+        env:
+          BYOKDOCK_SKIP_INSTALL: '1'
+          BYOKDOCK_MIN_FREE_GB: '5'
+        run: bash scripts/build-macos.sh
+      - name: Package macOS app
+        run: |
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "macos/build/BYOK Dock.app" "dist/BYOK Dock-0.19.0-macos-arm64.zip"
+          bash scripts/verify-macos-bundle.sh "macos/build/BYOK Dock.app"
+          shasum -a 256 "dist/BYOK Dock-0.19.0-macos-arm64.zip"
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-0.19.0
+          path: dist/BYOK Dock-0.19.0-macos-arm64.zip
+
+  release:
+    name: GitHub Release
+    needs: [tests, windows, linux, web, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-0.19.0'
+          path: artifacts
+          merge-multiple: true
+      - name: Prepare release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh artifacts
+          cp "artifacts/BYOK Dock-0.19.0-win-x64.zip" .
+          cp "artifacts/BYOK Dock-0.19.0-linux-x64.zip" .
+          cp "artifacts/BYOK Dock-0.19.0-web.zip" .
+          cp "artifacts/BYOK Dock-0.19.0-macos-arm64.zip" .
+      - name: Create or update release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [ "$TAG" != "v0.19.0" ]; then
+            echo "Этот workflow публикует только v0.19.0 (получен $TAG)" >&2
+            exit 1
+          fi
+          NOTES="docs/release-notes-v0.19.0.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "BYOK Dock $TAG" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" --title "BYOK Dock $TAG" --notes-file "$NOTES" --verify-tag
+          fi
+          gh release upload "$TAG" \
+            "BYOK Dock-0.19.0-win-x64.zip" \
+            "BYOK Dock-0.19.0-linux-x64.zip" \
+            "BYOK Dock-0.19.0-web.zip" \
+            "BYOK Dock-0.19.0-macos-arm64.zip" \
+            --clobber
+          gh release view "$TAG" --json name,tagName,assets,url

@@ -1,0 +1,385 @@
+#!/bin/bash
+# Self-тесты оболочки v0.8.0:
+#   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
+#   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
+#   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
+# Приложение НЕ запускается, окна не открываются, Keychain не используется.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SRC_DIR="$ROOT/macos/Sources/BYOKDock"
+UI_DIR="$ROOT/public"
+THEME_SRC="$SRC_DIR/NativeTheme.swift"
+THEME_TEST="$ROOT/macos/Tests/NativeThemeSelfTest.swift"
+BRIDGE_TEST="$ROOT/macos/Tests/AppBridgeSelfTest.swift"
+
+PASS=0
+FAIL=0
+pass() { PASS=$((PASS + 1)); echo "  PASS  $*"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL  $*"; }
+check() {
+  local label="$1"; shift
+  if "$@" >/dev/null 2>&1; then pass "$label"; else fail "$label"; fi
+}
+contains() {
+  local label="$1" file="$2" needle="$3"
+  if grep -qF -- "$needle" "$file" 2>/dev/null; then pass "$label"; else fail "$label"; fi
+}
+not_contains_file() {
+  local label="$1" file="$2" needle="$3"
+  if grep -qF -- "$needle" "$file" 2>/dev/null; then fail "$label"; else pass "$label"; fi
+}
+not_contains() {
+  local label="$1" pattern="$2"
+  if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
+}
+
+echo "Структурные проверки оболочки v0.8.0 (локальный UI + мост + интеграции + устройства)"
+
+# --- Файлы оболочки ---
+for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
+  check "есть Sources/BYOKDock/$file" test -f "$SRC_DIR/$file"
+done
+for file in AppHeaderView.swift SettingsView.swift NativeControls.swift RemoteSettingsView.swift RemoteStatusBadge.swift ToolbarView.swift; do
+  check "удалён $file" test ! -e "$SRC_DIR/$file"
+done
+
+# --- LocalUISchemeHandler ---
+LOCAL_SCHEME="$SRC_DIR/LocalUISchemeHandler.swift"
+contains "LocalUIScheme: схема byokdock" "$LOCAL_SCHEME" 'static let scheme = "byokdock"'
+contains "LocalUIScheme: host app" "$LOCAL_SCHEME" 'static let host = "app"'
+contains "LocalUIScheme: entry index.html" "$LOCAL_SCHEME" 'byokdock://app/index.html'
+contains "LocalUIScheme: белый список / index.html" "$LOCAL_SCHEME" '"/index.html": LocalUIResource'
+contains "LocalUIScheme: белый список /ui.css" "$LOCAL_SCHEME" '"/ui.css": LocalUIResource'
+contains "LocalUIScheme: белый список /ui.js" "$LOCAL_SCHEME" '"/ui.js": LocalUIResource'
+contains "LocalUIScheme: percent-decode" "$LOCAL_SCHEME" 'removingPercentEncoding'
+contains "LocalUIScheme: запрет .." "$LOCAL_SCHEME" 'decoded.contains("..")'
+contains "LocalUIScheme: запрет обратного слэша" "$LOCAL_SCHEME" 'decoded.contains("\\")'
+contains "LocalUIScheme: запрет NUL" "$LOCAL_SCHEME" 'decoded.contains("\0")'
+contains "LocalUIScheme: MIME text/html" "$LOCAL_SCHEME" 'text/html; charset=utf-8'
+contains "LocalUIScheme: MIME text/css" "$LOCAL_SCHEME" 'text/css; charset=utf-8'
+contains "LocalUIScheme: MIME javascript" "$LOCAL_SCHEME" 'text/javascript; charset=utf-8'
+contains "LocalUIScheme: CSP default-src 'self'" "$LOCAL_SCHEME" "default-src 'self'"
+contains "LocalUIScheme: CSP connect-src 'self'" "$LOCAL_SCHEME" "connect-src 'self'"
+contains "LocalUIScheme: CSP без frame-ancestors" "$LOCAL_SCHEME" "frame-ancestors 'none'"
+contains "LocalUIScheme: WKURLSchemeHandler" "$LOCAL_SCHEME" 'WKURLSchemeHandler'
+contains "LocalUIScheme: ответ 404" "$LOCAL_SCHEME" 'status: 404'
+contains "LocalUIScheme: HTTPURLResponse" "$LOCAL_SCHEME" 'HTTPURLResponse('
+contains "LocalUIScheme: fileURL внутри public" "$LOCAL_SCHEME" 'base.appendingPathComponent(resource.fileName).standardizedFileURL'
+contains "LocalUIScheme: isAppURL" "$LOCAL_SCHEME" 'static func isAppURL'
+not_contains_file "LocalUIScheme: не отдаёт package.json" "$LOCAL_SCHEME" 'package.json'
+
+# --- AppBridge ---
+BRIDGE="$SRC_DIR/AppBridge.swift"
+contains "AppBridge: WKScriptMessageHandlerWithReply" "$BRIDGE" 'WKScriptMessageHandlerWithReply'
+contains "AppBridge: имя моста byokdock" "$BRIDGE" 'static let handlerName = "byokdock"'
+contains "AppBridge: проверка origin" "$BRIDGE" 'originProtocol: origin.`protocol`'
+contains "AppBridge: isTrusted" "$BRIDGE" 'proto == LocalUIScheme.scheme'
+contains "AppBridge: frame.isMainFrame" "$BRIDGE" 'frame.isMainFrame'
+contains "AppBridge: команда status" "$BRIDGE" 'case "status":'
+contains "AppBridge: server.start" "$BRIDGE" 'case "server.start":'
+contains "AppBridge: server.stop" "$BRIDGE" 'case "server.stop":'
+contains "AppBridge: server.restart" "$BRIDGE" 'case "server.restart":'
+contains "AppBridge: settings.get" "$BRIDGE" 'case "settings.get":'
+contains "AppBridge: settings.set" "$BRIDGE" 'case "settings.set":'
+contains "AppBridge: mode.set" "$BRIDGE" 'case "mode.set":'
+contains "AppBridge: password.submit" "$BRIDGE" 'case "password.submit":'
+contains "AppBridge: password.forget" "$BRIDGE" 'case "password.forget":'
+contains "AppBridge: api.request" "$BRIDGE" 'case "api.request":'
+contains "AppBridge: remote.check" "$BRIDGE" 'case "remote.check":'
+contains "AppBridge: remote.connect" "$BRIDGE" 'case "remote.connect":'
+contains "AppBridge: remote.disconnect" "$BRIDGE" 'case "remote.disconnect":'
+contains "AppBridge: remote.stop" "$BRIDGE" 'case "remote.stop":'
+contains "AppBridge: open.browser" "$BRIDGE" 'case "open.browser":'
+contains "AppBridge: log.get" "$BRIDGE" 'case "log.get":'
+contains "AppBridge: integrations.list" "$BRIDGE" 'case "integrations.list":'
+contains "AppBridge: integrations.preview" "$BRIDGE" 'case "integrations.preview":'
+contains "AppBridge: integrations.apply" "$BRIDGE" 'case "integrations.apply":'
+contains "AppBridge: integrations.restore" "$BRIDGE" 'case "integrations.restore":'
+contains "AppBridge: integrations.status" "$BRIDGE" 'case "integrations.status":'
+contains "AppBridge: allowlist интеграций" "$BRIDGE" 'static let allowedIDs = Set(IntegrationWriter.autoIDs)'
+contains "AppBridge: file-origin только index.html local UI" "$BRIDGE" 'path == base + "index.html"'
+contains "AppBridge: validateAPIPath" "$BRIDGE" 'static func validateAPIPath'
+contains "AppBridge: только /api/* и /health" "$BRIDGE" 'pathPart.hasPrefix("/api/")'
+contains "AppBridge: запрет %2e" "$BRIDGE" '!lowered.contains("%2e")'
+contains "AppBridge: методы GET/POST/DELETE" "$BRIDGE" 'allowedMethods: Set<String> = ["GET", "POST", "DELETE"]'
+contains "AppBridge: maxBodyBytes" "$BRIDGE" 'maxBodyBytes = 2_000_000'
+contains "AppBridge: maxPasswordLength" "$BRIDGE" 'maxPasswordLength = 4096'
+contains "AppBridge: пароль не пустой" "$BRIDGE" 'Пароль не может быть пустым.'
+contains "AppBridge: пароль без перевода строки" "$BRIDGE" 'Пароль не может содержать перевод строки.'
+contains "AppBridge: пароль только в backend" "$BRIDGE" 'return await backend.submitPassword(kind, password, save)'
+contains "AppBridge: proxy loopback" "$BRIDGE" 'http://\(ServerConfig.loopbackHost):\(port)\(path)'
+contains "AppBridge: Bearer только из аргумента" "$BRIDGE" 'urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")'
+contains "AppBridge: offline ответ" "$BRIDGE" '"offline": true'
+contains "AppBridge: status server state" "$BRIDGE" 'BridgeSnapshots.status(state: state)'
+contains "AppBridge: remote profile dict" "$BRIDGE" 'static func profileDictionary'
+contains "AppBridge: settings snapshot" "$BRIDGE" 'static func settings(state: AppState)'
+contains "AppBridge: password.forget local/remote" "$BRIDGE" 'state.remote.forgetPassword(profile: state.settings.remoteProfile)'
+contains "AppBridge: switchModeAsync" "$BRIDGE" 'await state.switchModeAsync(newMode)'
+contains "AppBridge: open.browser только loopback" "$BRIDGE" 'ServerConfig.loopbackBaseURL(port:'
+not_contains_file "AppBridge: не возвращает token в ответе" "$BRIDGE" '"token": token'
+not_contains_file "AppBridge: не логирует пароль" "$BRIDGE" 'print('
+
+# --- Устройства и команда v0.8.0 ---
+DEVICE_CTRL="$SRC_DIR/DeviceAgentController.swift"
+STATE="$SRC_DIR/AppState.swift"
+UIJS="$UI_DIR/ui.js"
+UICSS="$UI_DIR/ui.css"
+contains "AppBridge: deviceCommand в backend" "$BRIDGE" 'var deviceCommand: (BridgeDeviceRequest) async -> [String: Any]'
+contains "AppBridge: маршрут команд устройств" "$BRIDGE" 'BridgeDeviceParser.allowedCommands.contains(command)'
+contains "AppBridge: device.pair timeout" "$BRIDGE" 'BridgeDeviceParser.timeout(for: request.command)'
+contains "AppBridge: remote.open только loopback" "$BRIDGE" 'url.host == "127.0.0.1"'
+contains "AppBridge: QR в ответе моста" "$BRIDGE" 'updatedPairing["qrDataUrl"] = qr'
+contains "DeviceAgentController: BridgeDeviceParser allowlist" "$DEVICE_CTRL" 'static let allowedCommands: Set<String> = ['
+contains "DeviceAgentController: BridgeDeviceParser права" "$DEVICE_CTRL" 'static let validPermissions: Set<String> = ['
+contains "DeviceAgentController: BridgeQR CoreImage" "$DEVICE_CTRL" 'CIFilter(name: "CIQRCodeGenerator")'
+contains "DeviceAgentController: device.pair поля" "$DEVICE_CTRL" 'case "device.pair":'
+contains "DeviceAgentController: team.role.set" "$DEVICE_CTRL" 'case "team.role.set":'
+contains "DeviceAgentController: team.owner.transfer" "$DEVICE_CTRL" 'case "team.owner.transfer":'
+contains "DeviceAgentController: remote.start/stop/restart/open" "$DEVICE_CTRL" 'case "device.status", "device.control.code", "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open":'
+check "есть DeviceAgentController.swift" test -f "$DEVICE_CTRL"
+contains "DeviceAgentController: runtime --stdio" "$DEVICE_CTRL" '"device", "runtime", "--stdio"'
+contains "DeviceAgentController: stdin JSON" "$DEVICE_CTRL" 'stdinHandle.write(contentsOf:'
+contains "DeviceAgentController: server.control события" "$DEVICE_CTRL" 'case "server.control":'
+contains "DeviceAgentController: локальный ServerController" "$DEVICE_CTRL" 'await state.server.startFromUI()'
+contains "DeviceAgentController: pairing.pending" "$DEVICE_CTRL" 'case "pairing.pending":'
+contains "AppState: deviceAgent" "$STATE" 'let deviceAgent: DeviceAgentController'
+contains "AppState: attach deviceAgent" "$STATE" 'deviceAgent.attach(state: self)'
+contains "AppState: завершение deviceAgent" "$STATE" 'deviceAgent.terminateNow()'
+contains "AppDelegate: завершение deviceAgent" "$SRC_DIR/AppDelegate.swift" 'AppState.shared.deviceAgent.terminateNow()'
+not_contains "мост устройств не добавлен в браузерный UI как нативный API" 'window\.webkit\.messageHandlers\.byokdock.*deviceCommand'
+contains "ui.js: раздел «Устройства и команда»" "$UIJS" 'function deviceSectionHtml'
+contains "ui.js: предупреждение LAN-only" "$UIJS" 'Только локальная сеть.'
+contains "ui.js: «Открыть интерфейс»" "$UIJS" 'data-action="remote-open"'
+contains "ui.js: bridgeCall device.status" "$UIJS" "bridgeCall('device.status'"
+contains "ui.js: bridgeCall device.discover" "$UIJS" "bridgeCall('device.discover'"
+contains "ui.js: bridgeCall device.pair" "$UIJS" "bridgeCall('device.pair'"
+contains "ui.js: bridgeCall remote через verb" "$UIJS" '`remote.${verb}`'
+contains "ui.css: .device-section" "$UICSS" '.device-section {'
+contains "ui.css: .pair-code" "$UICSS" '.pair-code {'
+
+# --- WebView ---
+WEBVIEW="$SRC_DIR/WebView.swift"
+contains "WebView: setURLSchemeHandler" "$WEBVIEW" 'setURLSchemeHandler(schemeHandler, forURLScheme: LocalUIScheme.scheme)'
+contains "WebView: LocalUISchemeHandler" "$WEBVIEW" 'LocalUISchemeHandler()'
+contains "WebView: addScriptMessageHandler" "$WEBVIEW" 'addScriptMessageHandler('
+contains "WebView: contentWorld .page" "$WEBVIEW" 'contentWorld: .page'
+contains "WebView: AppBridge.handlerName" "$WEBVIEW" 'name: AppBridge.handlerName'
+contains "WebView: маркер __BYOK_APP__" "$WEBVIEW" 'window.__BYOK_APP__ = true'
+contains "WebView: тема-скрипт" "$WEBVIEW" 'ThemeBridgeSpec.userScript'
+contains "WebView: загрузка byokdock://app" "$WEBVIEW" 'LocalUIScheme.entryURL'
+contains "WebView: навигация только isAppURL" "$WEBVIEW" 'LocalUIScheme.isAppURL(url)'
+contains "WebView: отмена внешних переходов" "$WEBVIEW" 'decisionHandler(.cancel)'
+contains "WebView: запрет новых окон" "$WEBVIEW" 'createWebViewWith configuration'
+contains "WebView: контейнер WebUIContainerView" "$WEBVIEW" 'WebUIContainerView'
+contains "WebView: зона перетаскивания" "$WEBVIEW" 'WindowDragHandleView'
+contains "WebView: performDrag" "$WEBVIEW" 'window?.performDrag(with: event)'
+contains "WebView: резерв traffic lights" "$WEBVIEW" 'NativeLayout.trafficLightReserve'
+contains "WebView: высота app-safe" "$WEBVIEW" 'NativeLayout.appTopSafeHeight'
+contains "WebView: push __byokStatusChanged" "$WEBVIEW" 'window.__byokStatusChanged'
+contains "WebView: подписка на состояние" "$WEBVIEW" 'AppState.shared.server.$state'
+contains "WebView: перезагрузка после падения процесса" "$WEBVIEW" 'webViewWebContentProcessDidTerminate'
+not_contains_file "WebView: не грузит localhost как UI" "$WEBVIEW" 'loopbackBaseURL'
+
+# --- RootView ---
+ROOTVIEW="$SRC_DIR/RootView.swift"
+contains "RootView: WebContentView" "$ROOTVIEW" 'WebContentView('
+contains "RootView: onLog" "$ROOTVIEW" 'onLog:'
+contains "RootView: WindowAccessor" "$ROOTVIEW" 'WindowAccessor'
+contains "RootView: минимум окна" "$ROOTVIEW" 'NativeLayout.windowMinWidth'
+contains "RootView: тема синхронизируется" "$ROOTVIEW" 'themeSync.theme'
+not_contains_file "RootView: без AppHeaderView" "$ROOTVIEW" 'AppHeaderView'
+not_contains_file "RootView: без SettingsView" "$ROOTVIEW" 'SettingsView'
+not_contains_file "RootView: без LogSheet" "$ROOTVIEW" 'LogSheet'
+not_contains_file "RootView: без нативного пароля" "$ROOTVIEW" 'SecureField'
+
+# --- AppState ---
+STATE="$SRC_DIR/AppState.swift"
+contains "AppState: fullSizeContentView" "$STATE" 'window.styleMask.insert(.fullSizeContentView)'
+contains "AppState: скрытый заголовок" "$STATE" 'window.titleVisibility = .hidden'
+contains "AppState: прозрачный titlebar" "$STATE" 'window.titlebarAppearsTransparent = true'
+contains "AppState: toolbar = nil" "$STATE" 'window.toolbar = nil'
+contains "AppState: без линии titlebar" "$STATE" 'window.titlebarSeparatorStyle = .none'
+contains "AppState: окно тянется за фон" "$STATE" 'window.isMovableByWindowBackground = true'
+contains "AppState: switchModeAsync" "$STATE" 'func switchModeAsync'
+contains "AppState: switchMode запускает Task" "$STATE" 'func switchMode(_ newMode: ServerMode)'
+contains "AppState: автозапуск активного режима" "$STATE" 'func startActiveServerOnLaunch'
+contains "AppState: полный выход" "$STATE" 'func requestFullQuit'
+not_contains_file "AppState: окно настроек удалено" "$STATE" 'settingsWindow'
+not_contains_file "AppState: openSettings удалён" "$STATE" 'func openSettings'
+not_contains_file "AppState: SettingsView удалён" "$STATE" 'SettingsView('
+
+# --- MenuBarController ---
+MENU="$SRC_DIR/MenuBarController.swift"
+contains "MenuBar: «Открыть BYOK Dock»" "$MENU" 'Открыть BYOK Dock'
+contains "MenuBar: строка статуса" "$MENU" 'Статус:'
+contains "MenuBar: «Выйти полностью»" "$MENU" 'Выйти полностью'
+contains "MenuBar: статус локального" "$MENU" 'func localStatusText'
+contains "MenuBar: статус remote" "$MENU" 'func remoteStatusText'
+not_contains_file "MenuBar: без пункта настроек" "$MENU" 'Настройки…'
+not_contains_file "MenuBar: без пункта «Запустить»" "$MENU" 'title: "Запустить"'
+not_contains_file "MenuBar: без openSettings" "$MENU" 'openSettings'
+
+# --- ServerController / ServerConfig / ThemeSync ---
+SERVER="$SRC_DIR/ServerController.swift"
+contains "ServerController: startFromUI" "$SERVER" 'func startFromUI() async'
+contains "ServerController: пароль из Keychain при запуске" "$SERVER" 'if passwordSavedInKeychain, let saved = keychain.readPassword()'
+contains "ServerController: пароль только в stdin" "$SERVER" 'password + "\n"'
+contains "ServerController: guard isLocalMode" "$SERVER" 'guard isLocalMode else { return }'
+CONFIG="$SRC_DIR/ServerConfig.swift"
+contains "ServerConfig: localUIPublicDirectory" "$CONFIG" 'static var localUIPublicDirectory'
+contains "ServerConfig: dataDirectoryPath" "$CONFIG" 'static var dataDirectoryPath'
+contains "ServerConfig: isAllowedLocalUIURL" "$CONFIG" 'static func isAllowedLocalUIURL'
+contains "ServerConfig: --password-stdin" "$CONFIG" '"--password-stdin"'
+THEMESYNC="$SRC_DIR/ThemeSync.swift"
+contains "ThemeSync: setPreferences" "$THEMESYNC" 'func setPreferences'
+contains "ThemeSync: системная тема" "$THEMESYNC" 'AppleInterfaceThemeChangedNotification'
+contains "ThemeSync: native.lastTheme" "$THEMESYNC" 'native.lastTheme'
+THEME="$SRC_DIR/NativeTheme.swift"
+contains "NativeTheme: appTopSafeHeight" "$THEME" 'static let appTopSafeHeight: CGFloat = 40'
+contains "NativeTheme: ключ темы ui.js" "$THEME" 'byokdock_theme'
+contains "NativeTheme: ключ акцента ui.js" "$THEME" 'byokdock_accent'
+contains "NativeTheme: MutationObserver" "$THEME" 'MutationObserver'
+contains "NativeTheme: окно 1000x720" "$THEME" 'windowMinWidth: CGFloat = 1000'
+
+# --- Веб-UI v0.7.0 ---
+INDEX="$UI_DIR/index.html"
+UIJS="$UI_DIR/ui.js"
+UICSS="$UI_DIR/ui.css"
+for needle in 'app-top-safe' 'sidebarKeyState' 'sidebarKeyText' 'logoutBtn' 'sessionStorage' 'data-action="nav" data-view="overview"' 'data-action="nav" data-view="providers"' 'data-action="nav" data-view="models"' 'data-action="nav" data-view="integrations"' 'data-action="nav" data-view="settings"' 'Интеграции' 'integrationsContent'; do
+  contains "index.html: $needle" "$INDEX" "$needle"
+done
+not_contains_file "index.html: нет старой вкладки Hermes" "$INDEX" 'data-view="hermes"'
+not_contains_file "index.html: нет полноэкранного логина" "$INDEX" 'loginScreen'
+not_contains_file "index.html: нет loginForm" "$INDEX" 'loginForm'
+contains "ui.js: детектор __BYOK_APP__" "$UIJS" 'window.__BYOK_APP__'
+contains "ui.js: мост byokdock" "$UIJS" 'window.webkit.messageHandlers.byokdock'
+contains "ui.js: bridgeCall" "$UIJS" 'function bridgeCall('
+contains "ui.js: api.request через мост" "$UIJS" "bridgeCall('api.request'"
+contains "ui.js: status через мост" "$UIJS" "bridgeCall('status'"
+contains "ui.js: isApp" "$UIJS" 'const isApp = Boolean('
+contains "ui.js: разделы без ключа (keyGate)" "$UIJS" 'function keyGateHtml'
+contains "ui.js: офлайн-карточка сервера" "$UIJS" 'function renderOffline'
+contains "ui.js: «Сервер остановлен»" "$UIJS" 'Сервер остановлен'
+contains "ui.js: карточка byok-ключа" "$UIJS" 'Введите byok-ключ'
+contains "ui.js: пароль локального vault" "$UIJS" 'function localPasswordBodyHtml'
+contains "ui.js: пароль удалённого vault" "$UIJS" 'function remotePasswordBodyHtml'
+contains "ui.js: password.submit через мост" "$UIJS" "bridgeCall('password.submit'"
+contains "ui.js: настройки через мост" "$UIJS" "bridgeCall('settings.get')"
+contains "ui.js: settings.set через мост" "$UIJS" "bridgeCall('settings.set'"
+contains "ui.js: mode.set через мост" "$UIJS" "bridgeCall('mode.set'"
+contains "ui.js: LAN предупреждение" "$UIJS" 'Трафик не шифруется'
+contains "ui.js: SSH-профиль" "$UIJS" 'function remoteSettingsCardHtml'
+contains "ui.js: SSH alias/manual" "$UIJS" 'sshConfigAlias'
+contains "ui.js: Keychain секция" "$UIJS" 'function keychainCardHtml'
+contains "ui.js: «О приложении»" "$UIJS" 'function aboutCardHtml'
+contains "ui.js: журнал через log.get" "$UIJS" "bridgeCall('log.get'"
+contains "ui.js: polling статуса" "$UIJS" 'function startStatusPolling'
+contains "ui.js: обработчик __byokStatusChanged" "$UIJS" 'window.__byokStatusChanged'
+contains "ui.js: порт-форма ошибки" "$UIJS" 'function handlePortFixSubmit'
+contains "ui.js: порт в настройках" "$UIJS" 'function handlePortSettingsSubmit'
+contains "ui.js: офлайн-ошибка порта" "$UIJS" 'Порт должен быть целым числом от 1 до 65535.'
+contains "ui.js: каталог INTEGRATIONS" "$UIJS" 'const INTEGRATIONS = ['
+contains "ui.js: Hermes Agent первая" "$UIJS" "id: 'hermes', name: 'Hermes Agent'"
+contains "ui.js: OpenCode" "$UIJS" "name: 'OpenCode'"
+contains "ui.js: Open WebUI" "$UIJS" "name: 'Open WebUI'"
+contains "ui.js: Cherry Studio" "$UIJS" "name: 'Cherry Studio'"
+contains "ui.js: renderIntegrations" "$UIJS" 'function renderIntegrations'
+contains "ui.js: фильтр интеграций" "$UIJS" 'integration-filter'
+contains "ui.js: поиск интеграций" "$UIJS" 'integrationSearch'
+contains "ui.js: выбор модели интеграции" "$UIJS" 'integrationModelSelect'
+contains "ui.js: модалка подключения" "$UIJS" 'Подключить ${item.name}?'
+contains "ui.js: восстановление из бэкапа" "$UIJS" 'integration-restore'
+contains "ui.js: копирование полей" "$UIJS" 'integration-copy'
+contains "ui.js: bridge integrations.list" "$UIJS" "bridgeCall('integrations.list'"
+contains "ui.js: bridge integrations.preview" "$UIJS" "bridgeCall('integrations.preview'"
+contains "ui.js: bridge integrations.apply" "$UIJS" "bridgeCall('integrations.apply'"
+contains "ui.js: bridge integrations.restore" "$UIJS" "bridgeCall('integrations.restore'"
+contains "ui.js: Hermes sync сохранён" "$UIJS" '/api/hermes/sync'
+not_contains_file "ui.js: Claude Code не добавлен" "$UIJS" 'Claude Code'
+not_contains_file "ui.js: Codex CLI не добавлен" "$UIJS" 'Codex CLI'
+not_contains_file "ui.js: нет полноэкранного showLogin" "$UIJS" 'function showLogin'
+not_contains_file "ui.js: нет completeLogin" "$UIJS" 'function completeLogin'
+contains "ui.css: --app-top-safe" "$UICSS" '--app-top-safe: 0px'
+contains "ui.css: app-top-safe 40px" "$UICSS" '--app-top-safe: 40px'
+contains "ui.css: сдвиг сайдбара" "$UICSS" 'padding-top: calc(22px + var(--app-top-safe))'
+contains "ui.css: сдвиг main" "$UICSS" 'padding-top: calc(28px + var(--app-top-safe))'
+contains "ui.css: .app-top-safe fixed" "$UICSS" '.app-top-safe {'
+contains "ui.css: .sidebar-key" "$UICSS" '.sidebar-key {'
+contains "ui.css: .server-panel" "$UICSS" '.server-panel {'
+contains "ui.css: .mode-switch" "$UICSS" '.mode-switch {'
+contains "ui.css: .auth-title" "$UICSS" '.auth-title {'
+contains "ui.css: .log-box" "$UICSS" '.log-box {'
+contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
+contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
+
+# --- Версии ---
+check "Info.plist: версия 0.8.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.8.0'"
+check "Info.plist: build 8" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '8'"
+check "project.yml: MARKETING_VERSION 0.8.0" bash -c "grep -q 'MARKETING_VERSION: \"0.8.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 8" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"8\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.8.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.8.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.8.0" bash -c "grep -q '^VERSION=\"0.8.0\"' '$ROOT/scripts/build-macos.sh'"
+not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
+not_contains "нет ссылок на SettingsView" 'SettingsView'
+not_contains "нет ссылок на NativeControls" 'NativeControls'
+not_contains "нет системных серых кнопок .borderedProminent" '\.buttonStyle\(\.borderedProminent\)|\.tint\(\.red\)'
+not_contains "нет .background(.bar)" '\.background\(\.bar\)'
+
+echo "Swift self-test темы/палитры/геометрии"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/byokdock-theme-test.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+if xcrun swiftc -parse-as-library -O -target arm64-apple-macos14.0 \
+  "$THEME_SRC" "$THEME_TEST" -o "$TMP_DIR/native-theme-test" >"$TMP_DIR/compile.log" 2>&1; then
+  pass "NativeThemeSelfTest компилируется"
+  if "$TMP_DIR/native-theme-test" >"$TMP_DIR/theme.log" 2>&1; then
+    pass "NativeThemeSelfTest выполнен"
+    tail -1 "$TMP_DIR/theme.log"
+  else
+    fail "NativeThemeSelfTest выполнен"
+    tail -30 "$TMP_DIR/theme.log"
+  fi
+else
+  fail "NativeThemeSelfTest компилируется"
+  sed -n '1,60p' "$TMP_DIR/compile.log"
+fi
+
+echo "Swift self-test моста/локальной схемы/офлайн-состояний"
+if xcrun swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos14.0 \
+  "$SRC_DIR/ServerConfig.swift" \
+  "$SRC_DIR/KeychainStore.swift" \
+  "$SRC_DIR/RemoteProfile.swift" \
+  "$SRC_DIR/SSHCommandBuilder.swift" \
+  "$SRC_DIR/RemoteServerController.swift" \
+  "$SRC_DIR/AppSettings.swift" \
+  "$SRC_DIR/ServerController.swift" \
+  "$SRC_DIR/NativeTheme.swift" \
+  "$SRC_DIR/ThemeSync.swift" \
+  "$SRC_DIR/AppState.swift" \
+  "$SRC_DIR/LocalUISchemeHandler.swift" \
+  "$SRC_DIR/IntegrationFormats.swift" \
+  "$SRC_DIR/IntegrationWriter.swift" \
+  "$SRC_DIR/IntegrationBuilders.swift" \
+  "$SRC_DIR/AppBridge.swift" \
+  "$SRC_DIR/DeviceAgentController.swift" \
+  "$BRIDGE_TEST" -o "$TMP_DIR/app-bridge-test" >"$TMP_DIR/bridge-compile.log" 2>&1; then
+  pass "AppBridgeSelfTest компилируется"
+  if "$TMP_DIR/app-bridge-test" >"$TMP_DIR/bridge.log" 2>&1; then
+    pass "AppBridgeSelfTest выполнен"
+    tail -1 "$TMP_DIR/bridge.log"
+    grep -c "  PASS  " "$TMP_DIR/bridge.log" | awk '{print "  INFO  Swift PASS-проверок моста: " $1}'
+  else
+    fail "AppBridgeSelfTest выполнен"
+    tail -40 "$TMP_DIR/bridge.log"
+  fi
+else
+  fail "AppBridgeSelfTest компилируется"
+  sed -n '1,80p' "$TMP_DIR/bridge-compile.log"
+fi
+
+echo "Итого: PASS=$PASS FAIL=$FAIL"
+if [ "$FAIL" -ne 0 ]; then
+  echo "Self-тесты оболочки НЕ ПРОЙДЕНЫ." >&2
+  exit 1
+fi
+echo "Self-тесты оболочки пройдены (приложение не запускалось)."

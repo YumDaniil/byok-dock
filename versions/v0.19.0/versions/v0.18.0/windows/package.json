@@ -1,0 +1,66 @@
+{
+  "name": "byok-dock-windows",
+  "productName": "BYOK Dock",
+  "version": "0.18.0",
+  "description": "BYOK Dock для Windows — локальный пульт API-ключей (Electron-оболочка + встроенный Node-сервер)",
+  "type": "module",
+  "main": "src/main.mjs",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "prepare-runtime": "node scripts/prepare.mjs",
+    "start": "electron .",
+    "test": "node --test tests/*.test.mjs",
+    "dist": "electron-builder --win --x64",
+    "dist:dir": "electron-builder --win --x64 --dir",
+    "dist:linux": "electron-builder --linux dir --x64"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "ru.byokdock.app",
+    "productName": "BYOK Dock",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "runtime/app",
+        "to": "app"
+      },
+      {
+        "from": "runtime/node",
+        "to": "node"
+      },
+      {
+        "from": "assets/icon.png",
+        "to": "icon.png"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "artifactName": "BYOK Dock-${version}-win-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Utility",
+      "executableName": "byok-dock"
+    }
+  }
+}
