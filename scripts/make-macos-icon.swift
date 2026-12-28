@@ -1,7 +1,9 @@
 #!/usr/bin/env swift
-// Рисует иконку BYOK Dock (1024×1024 PNG): тёмный скруглённый квадрат + янтарный ключ.
+// Рисует иконку BYOK Dock (1024×1024 PNG) в стиле логотипа сайта:
+// тёмный скруглённый квадрат, лаймовый скруглённый квадрат,
+// три вертикальные полосы и точка. Без янтарного ключа.
 // Запуск: swift scripts/make-macos-icon.swift <output-1024.png>
-// Затем: sips -z + iconutil -c icns (см. macos/README.md).
+// Затем: sips/iconutil → macos/Resources/AppIcon.icns (см. macos/README.md).
 
 import AppKit
 import Foundation
@@ -36,82 +38,59 @@ let ctx = graphicsContext.cgContext
 let full = CGRect(x: 0, y: 0, width: side, height: side)
 ctx.clear(full)
 
-// Фон: скруглённый квадрат с прозрачными углами (macOS сам добавляет тень/маску).
-let inset: CGFloat = 100
-let backgroundRect = CGRect(x: inset, y: inset, width: 824, height: 824)
-let radius: CGFloat = 185
-let backgroundPath = NSBezierPath(roundedRect: backgroundRect, xRadius: radius, yRadius: radius)
-
-NSGraphicsContext.saveGraphicsState()
-backgroundPath.addClip()
-let backgroundGradient = NSGradient(colors: [
-    NSColor(calibratedRed: 0.17, green: 0.18, blue: 0.21, alpha: 1.0),
-    NSColor(calibratedRed: 0.055, green: 0.06, blue: 0.075, alpha: 1.0),
-])!
-backgroundGradient.draw(in: backgroundPath, angle: -90)
-
-// Мягкое янтарное свечение в верхней части.
-let glow = NSGradient(colors: [
-    NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.07, alpha: 0.22),
-    NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.07, alpha: 0.0),
-])!
-glow.draw(
-    in: NSBezierPath(ovalIn: CGRect(x: 170, y: 500, width: 720, height: 520)),
-    relativeCenterPosition: NSPoint(x: -0.1, y: 0.1)
-)
-NSGraphicsContext.restoreGraphicsState()
-
-// Тонкая светлая рамка.
-NSGraphicsContext.saveGraphicsState()
-backgroundPath.addClip()
-NSColor(white: 1.0, alpha: 0.14).setStroke()
-backgroundPath.lineWidth = 8
-backgroundPath.stroke()
-NSGraphicsContext.restoreGraphicsState()
-
-// Янтарный ключ.
-let amberGradient = NSGradient(colors: [
-    NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.38, alpha: 1.0),
-    NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.07, alpha: 1.0),
-    NSColor(calibratedRed: 0.85, green: 0.45, blue: 0.02, alpha: 1.0),
-])!
-
-// Кольцо (bow) ключа слева: even-odd, чтобы внутренний овал стал отверстием.
-let ringPath = NSBezierPath()
-ringPath.windingRule = .evenOdd
-let ringCenter = CGPoint(x: 395, y: 540)
-let outerRadius: CGFloat = 148
-let innerRadius: CGFloat = 64
-ringPath.appendOval(in: CGRect(x: ringCenter.x - outerRadius, y: ringCenter.y - outerRadius, width: outerRadius * 2, height: outerRadius * 2))
-ringPath.appendOval(in: CGRect(x: ringCenter.x - innerRadius, y: ringCenter.y - innerRadius, width: innerRadius * 2, height: innerRadius * 2))
-
-// Стержень и зубцы — отдельные фигуры поверх кольца, чтобы перекрытия не давали дыр.
-let shaftPath = NSBezierPath(roundedRect: CGRect(x: 470, y: 540 - 40, width: 330, height: 80), xRadius: 30, yRadius: 30)
-let tooth1 = NSBezierPath(roundedRect: CGRect(x: 610, y: 405, width: 70, height: 150), xRadius: 18, yRadius: 18)
-let tooth2 = NSBezierPath(roundedRect: CGRect(x: 710, y: 455, width: 70, height: 100), xRadius: 18, yRadius: 18)
-let keyParts = [ringPath, shaftPath, tooth1, tooth2]
-
-NSGraphicsContext.saveGraphicsState()
-for part in keyParts {
-    amberGradient.draw(in: part, angle: -90)
+// Геометрия логотипа сайта (favicon.svg, viewBox 0 0 64 64),
+// перенесённая в иконку с прозрачным полем 100 px по краям.
+let origin: CGFloat = 100
+let scale: CGFloat = 824.0 / 64.0
+func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+    // В сайте ось Y направлена вниз, в AppKit — вверх.
+    CGPoint(x: origin + x * scale, y: origin + (64.0 - y) * scale)
 }
-NSGraphicsContext.restoreGraphicsState()
+let dark = NSColor(calibratedRed: 7.0 / 255.0, green: 9.0 / 255.0, blue: 10.0 / 255.0, alpha: 1.0)
+let lime = NSColor(calibratedRed: 215.0 / 255.0, green: 255.0 / 255.0, blue: 115.0 / 255.0, alpha: 1.0)
+let ink = NSColor(calibratedRed: 11.0 / 255.0, green: 14.0 / 255.0, blue: 8.0 / 255.0, alpha: 1.0)
 
-// Блик по верхней кромке кольца.
-NSGraphicsContext.saveGraphicsState()
-let highlight = NSBezierPath()
-highlight.appendArc(
-    withCenter: ringCenter,
-    radius: outerRadius - 22,
-    startAngle: 70,
-    endAngle: 125,
-    clockwise: false
+// Внешний тёмный скруглённый квадрат.
+let outer = CGRect(x: origin, y: origin, width: 64.0 * scale, height: 64.0 * scale)
+let outerPath = NSBezierPath(roundedRect: outer, xRadius: 16.0 * scale, yRadius: 16.0 * scale)
+dark.setFill()
+outerPath.fill()
+
+// Внутренний лаймовый скруглённый квадрат.
+let inner = CGRect(
+    x: origin + 7.0 * scale,
+    y: origin + 7.0 * scale,
+    width: 50.0 * scale,
+    height: 50.0 * scale
 )
-highlight.lineWidth = 12
-highlight.lineCapStyle = .round
-NSColor(white: 1.0, alpha: 0.35).setStroke()
-highlight.stroke()
-NSGraphicsContext.restoreGraphicsState()
+let innerPath = NSBezierPath(roundedRect: inner, xRadius: 14.0 * scale, yRadius: 14.0 * scale)
+lime.setFill()
+innerPath.fill()
+
+// Три вертикальные полосы разной высоты.
+let bars = NSBezierPath()
+bars.lineCapStyle = .round
+bars.lineWidth = 4.4 * scale
+for (x, bottom, top) in [(CGFloat(19), CGFloat(39), CGFloat(28)),
+                         (CGFloat(32), CGFloat(39), CGFloat(18)),
+                         (CGFloat(45), CGFloat(39), CGFloat(30))] {
+    bars.move(to: p(x, bottom))
+    bars.line(to: p(x, top))
+}
+ink.setStroke()
+bars.stroke()
+
+// Точка под центральной полосой.
+let dotCenter = p(32, 46)
+let dotRadius = 3.6 * scale
+let dot = NSBezierPath(ovalIn: CGRect(
+    x: dotCenter.x - dotRadius,
+    y: dotCenter.y - dotRadius,
+    width: dotRadius * 2,
+    height: dotRadius * 2
+))
+ink.setFill()
+dot.fill()
 
 NSGraphicsContext.restoreGraphicsState()
 

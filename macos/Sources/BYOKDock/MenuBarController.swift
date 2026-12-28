@@ -50,18 +50,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private static func makeStatusIcon() -> NSImage {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        if let image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: "BYOK Dock")?
-            .withSymbolConfiguration(configuration) {
-            image.isTemplate = true
-            return image
-        }
-        // Запасной вариант — простая template-иконка, если SF Symbol недоступен.
+        // Логотип сайта: три вертикальные полосы и точка под центральной.
+        // В строке меню — монохромный template-знак без подложки.
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size)
         image.lockFocus()
+        NSColor.black.setStroke()
         NSColor.black.setFill()
-        NSBezierPath(ovalIn: NSRect(x: 3, y: 3, width: 12, height: 12)).fill()
+        let bars = NSBezierPath()
+        bars.lineCapStyle = .round
+        bars.lineWidth = 2.2
+        for (x, bottom, top) in [(CGFloat(5.0), CGFloat(6.5), CGFloat(10.5)),
+                                 (CGFloat(9.0), CGFloat(6.5), CGFloat(14.5)),
+                                 (CGFloat(13.0), CGFloat(6.5), CGFloat(9.8))] {
+            bars.move(to: NSPoint(x: x, y: bottom))
+            bars.line(to: NSPoint(x: x, y: top))
+        }
+        bars.stroke()
+        let dot = NSBezierPath(ovalIn: NSRect(x: 9.0 - 1.5, y: 2.9 - 1.5, width: 3.0, height: 3.0))
+        dot.fill()
         image.unlockFocus()
         image.isTemplate = true
         return image

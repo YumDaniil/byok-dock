@@ -166,7 +166,7 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.20.0');
+  assert.equal(summary.json.version, '0.20.1');
 });
 
 test('ui: HTML содержит основные экраны и элементы управления (v0.10.0, 18 интеграций + устройства + аналитика)', () => {
@@ -341,10 +341,10 @@ test('ui: HTML содержит основные экраны и элемент�
   assert.ok(!/Claude Code|Codex CLI/.test(files.html), 'Claude Code/Codex CLI не упомянуты в HTML');
 });
 
-test('ui v0.20.0: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
+test('ui v0.20.1: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
   const html = files.html;
   const js = files.js;
-  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.20.0']) {
+  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.20.1']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
   assert.ok(html.includes('id="view-account" data-view="account"'));
@@ -410,7 +410,7 @@ test('ui v0.20.0: облачный аккаунт — ник и пароль, б
   assert.ok(files.css.includes('.cloud-recovery-codes'));
 });
 
-test('ui v0.20.0: облачные команды и честное покрытие синхронизации', () => {
+test('ui v0.20.1: облачные команды и честное покрытие синхронизации', () => {
   const js = files.js;
   const css = files.css;
   for (const text of [
@@ -450,7 +450,7 @@ test('ui v0.20.0: облачные команды и честное покрыт
     'участник',
     'cloudTeamsCardHtml()',
     'cloudInviteHtml()',
-    'v0.20.0 · облачный аккаунт',
+    'v0.20.1 · облачный аккаунт',
     'Что синхронизируется',
     'Аккаунт и устройства',
     'Тема, акцент и масштаб',
@@ -464,7 +464,7 @@ test('ui v0.20.0: облачные команды и честное покрыт
     'Не отправляется:',
     'исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы',
   ]) {
-    assert.ok(js.includes(text), `в ui.js нет v0.20.0-строки: ${text}`);
+    assert.ok(js.includes(text), `в ui.js нет v0.20.1-строки: ${text}`);
   }
   for (const formId of ['cloudTeamCreateForm', 'cloudTeamJoinForm']) {
     assert.ok(js.includes(`form.id === '${formId}'`), `нет обработчика submit: ${formId}`);
@@ -473,13 +473,13 @@ test('ui v0.20.0: облачные команды и честное покрыт
     assert.ok(js.includes(`action === '${action}'`), `нет обработчика data-action: ${action}`);
   }
   for (const needle of ['.cloud-teams-card', '.cloud-invite-card', '.cloud-invite-code', '.cloud-sync-coverage', '.cloud-not-synced']) {
-    assert.ok(css.includes(needle), `в ui.css нет v0.20.0-стиля: ${needle}`);
+    assert.ok(css.includes(needle), `в ui.css нет v0.20.1-стиля: ${needle}`);
   }
   // Покрытие синхронизации перечислено честно: исключения перечислены отдельной строкой.
   assert.ok(js.includes("calloutHtml('warning', '<strong>Не отправляется:</strong>"), 'исключения синхронизации выделены предупреждением');
 });
 
-test('ui v0.20.0: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
+test('ui v0.20.1: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -559,7 +559,7 @@ test('ui v0.20.0: открытый визуал A+B, 12 колонок, свор
   assert.ok(css.includes('.group-sections'));
 });
 
-test('ui v0.20.0: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
+test('ui v0.20.1: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
   const html = files.html;
   const js = files.js;
   for (const text of [
@@ -604,12 +604,12 @@ test('ui v0.20.0: три типа BYOK-ключей, группы команды
     assert.ok(js.includes(text), `в ui.js нет v0.13-строки: ${text}`);
   }
   assert.ok(!/innerHTML\s*=\s*[^;]*personalKey\.secret/.test(js), 'личный ключ не выводится без esc()');
-  assert.ok(html.includes('v0.20.0'));
+  assert.ok(html.includes('v0.20.1'));
 });
 
 
 
-test('ui v0.20.0: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
+test('ui v0.20.1: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
   const html = files.html;
   const css = files.css;
   assert.ok(html.includes('private key dock'));
@@ -633,7 +633,7 @@ test('ui v0.20.0: стиль Quiet Dock — спокойные панели, т�
 });
 
 
-test('ui v0.20.0: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
+test('ui v0.20.1: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;

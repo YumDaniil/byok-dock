@@ -65,7 +65,7 @@ test('v0.11 public analytics API: opt-in, slug, ротация, выключен
   const hubKey = generateHubKey();
   const mock = await startMockProvider({ key: MOCK_KEY, models: ['alpha'] });
   const gateway = await startGateway({
-    config: { version: '0.20.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
+    config: { version: '0.20.1', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
     keys: { mock: MOCK_KEY },
     authRecord: createHubKeyRecord(hubKey),
     usageHome: home,

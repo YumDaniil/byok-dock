@@ -277,7 +277,7 @@ test('v0.11 accounts API: регистрация/вход/профиль/сес�
   const hubKey = generateHubKey();
   const logLines = [];
   const gateway = await startGateway({
-    config: { version: '0.20.0', providers: {} },
+    config: { version: '0.20.1', providers: {} },
     keys: {},
     authRecord: createHubKeyRecord(hubKey),
     usageHome: home,
@@ -347,7 +347,7 @@ test('v0.11 accounts API: регистрация/вход/профиль/сес�
 
     // Без usageHome account-маршруты недоступны (503), а не открыты.
     const bare = await startGateway({
-      config: { version: '0.20.0', providers: {} },
+      config: { version: '0.20.1', providers: {} },
       keys: {},
       authRecord: createHubKeyRecord(hubKey),
     });

@@ -12,7 +12,7 @@ import { makeTempHome, removeDir, requestJson, startGateway } from './helpers.mj
 
 function writeConfig(home, providers) {
   const config = {
-    version: '0.20.0',
+    version: '0.20.1',
     createdAt: '2026-12-28T12:00:00.000Z',
     keyHash: 'a'.repeat(128),
     keySalt: 'b'.repeat(32),
@@ -118,7 +118,7 @@ test('cloud v0.20: облачная команда через CloudClient, пр�
 
     // API шлюза для UI.
     gateway = await startGateway({
-      config: { version: '0.20.0', providers: {} }, keys: {}, authRecord: createHubKeyRecord(hubKey), usageHome: homeA,
+      config: { version: '0.20.1', providers: {} }, keys: {}, authRecord: createHubKeyRecord(hubKey), usageHome: homeA,
     });
     const apiTeams = await requestJson(`${gateway.url}/api/cloud/teams`, { token: hubKey });
     assert.equal(apiTeams.status, 200);

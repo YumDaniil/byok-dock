@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const APP_VERSION = '0.20.0';
-export const APP_BUILD = '21';
+export const APP_VERSION = '0.20.1';
+export const APP_BUILD = '22';
 export const DEFAULT_PORT = 8787;
 
 export function defaultRemoteProfile() {
