@@ -5,9 +5,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CloudStore } from './store.mjs';
 import { CloudError } from './validate.mjs';
 
-/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.18.0). */
+/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.19.0). */
 
-export const CLOUD_SERVER_VERSION = '0.18.0';
+export const CLOUD_SERVER_VERSION = '0.19.0';
 const MAX_AUTH_BODY = 64 * 1024;
 
 function sendJson(res, status, payload) {

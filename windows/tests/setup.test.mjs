@@ -54,7 +54,7 @@ test('windows first-run: создание хранилища с нуля, клю
     assert.equal(state.configExists, false);
     assert.equal(state.vaultExists, false);
     assert.equal(state.dataDir, path.resolve(home));
-    assert.equal(state.app.version, '0.18.0');
+    assert.equal(state.app.version, '0.19.0');
 
     const short = await bridge.handle({ command: 'setup.create', password: 'short', passwordConfirm: 'short' });
     assert.equal(short.ok, false);
@@ -74,19 +74,19 @@ test('windows first-run: создание хранилища с нуля, клю
     assert.equal(fs.existsSync(path.join(home, 'config.json')), true);
     assert.equal(fs.existsSync(path.join(home, 'vault.enc')), true);
     const config = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
-    assert.equal(config.version, '0.18.0');
+    assert.equal(config.version, '0.19.0');
     assert.equal(JSON.stringify(config).includes(created.hubKey), false, 'открытый ключ хаба не хранится в config.json');
     assert.equal(credentials.read(), 'test-pass-0141');
     assert.equal(bridge.needsSetup(), false);
 
     const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
-    assert.deepEqual(health, { ok: true, version: '0.18.0' });
+    assert.deepEqual(health, { ok: true, version: '0.19.0' });
     const summary = await bridge.handle({
       command: 'api.request', path: '/api/summary', method: 'GET', token: created.hubKey, body: null,
     });
     assert.equal(summary.ok, true);
     assert.equal(summary.status, 200);
-    assert.match(summary.body, /"version":"0.18.0"/);
+    assert.match(summary.body, /"version":"0.19.0"/);
 
     const again = await bridge.handle({ command: 'setup.create', password: 'test-pass-0141', passwordConfirm: 'test-pass-0141' });
     assert.equal(again.ok, false);

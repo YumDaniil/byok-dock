@@ -327,7 +327,7 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
-    /* v0.18.0: облачный аккаунт и синхронизация через VPS */
+    /* v0.19.0: облачный аккаунт и синхронизация через VPS */
     cloudStatus: null,
     cloudSessions: [],
     cloudError: null,
@@ -335,6 +335,9 @@
     cloudRecoveryCodes: [],
     cloudPrefsStamp: null,
     cloudApplyingPrefs: false,
+    cloudAnalytics: null,
+    cloudAnalyticsError: null,
+    cloudAnalyticsLoading: false,
     /* v0.12.0: коллекция команд и одна связка */
     selectedGroupId: null,
     navGroupCollapsed: null,
@@ -582,7 +585,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.18.0';
+    return '0.19.0';
   }
 
   function activePortNumber() {
@@ -1145,7 +1148,7 @@
     loadView(view);
   }
 
-  /* v0.18.0: горячие клавиши — разделы, настройки и масштаб */
+  /* v0.19.0: горячие клавиши — разделы, настройки и масштаб */
   const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
   const UI_ZOOM_MIN = 0.8;
   const UI_ZOOM_MAX = 1.6;
@@ -1527,10 +1530,14 @@
       return;
     }
     state.analyticsBusy = true;
+    state.cloudAnalytics = null;
+    state.cloudAnalyticsError = null;
+    state.cloudAnalyticsLoading = false;
     try {
       const data = await api(`/api/usage?preset=${encodeURIComponent(state.analyticsRange || '7d')}`);
       if (token !== state.loadToken || state.view !== view) return;
       state.analytics = data && typeof data === 'object' ? data : null;
+      loadCloudAnalytics(token, view);
       state.lastError = null;
       const keys = state.analytics && Array.isArray(state.analytics.keys) ? state.analytics.keys : [];
       if (keys.length && !keys.some((item) => item.keyId === state.analyticsLimit.keyId)) {
@@ -1595,7 +1602,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.18.0 · токены</p>
+        <p class="eyebrow">v0.19.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -1904,6 +1911,80 @@
     </div>`;
   }
 
+  async function loadCloudAnalytics(token, view) {
+    if (!state.key) return;
+    state.cloudAnalyticsLoading = true;
+    state.cloudAnalyticsError = null;
+    try {
+      const data = await api(`/api/cloud/analytics?preset=${encodeURIComponent(state.analyticsRange || '7d')}`);
+      if (token !== state.loadToken || state.view !== view) return;
+      state.cloudAnalytics = data && typeof data === 'object' ? data : null;
+    } catch (err) {
+      if (token !== state.loadToken || state.view !== view) return;
+      if (err && err.status === 401) return;
+      state.cloudAnalyticsError = err && err.message ? err.message : 'Не удалось загрузить облачную аналитику.';
+    } finally {
+      if (token === state.loadToken && state.view === view) {
+        state.cloudAnalyticsLoading = false;
+        renderAnalytics();
+      }
+    }
+  }
+
+  function cloudAnalyticsCardHtml() {
+    if (!state.cloudStatus || !state.cloudStatus.loggedIn) return '';
+    if (state.cloudAnalyticsLoading) {
+      return `<div class="card card-pad analytics-cloud-card">
+        <div class="card-head"><h3>Облачная аналитика</h3><span class="badge">синхронизация…</span></div>
+        <p class="card-text">Получаем агрегаты всех устройств аккаунта…</p>
+      </div>`;
+    }
+    const data = state.cloudAnalytics;
+    if (!data || !data.loggedIn) {
+      if (!state.cloudAnalyticsError) return '';
+      return `<div class="card card-pad analytics-cloud-card">
+        <div class="card-head"><h3>Облачная аналитика</h3><span class="badge">ошибка</span></div>
+        <p class="card-text">${esc(state.cloudAnalyticsError)}</p>
+      </div>`;
+    }
+    const report = data.report || {};
+    const totals = report.totals || {};
+    const range = report.range || {};
+    const rowsByDevice = (Array.isArray(report.byDevice) ? report.byDevice : []).map((item) => `<tr>
+      <td><strong>${esc(item.deviceName || (item.sharedKey ? 'Общий ключ (без устройства)' : 'Устройство'))}</strong>${item.deviceId ? `<div class="section-sub"><code>${esc(item.deviceId)}</code></div>` : ''}</td>
+      <td>${formatTokenCount(item.total_tokens)}</td>
+      <td>${formatTokenCount(item.requests)}</td>
+      <td>${formatTokenCount(item.estimated_tokens)}</td>
+    </tr>`).join('');
+    const rowsByModel = (Array.isArray(report.byModel) ? report.byModel : []).map((item) => `<tr>
+      <td><strong>${esc(item.model || '—')}</strong><div class="section-sub"><code>${esc(item.provider || '')}</code></div></td>
+      <td>${formatTokenCount(item.total_tokens)}</td>
+      <td>${formatTokenCount(item.requests)}</td>
+      <td>${formatTokenCount(item.estimated_tokens)}</td>
+    </tr>`).join('');
+    const tables = [];
+    if (rowsByDevice) tables.push(analyticsTableHtml('По устройствам аккаунта', 'Сумма по всем синхронизированным устройствам; повторная синхронизация не удваивает числа', '<tr><th>Устройство</th><th>Токены</th><th>Запросы</th><th>Оценка</th></tr>', rowsByDevice));
+    if (rowsByModel) tables.push(analyticsTableHtml('По моделям (облако)', 'Провайдер и модель без промптов и ответов', '<tr><th>Модель · провайдер</th><th>Токены</th><th>Запросы</th><th>Оценка</th></tr>', rowsByModel));
+    const errorNote = data.report && data.report.syncError ? `<p class="field-hint">Последняя синхронизация не удалась: ${esc(data.report.syncError)}. Показаны сохранённые агрегаты.</p>` : '';
+    return `<div class="card card-pad analytics-cloud-card">
+      <div class="card-head">
+        <div>
+          <h3>Облачная аналитика</h3>
+          <p class="section-sub">Все устройства аккаунта · ${esc(range.preset || 'период')} · ${esc(formatShortDate(range.from))} — ${esc(formatShortDate(range.to))}</p>
+        </div>
+        <span class="badge">устройств: ${formatTokenCount(report.devices || 0)}</span>
+      </div>
+      ${totals.requests ? `<div class="cloud-sync-summary">
+        <div><span class="muted">Всего токенов</span><strong>${formatTokenCount(totals.total_tokens)}</strong></div>
+        <div><span class="muted">Запросов</span><strong>${formatTokenCount(totals.requests)}</strong></div>
+        <div><span class="muted">Ошибок и отказов</span><strong>${formatTokenCount(totals.errors)}</strong></div>
+      </div>` : '<p class="card-text">За этот период в облаке ещё нет агрегатов. Локальная аналитика выше появится в облаке после синхронизации.</p>'}
+      ${tables.join('')}
+      ${errorNote}
+      <p class="field-hint">В облако уходят только зашифрованные агрегаты: счётчики запросов, токенов, ошибок и метаданные ключа/модели/устройства. Промпты, ответы и сырые ключи не синхронизируются. Таблица выше показывает только это устройство.</p>
+    </div>`;
+  }
+
   function renderAnalytics() {
     const el = $('analyticsContent');
     if (!el) return;
@@ -2047,6 +2128,8 @@
       }
     }
 
+    const cloudCard = cloudAnalyticsCardHtml();
+    if (cloudCard) parts.push(cloudCard);
     parts.push(renderAnalyticsLimitCardV13(report));
     parts.push(calloutHtml('info', 'Ledger хранит только время, id/метку ключа, устройство, модель, провайдер и токены. Промпты, ответы и сырые ключи не записываются.', 'info'));
     el.innerHTML = `${analyticsHeadHtml()}<div class="analytics-stack">${parts.join('')}</div>`;
@@ -2142,7 +2225,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.18.0: облачный аккаунт и синхронизация через VPS                */
+  /* v0.19.0: облачный аккаунт и синхронизация через VPS                */
   /* ------------------------------------------------------------------ */
 
   const CLOUD_PREF_KEYS = ['theme', 'accent', 'zoom'];
@@ -2275,7 +2358,7 @@
     const s = state.cloudStatus || {};
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.18.0 · облачный аккаунт</p>
+        <p class="eyebrow">v0.19.0 · облачный аккаунт</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, привязанные устройства и зашифрованные настройки. Локальные аккаунты больше не создаются; без входа приложение работает локально.</p>
       </div>
@@ -4703,9 +4786,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.18.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.19.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.18.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.19.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -5189,7 +5272,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.18.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.19.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -6373,7 +6456,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.18.0')}
+          ${localityCardHtml('0.19.0')}
         </div>
       </div>`;
       return;
@@ -6382,7 +6465,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.18.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.19.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;

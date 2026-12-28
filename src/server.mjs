@@ -653,6 +653,16 @@ export function createDockServer({
           sendJson(res, 200, client.status());
           return;
         }
+        if (pathname === '/api/cloud/analytics') {
+          if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          const preset = searchParams.get('preset') || '7d';
+          const from = searchParams.get('from');
+          const to = searchParams.get('to');
+          const refresh = searchParams.get('refresh') !== '0';
+          const result = await client.analyticsReport({ preset, from, to, refresh });
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
         if (pathname === '/api/cloud/server') {
           if (method !== 'POST') return methodNotAllowed(res, 'POST');
           const body = await readBodyObject();

@@ -3,11 +3,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { TeamStore } from './team.mjs';
 import { signData } from './device-identity.mjs';
+import { parseUsageRange } from './usage-report.mjs';
+import {
+  buildLocalAnalyticsSnapshot, mergeAnalyticsDevices, aggregateAnalyticsDevices,
+  ANALYTICS_SYNC_SCHEMA, emptyAnalyticsDevices,
+} from './analytics-sync.mjs';
 
-/** Облачный клиент BYOK Dock (v0.18.0): аккаунт, устройства и зашифрованная синхронизация. */
+/** Облачный клиент BYOK Dock (v0.19.0): аккаунт, устройства и зашифрованная синхронизация. */
 
 export const DEFAULT_CLOUD_URL = 'https://176.12.70.129.sslip.io';
-export const CLOUD_CLIENT_VERSION = '0.18.0';
+export const CLOUD_CLIENT_VERSION = '0.19.0';
 const CLOUD_FILE = 'cloud.json';
 const REQUEST_TIMEOUT_MS = 15_000;
 const PREFS_KEYS = ['theme', 'accent', 'zoom'];
@@ -133,6 +138,7 @@ function defaultConfig(serverUrl) {
     lastSyncAt: null,
     lastError: null,
     preferences: null,
+    analytics: null,
   };
 }
 
@@ -209,6 +215,7 @@ export class CloudClient {
     this.config.lastVersion = 0;
     this.config.lastSyncAt = null;
     this.config.lastError = null;
+    this.config.analytics = null;
   }
 
   status() {
@@ -331,7 +338,13 @@ export class CloudClient {
     try {
       const remote = await this._request('/v1/sync/account');
       const baseVersion = remote.blob ? remote.blob.version : 0;
-      const bundle = this._buildBundle();
+      const deviceId = this._device().deviceId;
+      const localSnapshot = buildLocalAnalyticsSnapshot({ home: this.home, deviceId, now: this.now });
+      const localDevices = mergeAnalyticsDevices({}, localSnapshot, { deviceId, now: this.now }).devices;
+      const bundle = this._buildBundle({ analyticsDevices: localDevices });
+      if (localSnapshot && localSnapshot.totals && localSnapshot.totals.requests > 0) {
+        this.config.analytics = { schemaVersion: ANALYTICS_SYNC_SCHEMA, devices: localDevices };
+      }
       const encrypted = encryptBundle(bundle, Buffer.from(this.config.syncKey, 'base64'));
       const put = await this._request('/v1/sync/account', { method: 'PUT', body: { baseVersion, ...encrypted } });
       this.config.lastVersion = put.version;
@@ -442,12 +455,17 @@ export class CloudClient {
     return this.status();
   }
 
-  _buildBundle() {
-    const prefs = this.config.preferences && typeof this.config.preferences === 'object' ? this.config.preferences : null;
+  _buildBundle({ preferences = this.config.preferences, analyticsDevices = null } = {}) {
+    const prefs = preferences && typeof preferences === 'object' ? preferences : null;
+    const devices = analyticsDevices && typeof analyticsDevices === 'object' && !Array.isArray(analyticsDevices)
+      ? analyticsDevices
+      : (this.config.analytics && typeof this.config.analytics === 'object' && this.config.analytics.devices && typeof this.config.analytics.devices === 'object'
+        ? this.config.analytics.devices : {});
     return {
       schemaVersion: 1,
       updatedAt: new Date(this.now()).toISOString(),
       preferences: prefs ? { theme: prefs.theme || null, accent: prefs.accent || null, zoom: typeof prefs.zoom === 'number' ? prefs.zoom : null, updatedAt: prefs.updatedAt || null } : null,
+      analytics: { schemaVersion: ANALYTICS_SYNC_SCHEMA, devices },
     };
   }
 
@@ -488,9 +506,22 @@ export class CloudClient {
           this.config.preferences = { ...remotePrefs };
         }
         const chosen = useLocal ? localPrefs : remotePrefs;
-        const changed = Boolean(localPrefs && (!remotePrefs || localAt > remoteAt));
-        if (changed && chosen) {
-          const bundle = this._buildBundle();
+        const prefsChanged = Boolean(localPrefs && (!remotePrefs || localAt > remoteAt));
+
+        const deviceId = this._device().deviceId;
+        const localSnapshot = buildLocalAnalyticsSnapshot({ home: this.home, deviceId, now: this.now });
+        const remoteAnalyticsDevices = remoteBundle && remoteBundle.analytics && typeof remoteBundle.analytics === 'object' && remoteBundle.analytics.devices && typeof remoteBundle.analytics.devices === 'object'
+          ? remoteBundle.analytics.devices : {};
+        const mergedAnalytics = mergeAnalyticsDevices(remoteAnalyticsDevices, localSnapshot, { deviceId, now: this.now });
+        this.config.analytics = { schemaVersion: ANALYTICS_SYNC_SCHEMA, devices: mergedAnalytics.devices };
+
+        const hasLocalAnalytics = mergedAnalytics.localHasData;
+        const needsPush = prefsChanged || mergedAnalytics.changed || (!remote && hasLocalAnalytics);
+        if (needsPush) {
+          const bundle = this._buildBundle({
+            preferences: chosen || this.config.preferences,
+            analyticsDevices: mergedAnalytics.devices,
+          });
           const encrypted = encryptBundle(bundle, key);
           try {
             const put = await this._request('/v1/sync/account', { method: 'PUT', body: { baseVersion: remoteVersion, ...encrypted } });
@@ -516,5 +547,32 @@ export class CloudClient {
       this._save();
       throw err;
     }
+  }
+
+  /** Отчёт по синхронизированной облачной аналитике (все устройства аккаунта). */
+  async analyticsReport({ preset = '7d', from = null, to = null, refresh = true } = {}) {
+    if (!this.config.token || !this.config.account) return { loggedIn: false, report: null };
+    let syncError = null;
+    if (refresh) {
+      try { await this.syncNow(); } catch (err) {
+        syncError = err && err.message ? err.message : 'Синхронизация не удалась';
+        if (!this.config.analytics) throw err;
+      }
+    }
+    const query = new URLSearchParams();
+    if (from && to) { query.set('from', from); query.set('to', to); } else query.set('preset', preset || '7d');
+    let range;
+    try {
+      range = parseUsageRange(query, Number(this.now()));
+    } catch (err) {
+      throw new CloudClientError(err && err.message ? err.message : 'Некорректный период аналитики', 'ANALYTICS_RANGE_INVALID', 400);
+    }
+    const devices = this.config.analytics && this.config.analytics.devices && typeof this.config.analytics.devices === 'object'
+      ? this.config.analytics.devices : {};
+    const report = aggregateAnalyticsDevices(devices, { fromMs: range.fromMs, toMs: range.toMs, now: this.now, bucket: 'day' });
+    report.range = { preset: range.preset, from: range.from, to: range.to, bucket: 'day' };
+    report.loggedIn = true;
+    report.syncError = syncError;
+    return { loggedIn: true, report };
   }
 }
