@@ -6,8 +6,12 @@ import Darwin
 enum ServerConfig {
     static let appName = "BYOK Dock"
     static let bundleIdentifier = "ru.byokdock.app"
+    /// Старый пароль vault (v1) — только для однократной миграции и аварийного режима.
     static let keychainService = "ru.byokdock.app"
     static let keychainAccount = "vault-password"
+    /// Мастер-ключ vault v2: сервис/аккаунт совпадают с commandKeychainAdapter в Node.
+    static let vaultKeychainService = "byokdock-vault"
+    static let vaultKeychainAccount = "master-key"
     static let defaultPort = 8787
     static let validPortRange = 1...65535
     static let loopbackHost = "127.0.0.1"
@@ -49,11 +53,24 @@ enum ServerConfig {
             .path
     }
 
+    /// Файл хранилища в каталоге данных (в тестах путь задаёт BYOKDOCK_HOME).
+    static var vaultFileURL: URL {
+        URL(fileURLWithPath: dataDirectoryPath, isDirectory: true)
+            .appendingPathComponent("vault.enc")
+    }
+
     // MARK: Аргументы запуска
 
-    /// Пароль передаётся только через stdin (`--password-stdin`), никогда через argv.
-    static func serveArguments(port: Int, lan: Bool) -> [String] {
-        var args = ["serve", "--password-stdin", "--port", String(port)]
+    /// Запуск без пароля: мастер-ключ 32 байта (base64url) хранится в Keychain
+    /// (`byokdock-vault` / `master-key`), поэтому `serve` открывает vault сам.
+    /// `--password-stdin` добавляется только для однократной миграции старого v1
+    /// или аварийного парольного режима; пароль идёт только через stdin, не argv.
+    static func serveArguments(port: Int, lan: Bool, vaultAuto: Bool = true, passwordStdin: Bool = false) -> [String] {
+        var args = ["serve"]
+        if vaultAuto { args.append("--vault-auto") }
+        if passwordStdin { args.append("--password-stdin") }
+        args.append("--port")
+        args.append(String(port))
         if lan { args.append("--lan") }
         return args
     }

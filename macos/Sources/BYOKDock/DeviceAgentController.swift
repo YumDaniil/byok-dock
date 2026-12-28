@@ -40,12 +40,16 @@ enum BridgeDeviceParser {
         "remote.open",
         "keys.create",
         "keys.personal.set",
+        "keys.personal.revoke",
         "keys.reveal",
+        "keys.list",
         "keys.receive",
         "keys.settings.set",
         "keys.outside.create",
         "keys.outside.set",
         "keys.outside.reveal",
+        "keys.outside.list",
+        "keys.outside.revoke",
         "vote.start",
         "vote.cast",
         "vote.settings.set",
@@ -297,8 +301,13 @@ enum BridgeDeviceParser {
             params["value"] = value
             if let label = try string("label", maxLength: 48, required: false) { params["label"] = label }
             if let team = try teamId("teamId", required: false) { params["teamId"] = team }
+        case "keys.personal.revoke":
+            params["keyId"] = try byokKeyId("keyId", required: true)
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
         case "keys.reveal":
             if let keyId = try byokKeyId("keyId", required: false) { params["keyId"] = keyId }
+        case "keys.list":
+            if let team = try teamId("teamId", required: false) { params["teamId"] = team }
         case "keys.settings.set":
             if let team = try teamId("teamId", required: false) { params["teamId"] = team }
             var changed = false
@@ -356,6 +365,13 @@ enum BridgeDeviceParser {
             if let label = try string("label", maxLength: 48, required: false) { params["label"] = label }
         case "keys.outside.reveal":
             if let keyId = try byokKeyId("keyId", required: false) { params["keyId"] = keyId }
+        case "keys.outside.list":
+            if let includeRevoked = try boolean("includeRevoked", required: false) {
+                params["includeRevoked"] = includeRevoked
+            }
+        case "keys.outside.revoke":
+            params["keyId"] = try byokKeyId("keyId", required: true)
+            if let reason = try string("reason", maxLength: 128, required: false) { params["reason"] = reason }
         case "vote.start":
             let keyKind = try string("keyKind", maxLength: 16, allowSpaces: false) ?? ""
             guard keyKind == "provider" || keyKind == "byok" else {

@@ -7,6 +7,8 @@
   const LS_ACCENT = 'byokdock_accent';
   const LS_FIRST_RUN = 'byokdock_first_run_hints';
   const LS_NAV_GROUPS = 'byokdock_nav_groups';
+  /* Не секрет: только признак того, что на устройстве была облачная сессия. */
+  const LS_CLOUD_SESSION_HINT = 'byokdock_cloud_session_hint';
   const THEMES = ['light', 'dark', 'system'];
   const ACCENTS = ['neutral', 'amber', 'blue', 'mint', 'violet'];
   // Схема собирается из частей, чтобы статический тест «без внешних URL» оставался строгим.
@@ -45,6 +47,11 @@
       title: 'Аналитика',
       subtitle: 'Токены по BYOK-ключам, устройствам, команде, моделям, провайдерам и времени',
     },
+    'api-keys': {
+      eyebrow: 'Доступ',
+      title: 'API-ключи',
+      subtitle: 'Личные ключи, обще-командные ключи и личные ключи в командах',
+    },
     account: {
       eyebrow: 'Профиль',
       title: 'Аккаунт',
@@ -54,16 +61,6 @@
       eyebrow: 'Конфигурация',
       title: 'Настройки',
       subtitle: 'Оформление, сервер, устройства и локальная безопасность',
-    },
-    'link-create': {
-      eyebrow: 'Связки',
-      title: 'Создать связку',
-      subtitle: 'Одна связка на устройство: личные устройства и общие ключи под одной крышей',
-    },
-    link: {
-      eyebrow: 'Связки',
-      title: 'Связка',
-      subtitle: 'Личная связка устройств: роли, права, ключи, голосования и синхронизация',
     },
     'team-create': {
       eyebrow: 'Команды',
@@ -103,7 +100,7 @@
       ],
       steps: [
         'Для каждого alias создаётся провайдер «BYOK Dock — <alias>» с base URL /p/<alias>/v1.',
-        'Ключ хаба хранится в $HERMES_HOME/.env как BYOKDOCK_HUB_KEY; API key провайдеров в Hermes не попадают.',
+        'Ключ доступа Hermes хранится в $HERMES_HOME/.env как BYOKDOCK_HUB_KEY; API key провайдеров в Hermes не попадают.',
         'Повторная синхронизация идемпотентна; --prune удаляет записи byok-dock-* без alias в BYOK Dock.',
       ],
     },
@@ -265,7 +262,6 @@
     hermesPrune: false,
     hermesSyncPending: false,
     hermesSyncError: null,
-    hubKeyRevealed: false,
     hint: null,
     lastError: null,
     loggingIn: false,
@@ -325,8 +321,14 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
-    /* v0.21.1: облачный аккаунт и синхронизация через VPS */
+    /* v0.22.0: облачный аккаунт и синхронизация через VPS */
     cloudStatus: null,
+    cloudStatusLoaded: false,
+    cloudStatusLoading: false,
+    cloudStatusFailed: false,
+    cloudOffline: false,
+    cloudBootPending: false,
+    bootTargetView: null,
     cloudSessions: [],
     cloudError: null,
     cloudBusy: false,
@@ -336,21 +338,31 @@
     cloudAnalytics: null,
     cloudAnalyticsError: null,
     cloudAnalyticsLoading: false,
-    /* v0.21.1: облачные команды, приглашения и покрытие синхронизации */
+    /* v0.22.0: облачные команды, приглашения и покрытие синхронизации */
     cloudTeams: [],
     cloudTeamsError: null,
     cloudInvite: null,
-    /* v0.21.1: облачный шлюз VPS -> устройство */
+    /* v0.22.0: облачный шлюз VPS -> устройство */
     cloudGateway: null,
     cloudGatewayTimer: null,
     cloudGatewayPolling: false,
-    /* v0.12.0: коллекция команд и одна связка */
+    /* v0.22.0: раздел API-ключи — три вкладки и черновики форм */
+    apiKeysTab: 'personal',
+    apiKeysOutsideList: null,
+    apiKeysDraft: { outsideLabel: '', teamId: '', teamLabel: '', personalTeamId: '', personalLabel: '' },
+    /* v0.12.0: коллекция команд */
     selectedGroupId: null,
     navGroupCollapsed: null,
     groupBusy: false,
     groupDraft: null,
     groupNotice: null,
   };
+
+  const KEYS_TABS = [
+    { id: 'personal', label: 'Личные' },
+    { id: 'team', label: 'Командные' },
+    { id: 'personal-team', label: 'Личные в командах' },
+  ];
 
   class ApiError extends Error {
     constructor(message, status = 0, payload = null) {
@@ -582,7 +594,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.21.1';
+    return '0.22.0';
   }
 
   function activePortNumber() {
@@ -799,7 +811,17 @@
     let sideText = 'Шлюз недоступен';
     let version = appVersion();
     let portText = '127.0.0.1';
-    if (isApp) {
+    const gatePhase = cloudGatePhase();
+    if (gatePhase !== 'online') {
+      const cloudLabels = {
+        loading: ['Проверяем облачный аккаунт…', 'Проверяем аккаунт…'],
+        'logged-out': ['Нужен вход в облачный аккаунт', 'Вход в аккаунт'],
+        offline: ['Нет связи с облачным сервером', 'Нет связи с облаком'],
+      };
+      const pair = cloudLabels[gatePhase] || ['Облачный аккаунт', 'Облачный аккаунт'];
+      topText = pair[0];
+      sideText = pair[1];
+    } else if (isApp) {
       const status = appStatusInfo();
       version = appVersion();
       if (!status) {
@@ -842,7 +864,7 @@
   }
 
   function clearDynamicContent() {
-    for (const id of ['overviewContent', 'providersContent', 'modelsContent', 'integrationsContent', 'settingsContent']) {
+    for (const id of ['overviewContent', 'providersContent', 'modelsContent', 'integrationsContent', 'analyticsContent', 'apiKeysContent', 'settingsContent', 'teamCreateContent', 'teamJoinContent', 'teamContent']) {
       const el = $(id);
       if (el) el.innerHTML = '';
     }
@@ -862,7 +884,7 @@
     state.hermesPrune = false;
     state.hermesSyncPending = false;
     state.hermesSyncError = null;
-    state.hubKeyRevealed = false;
+    state.apiKeysOutsideList = null;
     state.integrationModels = null;
     state.integrationModelsError = null;
     state.integrationList = null;
@@ -980,6 +1002,8 @@
   function normalizeView(view) {
     const raw = view === 'hermes' ? 'integrations' : view;
     if (raw === 'groups' || raw === 'team-view') return 'team';
+    if (raw === 'keys' || raw === 'apikeys') return 'api-keys';
+    if (raw === 'link' || raw === 'link-create') return 'overview';
     return raw;
   }
 
@@ -996,9 +1020,8 @@
     } catch {
       parsed = null;
     }
-    const base = { links: true, teams: true };
+    const base = { teams: true };
     if (parsed && typeof parsed === 'object') {
-      if (typeof parsed.links === 'boolean') base.links = parsed.links;
       if (typeof parsed.teams === 'boolean') base.teams = parsed.teams;
     }
     state.navGroupCollapsed = base;
@@ -1007,13 +1030,7 @@
 
   function applyNavGroupState() {
     const open = navGroupState();
-    const links = $('navGroupLinks');
     const teams = $('navGroupTeams');
-    if (links) {
-      links.classList.toggle('is-closed', open.links === false);
-      const head = links.querySelector('.nav-group-head');
-      if (head) head.setAttribute('aria-expanded', open.links === false ? 'false' : 'true');
-    }
     if (teams) {
       teams.classList.toggle('is-closed', open.teams === false);
       const head = teams.querySelector('.nav-group-head');
@@ -1022,7 +1039,7 @@
   }
 
   function toggleNavGroup(group) {
-    if (group !== 'links' && group !== 'teams') return;
+    if (group !== 'teams') return;
     const value = navGroupState();
     value[group] = value[group] === false;
     state.navGroupCollapsed = value;
@@ -1030,14 +1047,34 @@
     applyNavGroupState();
   }
 
+  function isLinkGroup(group) {
+    return Boolean(group && group.kind === 'link');
+  }
+
   function deviceGroupsList() {
     const ds = state.deviceStatus;
     if (!ds || typeof ds !== 'object') return [];
-    if (Array.isArray(ds.groups) && ds.groups.length) return ds.groups;
+    if (Array.isArray(ds.groups) && ds.groups.length) {
+      return ds.groups.filter((group) => group && !isLinkGroup(group));
+    }
     const list = [];
-    if (ds.link) list.push(ds.link);
     if (Array.isArray(ds.teams)) list.push(...ds.teams);
-    return list;
+    return list.filter((group) => group && !isLinkGroup(group));
+  }
+
+  function deviceTeamsList() {
+    const ds = state.deviceStatus;
+    const source = Array.isArray(ds && ds.teams) ? ds.teams.slice() : deviceGroupsList();
+    if (ds && ds.team && !isLinkGroup(ds.team) && !source.some((team) => team && team.id === ds.team.id)) {
+      source.push(ds.team);
+    }
+    const seen = new Set();
+    return source.filter((team) => {
+      if (!team || isLinkGroup(team) || !team.id || seen.has(team.id)) return false;
+      seen.add(team.id);
+      if (Array.isArray(team.members)) return team.members.some((member) => member && member.isLocal && !member.revoked);
+      return true;
+    });
   }
 
   function teamAccountLabel(member) {
@@ -1049,21 +1086,14 @@
   }
 
   function renderSidebarGroups() {
-    const linksEl = $('navLinksItems');
     const teamsEl = $('navTeamsItems');
-    if (!linksEl || !teamsEl) return;
-    const groups = deviceGroupsList();
-    const link = state.deviceStatus && state.deviceStatus.link
-      ? state.deviceStatus.link
-      : (groups.find((g) => g && (g.kind === 'link' || g.label === 'связка')) || null);
-    const teams = (Array.isArray(state.deviceStatus && state.deviceStatus.teams) && state.deviceStatus.teams.length
-      ? state.deviceStatus.teams
-      : groups.filter((g) => g && g.kind !== 'link' && g.label !== 'связка'))
-      .filter((g) => g && Array.isArray(g.members) ? g.members.some((m) => m.isLocal && !m.revoked) : true);
-    const linkHtml = link
-      ? `<button class="nav-item nav-sub-item ${state.view === 'link' ? 'is-active' : ''}" type="button" data-action="open-group" data-kind="link" data-team-id="${esc(link.id)}"><span class="fi">◇</span><span class="nav-label">Связка «${esc(link.name)}»</span></button>`
-      : `<button class="nav-item nav-sub-item ${state.view === 'link-create' ? 'is-active' : ''}" type="button" data-action="nav" data-view="link-create"><span class="fi">＋</span><span class="nav-label">Создать связку</span></button>`;
-    linksEl.innerHTML = linkHtml;
+    if (!teamsEl) return;
+    if (cloudGatePhase() !== 'online') {
+      teamsEl.innerHTML = '';
+      applyNavGroupState();
+      return;
+    }
+    const teams = deviceTeamsList();
     const teamItems = teams.map((team) => `<button class="nav-item nav-sub-item ${state.view === 'team' && state.selectedGroupId === team.id ? 'is-active' : ''}" type="button" data-action="open-group" data-kind="team" data-team-id="${esc(team.id)}"><span class="fi">◇</span><span class="nav-label">Команда «${esc(team.name)}»</span></button>`).join('');
     teamsEl.innerHTML = `<button class="nav-item nav-sub-item ${state.view === 'team-create' ? 'is-active' : ''}" type="button" data-action="nav" data-view="team-create"><span class="fi">＋</span><span class="nav-label">Создать команду</span></button>
       <button class="nav-item nav-sub-item ${state.view === 'team-join' ? 'is-active' : ''}" type="button" data-action="nav" data-view="team-join"><span class="fi">↳</span><span class="nav-label">Вступить в команду</span></button>${teamItems}`;
@@ -1080,28 +1110,31 @@
   }
 
   function groupViewMeta(view) {
-    if (view === 'link' || view === 'team') {
+    if (view === 'team' && cloudGatePhase() === 'online') {
       const group = currentGroup();
       if (group) {
         return {
-          eyebrow: view === 'link' ? 'Связки' : 'Команды',
-          title: `${view === 'link' ? 'Связка' : 'Команда'} «${group.name}»`,
-          subtitle: view === 'link'
-            ? 'Личная связка устройств: роли, права, ключи, голосования и синхронизация'
-            : 'Участники, роли, права, ключи, голосования и синхронизация команды',
+          eyebrow: 'Команды',
+          title: `Команда «${group.name}»`,
+          subtitle: 'Участники, роли, права, ключи, голосования и синхронизация команды',
         };
       }
     }
     return VIEW_META[view] || VIEW_META.overview;
   }
 
-  function navigate(view, { updateHash = true } = {}) {
+  function navigate(view, { updateHash = true, silent = false } = {}) {
     view = normalizeView(view);
     if (!Object.prototype.hasOwnProperty.call(VIEW_META, view)) view = 'overview';
+    const gatePhase = applyCloudGate();
+    let forceHash = false;
+    if ((gatePhase === 'loading' || gatePhase === 'logged-out') && view !== 'account') {
+      view = 'account';
+      forceHash = true;
+    }
     state.view = view;
-    if (view !== 'integrations') state.hubKeyRevealed = false;
     if (view !== 'account') {
-      state.cloudRecoveryCodes = [];
+      if (view !== 'overview') state.cloudRecoveryCodes = [];
       state.cloudInvite = null;
       stopCloudGatewayPolling();
     }
@@ -1124,7 +1157,7 @@
     if (eyebrow) eyebrow.textContent = meta.eyebrow;
     if (title) title.textContent = meta.title;
     if (subtitle) subtitle.textContent = meta.subtitle;
-    if (updateHash && location.hash !== `#${view}`) {
+    if ((updateHash || forceHash) && location.hash !== `#${view}`) {
       try {
         history.replaceState(null, '', `#${view}`);
       } catch {
@@ -1137,30 +1170,18 @@
       // ignore
     }
     renderSidebarGroups();
-    loadView(view);
+    loadView(view, { silent });
   }
 
-  /* v0.21.1: горячие клавиши — разделы, настройки и масштаб */
+  /* v0.22.0: горячие клавиши — разделы, настройки и масштаб */
   const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
   const UI_ZOOM_MIN = 0.8;
   const UI_ZOOM_MAX = 1.6;
   const UI_ZOOM_STEP = 0.1;
   let uiZoom = 1;
 
-  function hotkeyLinkGroup() {
-    const groups = deviceGroupsList();
-    const ds = state.deviceStatus;
-    if (ds && ds.link) return ds.link;
-    return groups.find((g) => g && (g.kind === 'link' || g.label === 'связка')) || null;
-  }
-
   function hotkeyTeamGroups() {
-    const groups = deviceGroupsList();
-    const ds = state.deviceStatus;
-    const list = ds && Array.isArray(ds.teams) && ds.teams.length
-      ? ds.teams
-      : groups.filter((g) => g && g.kind !== 'link' && g.label !== 'связка');
-    return list.filter((g) => g && (Array.isArray(g.members) ? g.members.some((m) => m.isLocal && !m.revoked) : true));
+    return deviceTeamsList();
   }
 
   function hotkeyNavigateDigit(digit) {
@@ -1169,9 +1190,7 @@
       return;
     }
     if (digit === 8) {
-      const link = hotkeyLinkGroup();
-      if (link && link.id) openGroupFromUI('link', link.id);
-      else navigate('link-create');
+      navigate('api-keys');
       return;
     }
     if (digit === 9) {
@@ -1279,10 +1298,36 @@
     const token = ++state.loadToken;
     const refreshButton = document.querySelector('[data-action="refresh"]');
     if (refreshButton) refreshButton.classList.add('is-busy');
+    if (state.cloudBootPending) {
+      if (view === 'account') {
+        renderAccount();
+        updateChrome();
+      }
+      if (refreshButton) refreshButton.classList.remove('is-busy');
+      return;
+    }
+    const gatePhase = applyCloudGate();
+    if ((gatePhase === 'loading' || gatePhase === 'logged-out') && view !== 'account') {
+      if (refreshButton) refreshButton.classList.remove('is-busy');
+      navigate('account', { updateHash: true, silent });
+      return;
+    }
+    if (gatePhase === 'offline' && view !== 'account' && view !== 'settings') {
+      renderCloudOffline(view);
+      updateChrome();
+      if (refreshButton) refreshButton.classList.remove('is-busy');
+      return;
+    }
     try {
-      if (['link-create', 'link', 'team-create', 'team-join', 'team'].includes(view)) {
+      if (['team-create', 'team-join', 'team'].includes(view)) {
         renderGroupView(view);
         if (isApp) refreshDeviceStatus();
+        updateChrome();
+        return;
+      }
+      if (view === 'api-keys') {
+        if (isApp) await loadApiKeysView();
+        renderApiKeys();
         updateChrome();
         return;
       }
@@ -1595,7 +1640,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.21.1 · токены</p>
+        <p class="eyebrow">v0.22.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2218,7 +2263,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.21.1: облачный аккаунт и синхронизация через VPS                */
+  /* v0.22.0: облачный аккаунт и синхронизация через VPS                */
   /* ------------------------------------------------------------------ */
 
   const CLOUD_PREF_KEYS = ['theme', 'accent', 'zoom'];
@@ -2229,6 +2274,139 @@
 
   function cloudStatusReady() {
     return Boolean(state.cloudStatus && state.cloudStatus.ok);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* v0.23.0: обязательный облачный аккаунт - гейт разделов             */
+  /* ------------------------------------------------------------------ */
+
+  /* cloud-gate:start */
+  const CLOUD_OFFLINE_MESSAGE = 'Нет связи с облачным сервером. Доступны настройки и хранилище.';
+  const CLOUD_LOADING_MESSAGE = 'Загружаем облачный аккаунт…';
+  function cloudGatePhaseFor(status, options = {}) {
+    if (options.bootPending) return 'loading';
+    const loggedIn = Boolean(status && status.loggedIn === true);
+    const loggedOut = Boolean(status && status.loggedIn === false);
+    const offline = Boolean(options.offline);
+    const sessionHint = Boolean(options.sessionHint);
+    if (loggedIn) return (offline || status.ok === false) ? 'offline' : 'online';
+    if (loggedOut) return offline ? 'offline' : 'logged-out';
+    if (options.failed) return (offline || sessionHint) ? 'offline' : 'logged-out';
+    if (options.loaded) return offline ? 'offline' : 'logged-out';
+    return offline ? 'offline' : 'loading';
+  }
+  function cloudViewAllowedForPhase(view, phase) {
+    if (phase === 'online') return true;
+    if (phase === 'offline') return view === 'account' || view === 'settings';
+    return view === 'account';
+  }
+  /* cloud-gate:end */
+
+  function cloudSessionHint() {
+    return storageGet(LS_CLOUD_SESSION_HINT, '') === '1';
+  }
+
+  function setCloudSessionHint(loggedIn) {
+    if (loggedIn) {
+      storageSet(LS_CLOUD_SESSION_HINT, '1');
+      return;
+    }
+    try {
+      localStorage.removeItem(LS_CLOUD_SESSION_HINT);
+    } catch {
+      // ignore
+    }
+  }
+
+  function cloudGatePhase() {
+    return cloudGatePhaseFor(state.cloudStatus, {
+      bootPending: state.cloudBootPending,
+      loaded: state.cloudStatusLoaded,
+      failed: state.cloudStatusFailed,
+      offline: state.cloudOffline,
+      sessionHint: cloudSessionHint(),
+    });
+  }
+
+  function isCloudLoggedIn() {
+    return Boolean(state.cloudStatus && state.cloudStatus.loggedIn === true);
+  }
+
+  function cloudViewAllowed(view) {
+    return cloudViewAllowedForPhase(view, cloudGatePhase());
+  }
+
+  function applyCloudGate() {
+    const phase = cloudGatePhase();
+    if (typeof document !== 'undefined') {
+      const root = document.documentElement;
+      if (root) root.dataset.cloudGate = phase;
+      if (typeof document.querySelectorAll === 'function') {
+        const showAllNav = phase === 'online' || phase === 'offline';
+        document.querySelectorAll('.nav-item[data-view]').forEach((button) => {
+          const view = button.dataset ? button.dataset.view : '';
+          if (!view) return;
+          const visible = phase === 'offline' ? true : cloudViewAllowedForPhase(view, phase);
+          button.hidden = !visible;
+          if (visible) button.removeAttribute('aria-hidden');
+          else button.setAttribute('aria-hidden', 'true');
+        });
+        document.querySelectorAll('.nav-groups').forEach((el) => {
+          el.hidden = phase !== 'online';
+        });
+        const foot = document.querySelector('.sidebar-foot');
+        if (foot) foot.hidden = !showAllNav;
+        const teamsEl = $('navTeamsItems');
+        if (teamsEl && phase !== 'online') teamsEl.innerHTML = '';
+      }
+      if (phase === 'loading' || phase === 'logged-out') clearDynamicContent();
+      if (phase !== 'online' && state.hint) {
+        state.hint = null;
+        renderGlobalHint();
+      }
+    }
+    return phase;
+  }
+
+  function cloudOfflineBannerHtml() {
+    return `<div class="card card-pad cloud-offline-card" id="cloudOfflineBanner">
+      <div class="card-head"><h3>Нет связи с облачным сервером</h3><span class="badge">офлайн</span></div>
+      <p class="card-text">${esc(CLOUD_OFFLINE_MESSAGE)}</p>
+      <div class="auth-actions">
+        <button class="btn btn-small" type="button" data-action="cloud-retry">Проверить связь</button>
+      </div>
+    </div>`;
+  }
+
+  function contentElForView(view) {
+    const map = {
+      'team-create': 'teamCreateContent',
+      'team-join': 'teamJoinContent',
+      team: 'teamContent',
+    };
+    return $(map[view] || `${view}Content`);
+  }
+
+  function renderCloudOffline(view) {
+    const el = contentElForView(view);
+    if (!el) return;
+    const meta = VIEW_META[view] || VIEW_META.overview;
+    el.innerHTML = `<div class="section-head" data-cloud-offline="1">
+        <div>
+          <p class="eyebrow">${esc(meta.eyebrow)}</p>
+          <h2>${esc(meta.title)}</h2>
+        </div>
+      </div>
+      <div class="card card-pad cloud-offline-card" id="cloudOfflineCard">
+        <div class="auth-icon is-danger">${ICONS.warning}</div>
+        <h3 class="auth-title">Нет связи с облачным сервером</h3>
+        <p class="auth-text">${esc(CLOUD_OFFLINE_MESSAGE)}</p>
+        <div class="auth-actions">
+          <button class="btn btn-small" type="button" data-action="cloud-retry">Проверить связь</button>
+          <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки</button>
+          <button class="btn btn-ghost btn-small" type="button" data-action="nav" data-view="account">Аккаунт</button>
+        </div>
+      </div>`;
   }
 
   function validateCloudNickUi(raw) {
@@ -2274,7 +2452,11 @@
   function cloudApplyStatus(reply) {
     if (!reply || typeof reply !== 'object') return;
     state.cloudStatus = reply;
+    state.cloudStatusLoaded = true;
+    state.cloudStatusFailed = false;
     state.cloudError = null;
+    if (reply.loggedIn === true) setCloudSessionHint(true);
+    else if (reply.loggedIn === false) setCloudSessionHint(false);
     if (reply.loggedIn && reply.preferences) {
       const stamp = reply.preferences.updatedAt || '';
       if (stamp && stamp !== state.cloudPrefsStamp) {
@@ -2284,19 +2466,73 @@
     }
   }
 
-  async function loadCloud(token, view, silent) {
+  async function refreshCloudSession({ silent = true } = {}) {
+    if (state.cloudStatusLoading) return cloudGatePhase();
+    state.cloudStatusLoading = true;
     try {
       const status = await cloudAccountApi('/api/cloud/status');
+      state.cloudOffline = false;
+      state.cloudStatusLoaded = true;
+      state.cloudStatusFailed = false;
+      cloudApplyStatus(status);
+      if (status && status.loggedIn) {
+        try {
+          const refreshed = await cloudAccountApi('/api/cloud/refresh', { method: 'POST', body: {} });
+          cloudApplyStatus(refreshed);
+          state.cloudOffline = false;
+          if (refreshed && refreshed.authExpired) {
+            state.cloudError = refreshed.error || 'Сессия истекла — войдите снова.';
+            state.cloudTeams = [];
+            state.cloudInvite = null;
+            state.cloudGateway = null;
+          }
+        } catch (err) {
+          state.cloudOffline = true;
+          state.cloudError = cloudErrorMessage(err, 'Не удалось обновить облачный аккаунт.');
+          if (!silent) toast(state.cloudError, 'error');
+        }
+      } else {
+        state.cloudOffline = false;
+      }
+    } catch (err) {
+      state.cloudStatusLoaded = true;
+      if (isCloudLoggedIn() || cloudSessionHint()) {
+        state.cloudOffline = true;
+      } else {
+        state.cloudStatusFailed = true;
+      }
+      if (err && err.status === 401 && !isCloudLoggedIn() && !cloudSessionHint()) {
+        state.cloudError = null;
+      } else {
+        state.cloudError = cloudErrorMessage(err, 'Не удалось загрузить облачный аккаунт.');
+        if (!silent && state.cloudError) toast(state.cloudError, 'error');
+      }
+    } finally {
+      state.cloudStatusLoading = false;
+      applyCloudGate();
+    }
+    return cloudGatePhase();
+  }
+
+  async function loadCloud(token, view, silent) {
+    const phaseBefore = cloudGatePhase();
+    try {
+      const status = await cloudAccountApi('/api/cloud/status');
+      state.cloudOffline = false;
+      state.cloudStatusLoaded = true;
+      state.cloudStatusFailed = false;
       cloudApplyStatus(status);
       if (status.loggedIn) {
         try {
           const refreshed = await cloudAccountApi('/api/cloud/refresh', { method: 'POST', body: {} });
           if (token !== state.loadToken || state.view !== view) return;
           cloudApplyStatus(refreshed);
+          state.cloudOffline = false;
           if (refreshed.authExpired) {
             state.cloudError = refreshed.error || 'Сессия истекла — войдите снова.';
             state.cloudTeams = [];
             state.cloudInvite = null;
+            state.cloudGateway = null;
           } else if (refreshed.loggedIn) {
             try {
               const sessions = await cloudAccountApi('/api/cloud/sessions');
@@ -2330,9 +2566,11 @@
           }
         } catch (err) {
           if (token !== state.loadToken || state.view !== view) return;
+          state.cloudOffline = true;
           state.cloudError = cloudErrorMessage(err, 'Не удалось обновить облачный аккаунт.');
         }
       } else {
+        state.cloudOffline = false;
         state.cloudSessions = [];
         state.cloudTeams = [];
         state.cloudInvite = null;
@@ -2340,24 +2578,32 @@
       }
     } catch (err) {
       if (token !== state.loadToken || state.view !== view) return;
-      state.cloudError = cloudErrorMessage(err, 'Не удалось загрузить облачный аккаунт.');
-      if (!silent) toast(state.cloudError, 'error');
+      state.cloudStatusLoaded = true;
+      if (isCloudLoggedIn() || cloudSessionHint()) {
+        state.cloudOffline = true;
+      } else {
+        state.cloudStatusFailed = true;
+      }
+      if (err && err.status === 401 && !isCloudLoggedIn() && !cloudSessionHint()) {
+        state.cloudError = null;
+      } else {
+        state.cloudError = cloudErrorMessage(err, 'Не удалось загрузить облачный аккаунт.');
+        if (!silent) toast(state.cloudError, 'error');
+      }
     }
+    applyCloudGate();
     updateChrome();
     renderAccount();
+    const phaseAfter = cloudGatePhase();
+    if (state.view === 'account' && phaseBefore !== 'online' && phaseAfter === 'online') {
+      navigate('overview', { updateHash: true, silent: true });
+    }
   }
 
   async function loadCloudQuiet() {
-    if (!state.key) return;
-    try {
-      const status = await cloudAccountApi('/api/cloud/status');
-      cloudApplyStatus(status);
-      if (status.loggedIn) {
-        const refreshed = await cloudAccountApi('/api/cloud/refresh', { method: 'POST', body: {} }).catch(() => null);
-        if (refreshed) cloudApplyStatus(refreshed);
-      }
-      if (state.view === 'account') renderAccount();
-    } catch { /* облачный сервер может быть выключен — локальная работа продолжается */ }
+    await refreshCloudSession({ silent: true });
+    if (state.view === 'account') renderAccount();
+    else updateChrome();
   }
 
   function cloudRecoveryHtml() {
@@ -2378,9 +2624,9 @@
     const s = state.cloudStatus || {};
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.21.1 · облачный аккаунт</p>
+        <p class="eyebrow">v0.22.0 · облачный аккаунт</p>
         <h2>Аккаунт</h2>
-        <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, облачные команды, привязанные устройства и зашифрованные настройки. Локальные аккаунты больше не создаются; без входа приложение работает локально.</p>
+        <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, облачные команды, привязанные устройства и зашифрованные настройки. Вход обязателен: без облачного аккаунта доступны только вход/регистрация и настройки подключения к серверу.</p>
       </div>
       <div class="section-actions">
         <button class="btn btn-small" type="button" data-action="account-refresh" ${state.cloudBusy ? 'disabled' : ''}>Обновить</button>
@@ -2397,8 +2643,9 @@
 
   function cloudServerCardHtml() {
     const s = state.cloudStatus || {};
-    return `<div class="card card-pad">
-      <div class="card-head"><h3>Сервер синхронизации</h3><span class="badge">${s.loggedIn ? 'подключён' : 'адрес'}</span></div>
+    return `<div class="card card-pad cloud-server-card">
+      <div class="card-head"><h3>Настройки подключения к серверу</h3><span class="badge">${s.loggedIn ? 'подключён' : 'адрес'}</span></div>
+      <p class="card-text">Сервер синхронизации и облачного аккаунта. Эти настройки доступны без входа в аккаунт.</p>
       <form id="cloudServerForm" class="form" novalidate>
         <div class="field-block">
           <label class="field" for="cloudServerUrl"><span>Адрес сервера</span></label>
@@ -2497,7 +2744,7 @@
         <button class="btn" type="button" data-action="cloud-sync" ${state.cloudBusy ? 'disabled' : ''}>Синхронизировать сейчас</button>
         <button class="btn btn-ghost" type="button" data-action="account-logout" ${state.cloudBusy ? 'disabled' : ''}>Выйти из аккаунта</button>
       </div>
-      <p class="field-hint">Синхронизируются настройки оформления, аккаунт и устройства, аналитика, облачные команды и связки, BYOK-метаданные, лимиты, голосования, каталог провайдеров и шаблоны интеграций — подробнее в карточке «Что синхронизируется». Исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы на сервер не отправляются: пакет шифруется на устройстве.</p>
+      <p class="field-hint">Синхронизируются настройки оформления, аккаунт и устройства, аналитика, облачные команды, BYOK-метаданные, лимиты, голосования, каталог провайдеров и шаблоны интеграций — подробнее в карточке «Что синхронизируется». Исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы на сервер не отправляются: пакет шифруется на устройстве.</p>
     </div>`;
   }
 
@@ -2573,8 +2820,7 @@
 
   function cloudLocalGroupLabel(group) {
     if (!group) return '';
-    const isLink = group.kind === 'link' || group.label === 'связка';
-    return `${isLink ? 'Связка' : 'Команда'} «${group.name || 'Без названия'}»`;
+    return `Команда «${group.name || 'Без названия'}»`;
   }
 
   function cloudLocalTeamLabel(localTeamId) {
@@ -2632,15 +2878,15 @@
     }).join('');
     return `<div class="card card-pad cloud-teams-card">
       <div class="card-head"><h3>Облачные команды</h3><span class="badge">${teams.length ? `${teams.length} ${plural(teams.length, 'команда', 'команды', 'команд')}` : 'пока нет'}</span></div>
-      <p class="card-text">Облачная команда связывает локальную команду или связку с облачным аккаунтом: участники, роли и приглашения синхронизируются между вашими устройствами. Исходные API-ключи и vault в облако не отправляются — только метаданные.</p>
+      <p class="card-text">Облачная команда связывает локальную команду с облачным аккаунтом: участники, роли и приглашения синхронизируются между вашими устройствами. Исходные API-ключи и vault в облако не отправляются — только метаданные.</p>
       ${state.cloudTeamsError ? calloutHtml('error', `<strong>Облачные команды:</strong> ${esc(state.cloudTeamsError)}`, 'error') : ''}
       ${teams.length ? `<div class="table-wrap"><table class="data-table">
         <thead><tr><th>Команда</th><th>Роль</th><th>Локальная команда</th><th>Синхронизация</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
-      </table></div>` : '<p class="card-text">Облачных команд пока нет. Создайте облачную команду для локальной команды или связки — или вступите по коду приглашения.</p>'}
+      </table></div>` : '<p class="card-text">Облачных команд пока нет. Создайте облачную команду для локальной команды — или вступите по коду приглашения.</p>'}
       <form id="cloudTeamCreateForm" class="form" novalidate>
         <div class="field-block">
-          <label class="field" for="cloudTeamLocal"><span>Локальная команда или связка</span></label>
+          <label class="field" for="cloudTeamLocal"><span>Локальная команда</span></label>
           <select id="cloudTeamLocal" class="input" name="localTeamId">
             <option value="">Без привязки к локальной команде</option>
             ${localOptions}
@@ -2678,7 +2924,7 @@
         <li><strong>Аккаунт и устройства:</strong> ник, привязанные устройства, сессии и коды восстановления (на сервере только хеши).</li>
         <li><strong>Тема, акцент и масштаб:</strong> настройки оформления интерфейса.</li>
         <li><strong>Аналитика:</strong> агрегаты расхода токенов по устройствам — без промптов и ответов.</li>
-        <li><strong>Команды и связки:</strong> названия, участники, роли и приглашения.</li>
+        <li><strong>Команды:</strong> названия, участники, роли и приглашения.</li>
         <li><strong>BYOK-метаданные:</strong> сведения о BYOK-ключах доступа — метки, владельцы, хеши и сроки, без самих значений.</li>
         <li><strong>Лимиты:</strong> лимиты токенов пользователей и групп.</li>
         <li><strong>Голосования:</strong> предложения удалить ключ и голоса участников.</li>
@@ -2694,41 +2940,15 @@
 
   function accountPersonalKeyCardHtml() {
     if (!isApp) return '';
-    const pk = state.deviceStatus && state.deviceStatus.personalKey ? state.deviceStatus.personalKey : null;
+    const records = personalOutsideKeysList().filter((record) => record && !record.revoked);
     const busy = state.deviceBusy.keys ? 'disabled' : '';
-    if (!pk) {
-      return `<div class="card card-pad">
-        <div class="card-head"><h3>Личный BYOK-ключ вне команды</h3><span class="badge">полностью личный</span></div>
-        <p class="card-text">${state.deviceStatusError ? esc(state.deviceStatusError) : 'Загрузка личного ключа…'}</p>
-      </div>`;
-    }
-    const record = pk.record || null;
-    const records = Array.isArray(pk.records) ? pk.records : [];
-    const status = record
-      ? `<strong>${esc(record.label)}</strong> <code>${esc(record.id)}</code>`
-      : 'ещё не создан';
-    const buttons = [
-      record && pk.revealAvailable ? `<button class="btn btn-small" type="button" data-action="keys-outside-reveal" data-key-id="${esc(record.id)}" ${busy}>Показать ключ</button>` : '',
-      `<button class="btn btn-small" type="button" data-action="keys-outside-create" ${busy}>${record ? 'Заменить ключ' : 'Создать ключ'}</button>`,
-    ].filter(Boolean).join('');
-    const history = records.filter((r) => r.revoked).slice(-3).map((r) => `<div class="member-meta">заменён: <code>${esc(r.id)}</code> · ${esc(formatVoteTime(r.createdAt))}</div>`).join('');
-    return `<div class="card card-pad">
-      <div class="card-head"><h3>Личный BYOK-ключ вне команды</h3><span class="badge">полностью личный</span></div>
-      <p class="card-text">Не относится к командам и связкам, не синхронизируется с ними и не участвует в голосованиях. Работает с личными изначальными ключами аккаунта отдельно от командных. Лимиты на него поставить нельзя. Значение показывается один раз и хранится только как хеш.</p>
-      <p class="card-text"><strong>Мой ключ вне команды:</strong> ${status}</p>
-      ${buttons ? `<div class="auth-actions">${buttons}</div>` : ''}
-      ${history}
-      <form id="keysOutsideSetForm" class="inline-form device-team-form" novalidate>
-        <div class="field-block">
-          <label class="field" for="keysOutsideValue"><span>Задать свой byokdock_-ключ</span></label>
-          <input id="keysOutsideValue" class="input" type="password" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_...">
-        </div>
-        <div class="field-block">
-          <label class="field" for="keysOutsideLabel"><span>Название</span></label>
-          <input id="keysOutsideLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="необязательно">
-        </div>
-        <button class="btn btn-small" type="submit" ${busy}>Задать свой ключ</button>
-      </form>
+    return `<div class="card card-pad account-keys-link-card">
+      <div class="card-head"><h3>API-ключи</h3><span class="badge">отдельный раздел</span></div>
+      <p class="card-text">Личные BYOK-ключи вне команды, обще-командные ключи и личные ключи в командах собраны в разделе «API-ключи». Там же можно создать ключ с названием и отозвать ненужный; значение показывается один раз.</p>
+      <p class="card-text">Активных личных ключей вне команды: <strong>${esc(String(records.length))}</strong>.</p>
+      <div class="auth-actions">
+        <button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="api-keys" ${busy}>Открыть API-ключи</button>
+      </div>
     </div>`;
   }
 
@@ -2764,8 +2984,9 @@
   function cloudGatewayKeyAllowed(g, key) {
     if (!key || !key.keyId) return false;
     if (typeof key.allowed === 'boolean') return key.allowed;
-    const ids = g && Array.isArray(g.gatewayKeyIds) ? g.gatewayKeyIds : [];
-    return ids.map(String).includes(String(key.keyId));
+    const raw = g && g.gatewayKeyIds;
+    if (!Array.isArray(raw)) return true;
+    return raw.map(String).includes(String(key.keyId));
   }
 
   function cloudGatewayKeyKindLabel(key) {
@@ -2848,7 +3069,7 @@
         <h4>Ключи для облачного шлюза</h4>
         <span class="muted">выбрано ${esc(String(selected))} из ${esc(String(keys.length))}</span>
       </div>
-      <p class="field-hint">По умолчанию разрешён только ключ хаба. Отметьте другие BYOK-ключи, которым можно входить через облачный шлюз; выбор сохраняется сразу.</p>
+      <p class="field-hint">По умолчанию разрешены все активные BYOK-ключи. Снимите галочки с тех, которым облачный шлюз не нужен.</p>
       <div class="cloud-gateway-key-list" role="group" aria-label="Ключи для облачного шлюза">${rows}</div>
     </div>`;
   }
@@ -2967,7 +3188,7 @@
         approvals,
         audit,
         keys,
-        Array.isArray(g.gatewayKeyIds) ? g.gatewayKeyIds : [],
+        Array.isArray(g.gatewayKeyIds) ? g.gatewayKeyIds : null,
       ]);
     } catch {
       return '';
@@ -2984,6 +3205,7 @@
   function cloudGatewayPollingWanted() {
     if (state.view !== 'account') return false;
     if (typeof document !== 'undefined' && document.hidden) return false;
+    if (cloudGatePhase() !== 'online') return false;
     if (!state.cloudStatus || !state.cloudStatus.loggedIn) return false;
     return cloudGatewayEnabled();
   }
@@ -3040,14 +3262,27 @@
     const el = $('accountContent');
     if (!el) return;
     syncCloudGatewayPolling();
+    const phase = cloudGatePhase();
     let html = accountHeadHtml();
     const status = state.cloudStatus;
     if (!status) {
-      html += `<div class="card card-pad"><p class="card-text">Загружаем облачный аккаунт…</p></div>`;
+      if (phase === 'offline') {
+        html += cloudOfflineBannerHtml();
+        html += cloudServerCardHtml();
+        el.innerHTML = html;
+        return;
+      }
+      if (phase === 'logged-out') {
+        html += cloudAuthHtml();
+        el.innerHTML = html;
+        return;
+      }
+      html += `<div class="card card-pad"><p class="card-text">${esc(CLOUD_LOADING_MESSAGE)}</p></div>`;
       el.innerHTML = html;
       return;
     }
     html += cloudRecoveryHtml();
+    if (phase === 'offline') html += cloudOfflineBannerHtml();
     if (!status.loggedIn) {
       html += cloudAuthHtml();
       el.innerHTML = html;
@@ -3070,6 +3305,31 @@
       </div>
     </div>`;
     el.innerHTML = html;
+  }
+
+  function afterCloudAuth() {
+    const phase = applyCloudGate();
+    if (phase === 'online') {
+      navigate('overview', { updateHash: true, silent: true });
+      return;
+    }
+    navigate('account', { updateHash: true, silent: true });
+    renderAccount();
+  }
+
+  async function retryCloudConnection() {
+    await refreshCloudSession({ silent: false });
+    const phase = applyCloudGate();
+    if (phase === 'logged-out' && state.view !== 'account') {
+      navigate('account', { updateHash: true, silent: true });
+      return;
+    }
+    if (state.view === 'account') {
+      renderAccount();
+      updateChrome();
+      return;
+    }
+    await loadView(state.view, { silent: true });
   }
 
   async function handleCloudServer(event) {
@@ -3105,6 +3365,7 @@
       cloudApplyStatus(reply);
       toast(reply.bindWarning ? `Вход выполнен, но устройство не привязано: ${reply.bindWarning}` : 'Вход выполнен', 'success');
       await loadCloud(state.loadToken, state.view, true);
+      afterCloudAuth();
     } catch (err) {
       state.cloudError = cloudErrorMessage(err, 'Не удалось войти.');
       renderAccount();
@@ -3131,6 +3392,7 @@
       cloudApplyStatus(reply);
       toast(reply.bindWarning ? `Аккаунт создан, но устройство не привязано: ${reply.bindWarning}` : 'Облачный аккаунт создан', 'success');
       await loadCloud(state.loadToken, state.view, true);
+      afterCloudAuth();
     } catch (err) {
       state.cloudError = cloudErrorMessage(err, 'Не удалось создать облачный аккаунт.');
       renderAccount();
@@ -3155,6 +3417,7 @@
       cloudApplyStatus(reply);
       toast(reply.cloudReset ? 'Пароль восстановлен; облачный пакет пересоздан с новым ключом' : 'Пароль восстановлен', 'success');
       await loadCloud(state.loadToken, state.view, true);
+      afterCloudAuth();
     } catch (err) {
       state.cloudError = cloudErrorMessage(err, 'Не удалось восстановить аккаунт.');
       renderAccount();
@@ -3397,6 +3660,306 @@
   function cloudRevokeSession(sessionId) {
     if (!sessionId) return Promise.resolve();
     return cloudRunAction(() => cloudAccountApi(`/api/cloud/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }), 'Сессия завершена');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* v0.22.0: раздел API-ключи — три вкладки и заметные типы ключей      */
+  /* ------------------------------------------------------------------ */
+
+  function apiKeysDraft() {
+    if (!state.apiKeysDraft || typeof state.apiKeysDraft !== 'object') {
+      state.apiKeysDraft = { outsideLabel: '', teamId: '', teamLabel: '', personalTeamId: '', personalLabel: '' };
+    }
+    return state.apiKeysDraft;
+  }
+
+  function keyIdTail(id) {
+    const text = String(id || '');
+    return text.length > 4 ? text.slice(-4) : (text || '—');
+  }
+
+  function personalOutsideKeysList() {
+    const ds = state.deviceStatus || {};
+    let local = [];
+    if (Array.isArray(ds.personalKeys)) local = ds.personalKeys;
+    else if (ds.personalKey && Array.isArray(ds.personalKey.records)) local = ds.personalKey.records;
+    else if (ds.personalKey && ds.personalKey.record) local = [ds.personalKey.record];
+    if (local.length) return local;
+    if (Array.isArray(state.apiKeysOutsideList) && state.apiKeysOutsideList.length) return state.apiKeysOutsideList;
+    return local;
+  }
+
+  function teamKeysRecords() {
+    const ds = state.deviceStatus || {};
+    const source = ds.teamKeys && typeof ds.teamKeys === 'object'
+      ? ds.teamKeys
+      : (ds.keys && typeof ds.keys === 'object' ? ds.keys : {});
+    const records = Array.isArray(source.records) ? source.records.slice() : [];
+    const fallback = ds.keys && Array.isArray(ds.keys.records) ? ds.keys.records : [];
+    if (fallback.length && ds.keys !== source) {
+      const seen = new Set(records.map((record) => record && record.id));
+      for (const record of fallback) {
+        if (record && record.id && !seen.has(record.id)) records.push(record);
+      }
+    }
+    return records;
+  }
+
+  function teamNameById(teamId) {
+    const id = String(teamId || '');
+    if (!id) return 'Команда';
+    const ds = state.deviceStatus || {};
+    if (ds.team && ds.team.id === id && !isLinkGroup(ds.team)) return ds.team.name || 'Команда';
+    const found = deviceTeamsList().find((team) => team.id === id);
+    return found && found.name ? found.name : `Команда …${keyIdTail(id)}`;
+  }
+
+  function apiKeysTeamSelectHtml(id, selectedId, label = 'Команда') {
+    const teams = deviceTeamsList();
+    if (!teams.length) return '';
+    return `<div class="field-block">
+      <label class="field" for="${id}"><span>${esc(label)}</span></label>
+      <select id="${id}" class="select" name="teamId">
+        ${teams.map((team) => `<option value="${esc(team.id)}" ${team.id === selectedId ? 'selected' : ''}>${esc(team.name || 'Команда')}</option>`).join('')}
+      </select>
+    </div>`;
+  }
+
+  function apiKeysDefaultTeamId(teams, draftValue) {
+    if (draftValue && teams.some((team) => team.id === draftValue)) return draftValue;
+    const active = state.deviceStatus && state.deviceStatus.team;
+    if (active && !isLinkGroup(active) && teams.some((team) => team.id === active.id)) return active.id;
+    return teams.length ? teams[0].id : '';
+  }
+
+  async function loadApiKeysView() {
+    if (!isApp) return;
+    await refreshDeviceStatus({ force: true });
+    const ds = state.deviceStatus || {};
+    if (!Array.isArray(ds.personalKeys)) {
+      try {
+        const reply = await bridgeCall('keys.outside.list', { includeRevoked: false });
+        if (reply && Array.isArray(reply.keys)) state.apiKeysOutsideList = reply.keys;
+      } catch {
+        state.apiKeysOutsideList = null;
+      }
+    }
+  }
+
+  function apiKeysPersonalPanelHtml() {
+    const draft = apiKeysDraft();
+    const ds = state.deviceStatus || {};
+    const pk = ds.personalKey && typeof ds.personalKey === 'object' ? ds.personalKey : {};
+    const records = personalOutsideKeysList();
+    const busy = state.deviceBusy.keys ? 'disabled' : '';
+    const rows = records.map((record) => {
+      if (!record) return '';
+      const id = record.id ? String(record.id) : '';
+      const label = record.label || 'Личный ключ вне команды';
+      const revoked = Boolean(record.revoked);
+      const statusText = revoked ? 'отозван' : 'активен';
+      const dateText = formatVoteTime(record.createdAt) || 'дата не указана';
+      const canReveal = !revoked && record.isLocal !== false && pk.revealAvailable === true
+        && (!pk.revealKeyId || pk.revealKeyId === id);
+      const actions = [
+        canReveal ? `<button class="btn btn-small" type="button" data-action="keys-outside-reveal" data-key-id="${esc(id)}" ${busy}>Показать ключ</button>` : '',
+        revoked ? '' : `<button class="btn btn-danger-ghost btn-small" type="button" data-action="keys-outside-revoke" data-key-id="${esc(id)}" ${busy}>Отозвать</button>`,
+      ].filter(Boolean).join('');
+      return `<div class="key-row api-key-row api-key-row--personal${revoked ? ' is-revoked' : ''}" data-key-type="personal-outside">
+        <div class="key-info">
+          <strong>${esc(label)}</strong>
+          <span class="badge key-type-badge key-type-badge--personal">ЛИЧНЫЙ</span>
+          <span class="badge ${revoked ? 'badge--prune' : 'badge--success'}">${esc(statusText)}</span>
+          <div class="member-meta">создан ${esc(dateText)} · id …${esc(keyIdTail(id))}</div>
+        </div>
+        ${actions ? `<div class="key-row-actions">${actions}</div>` : ''}
+      </div>`;
+    }).join('');
+    const listHtml = records.length
+      ? `<div class="key-list keys-list">${rows}</div>`
+      : '<div class="keys-empty-state"><p class="keys-empty-title">Личных ключей пока нет</p><p class="field-hint">Создайте личный BYOK-ключ вне команды: он не относится к командам и не синхронизируется с ними.</p></div>';
+    return `<section class="card card-pad keys-panel keys-panel--personal" role="tabpanel" aria-label="Личные ключи">
+      <div class="keys-panel-head">
+        <div>
+          <p class="eyebrow keys-eyebrow keys-eyebrow--personal">Вне команды</p>
+          <h3>Личные ключи</h3>
+        </div>
+        <span class="badge key-type-badge key-type-badge--personal">ЛИЧНЫЙ</span>
+      </div>
+      <p class="card-text">Личный BYOK-ключ вне команды: не относится к командам, не синхронизируется с ними и не участвует в голосованиях. Активных ключей может быть несколько; значение показывается один раз при создании.</p>
+      ${listHtml}
+      <form id="keysOutsideCreateForm" class="inline-form keys-create-form" novalidate>
+        <div class="field-block">
+          <label class="field" for="keysOutsideCreateLabel"><span>Название личного ключа</span></label>
+          <input id="keysOutsideCreateLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="Например, Ноутбук" value="${esc(draft.outsideLabel || '')}">
+        </div>
+        <button class="btn btn-primary btn-small" type="submit" ${busy}>Создать личный ключ</button>
+      </form>
+      <details class="keys-advanced">
+        <summary class="field-label">Задать свой byokdock_-ключ</summary>
+        <form id="keysOutsideSetForm" class="inline-form device-team-form" novalidate>
+          <div class="field-block">
+            <label class="field" for="keysOutsideValue"><span>Свой byokdock_-ключ</span></label>
+            <input id="keysOutsideValue" class="input" type="password" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_...">
+          </div>
+          <div class="field-block">
+            <label class="field" for="keysOutsideLabel"><span>Название</span></label>
+            <input id="keysOutsideLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="необязательно">
+          </div>
+          <button class="btn btn-small" type="submit" ${busy}>Задать свой ключ</button>
+        </form>
+      </details>
+      <p class="field-hint">Сырое значение ключа показывается один раз после создания или показа и не хранится в разметке и на диске.</p>
+    </section>`;
+  }
+
+  function apiKeysTeamPanelHtml() {
+    const ds = state.deviceStatus || {};
+    const teams = deviceTeamsList();
+    const draft = apiKeysDraft();
+    const selectedTeamId = apiKeysDefaultTeamId(teams, draft.teamId);
+    const records = teamKeysRecords().filter((record) => record && record.type === 'team');
+    const busy = state.deviceBusy.keys ? 'disabled' : '';
+    const activeTeam = ds.team && !isLinkGroup(ds.team) ? ds.team : null;
+    const rows = records.map((record) => {
+      if (!record) return '';
+      const id = record.id ? String(record.id) : '';
+      const label = record.label || 'Командный ключ';
+      const revoked = Boolean(record.revoked);
+      const dateText = formatVoteTime(record.createdAt) || 'дата не указана';
+      const teamName = teamNameById(record.teamId || (activeTeam && activeTeam.id));
+      const meta = [teamName, dateText, record.createdByName ? `создал ${record.createdByName}` : '', `id …${keyIdTail(id)}`].filter(Boolean).join(' · ');
+      const action = revoked
+        ? ''
+        : `<button class="btn btn-danger-ghost btn-small" type="button" data-action="vote-request" data-kind="byok" data-key-id="${esc(id)}" data-key-label="${esc(label)}" ${busy}>Удалить (голосование)</button>`;
+      return `<div class="key-row api-key-row api-key-row--team${revoked ? ' is-revoked' : ''}" data-key-type="team">
+        <div class="key-info">
+          <strong>${esc(label)}</strong>
+          <span class="badge key-type-badge key-type-badge--team">ОБЩЕ-КОМАНДНЫЙ</span>
+          <span class="badge ${revoked ? 'badge--prune' : 'badge--success'}">${esc(revoked ? 'отозван' : 'активен')}</span>
+          <div class="member-meta">${esc(meta)}</div>
+        </div>
+        ${action ? `<div class="key-row-actions">${action}</div>` : ''}
+      </div>`;
+    }).join('');
+    const listHtml = records.length
+      ? `<div class="key-list keys-list">${rows}</div>`
+      : `<div class="keys-empty-state"><p class="keys-empty-title">Командных ключей пока нет</p><p class="field-hint">${activeTeam ? 'Создайте первый обще-командный ключ для активной команды.' : 'Сначала создайте команду в разделе «Команды».'}</p></div>`;
+    return `<section class="card card-pad keys-panel keys-panel--team" role="tabpanel" aria-label="Командные ключи">
+      <div class="keys-panel-head">
+        <div>
+          <p class="eyebrow keys-eyebrow keys-eyebrow--team">Все устройства команды</p>
+          <h3>Обще-командные ключи</h3>
+        </div>
+        <span class="badge key-type-badge key-type-badge--team">ОБЩЕ-КОМАНДНЫЙ</span>
+      </div>
+      <p class="card-text">Обще-командные BYOK-ключи принадлежат всей команде и подходят всем её устройствам.${activeTeam ? ` Список показан для активной команды «${esc(activeTeam.name)}».` : ''} Удаление командного ключа проходит только голосованием.</p>
+      ${listHtml}
+      <form id="keysTeamCreateForm" class="inline-form keys-create-form" novalidate>
+        ${teams.length ? apiKeysTeamSelectHtml('keysTeamCreateTeam', selectedTeamId, 'Команда') : '<p class="field-hint">Команда ещё не создана.</p>'}
+        <div class="field-block">
+          <label class="field" for="keysTeamCreateLabel"><span>Название ключа</span></label>
+          <input id="keysTeamCreateLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="Например, Общий ключ команды" value="${esc(draft.teamLabel || '')}">
+        </div>
+        <button class="btn btn-primary btn-small" type="submit" ${!teams.length || busy ? 'disabled' : ''}>Создать командный ключ</button>
+      </form>
+      <p class="field-hint">Новый ключ показывается один раз в окне после создания; в списке хранятся только название, команда, дата и последние 4 символа id.</p>
+    </section>`;
+  }
+
+  function apiKeysPersonalTeamPanelHtml() {
+    const ds = state.deviceStatus || {};
+    const teams = deviceTeamsList();
+    const draft = apiKeysDraft();
+    const selectedTeamId = apiKeysDefaultTeamId(teams, draft.personalTeamId);
+    const records = teamKeysRecords().filter((record) => record && record.type === 'personal');
+    const keysState = ds.keys && typeof ds.keys === 'object' ? ds.keys : {};
+    const personalState = keysState.personal && typeof keysState.personal === 'object' ? keysState.personal : {};
+    const caps = keysState.capabilities || ds.capabilities || {};
+    const busy = state.deviceBusy.keys ? 'disabled' : '';
+    const rows = records.map((record) => {
+      if (!record) return '';
+      const id = record.id ? String(record.id) : '';
+      const label = record.label || 'Личный ключ в команде';
+      const revoked = Boolean(record.revoked);
+      const dateText = formatVoteTime(record.createdAt) || 'дата не указана';
+      const teamId = record.teamId || (ds.team && ds.team.id) || '';
+      const teamName = teamNameById(teamId);
+      const ownerName = record.deviceName || record.deviceId || record.createdByName || 'устройство не указано';
+      const ownerSuffix = record.isLocal ? ' (это устройство)' : '';
+      const canReveal = !revoked && record.isLocal && personalState.revealAvailable === true
+        && (!personalState.revealKeyId || personalState.revealKeyId === id);
+      const canRevoke = !revoked && (record.isLocal || caps.canManageKeys === true);
+      const actions = [
+        canReveal ? `<button class="btn btn-small" type="button" data-action="keys-reveal" data-key-id="${esc(id)}" ${busy}>Показать ключ</button>` : '',
+        canRevoke ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="keys-personal-team-revoke" data-key-id="${esc(id)}" data-team-id="${esc(teamId)}" ${busy}>Отозвать</button>` : '',
+      ].filter(Boolean).join('');
+      return `<div class="key-row api-key-row api-key-row--personal-team${revoked ? ' is-revoked' : ''}" data-key-type="personal">
+        <div class="key-info">
+          <strong>${esc(label)}</strong>
+          <span class="badge key-type-badge key-type-badge--personal-team">ЛИЧНЫЙ-КОМАНДНЫЙ</span>
+          <span class="badge ${revoked ? 'badge--prune' : 'badge--success'}">${esc(revoked ? 'отозван' : 'активен')}</span>
+          <div class="member-meta">${esc(teamName)} · устройство: ${esc(ownerName)}${esc(ownerSuffix)} · создан ${esc(dateText)} · id …${esc(keyIdTail(id))}</div>
+        </div>
+        ${actions ? `<div class="key-row-actions">${actions}</div>` : ''}
+      </div>`;
+    }).join('');
+    const listHtml = records.length
+      ? `<div class="key-list keys-list">${rows}</div>`
+      : '<div class="keys-empty-state"><p class="keys-empty-title">Личных ключей в командах пока нет</p><p class="field-hint">Личный ключ в команде создаётся для конкретного устройства участника.</p></div>';
+    return `<section class="card card-pad keys-panel keys-panel--personal-team" role="tabpanel" aria-label="Личные ключи в командах">
+      <div class="keys-panel-head">
+        <div>
+          <p class="eyebrow keys-eyebrow keys-eyebrow--personal-team">Конкретное устройство</p>
+          <h3>Личные ключи в командах</h3>
+        </div>
+        <span class="badge key-type-badge key-type-badge--personal-team">ЛИЧНЫЙ-КОМАНДНЫЙ</span>
+      </div>
+      <p class="card-text">Личные ключи в командах принадлежат конкретному устройству и действуют только в своей команде. Устройство видит кнопку показа только для своего ключа; остальные ключи можно отозвать при наличии права <code>keys.manage</code>.</p>
+      ${listHtml}
+      <form id="keysPersonalTeamCreateForm" class="inline-form keys-create-form" novalidate>
+        ${teams.length ? apiKeysTeamSelectHtml('keysPersonalTeamCreateTeam', selectedTeamId, 'Команда') : '<p class="field-hint">Команда ещё не создана.</p>'}
+        <div class="field-block">
+          <label class="field" for="keysPersonalTeamCreateLabel"><span>Название личного ключа</span></label>
+          <input id="keysPersonalTeamCreateLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="Например, Ключ для этого Mac" value="${esc(draft.personalLabel || '')}">
+        </div>
+        <button class="btn btn-primary btn-small" type="submit" ${!teams.length || busy ? 'disabled' : ''}>Создать личный ключ в команде</button>
+      </form>
+      <p class="field-hint">Значение нового ключа показывается один раз и не попадает в разметку списка. Чужие ключи в списке не показывают кнопку «Показать ключ».</p>
+    </section>`;
+  }
+
+  function renderApiKeys() {
+    const el = $('apiKeysContent');
+    if (!el) return;
+    if (!isApp) {
+      el.innerHTML = appOnlyScreen('API-ключи', 'API-ключи доступны в приложении BYOK Dock: личные и командные BYOK-ключи создаются на этом Mac.');
+      return;
+    }
+    const ds = state.deviceStatus;
+    if (!ds || !ds.device) {
+      el.innerHTML = `<div class="section-head keys-head">
+        <div><p class="eyebrow">Доступ</p><h2>API-ключи</h2><p class="section-sub">Личные, обще-командные и личные ключи в командах.</p></div>
+      </div>
+      <div class="card card-pad"><p class="card-text">${state.deviceStatusError ? esc(state.deviceStatusError) : 'Загружаем ключи…'}</p>${state.deviceStatusError ? '<div class="auth-actions"><button class="btn btn-small" type="button" data-action="device-refresh">Повторить</button></div>' : ''}</div>`;
+      return;
+    }
+    const current = KEYS_TABS.some((tab) => tab.id === state.apiKeysTab) ? state.apiKeysTab : 'personal';
+    state.apiKeysTab = current;
+    const tabButtons = KEYS_TABS.map((tab) => `<button class="keys-tab keys-tab--${tab.id} ${tab.id === current ? 'is-active' : ''}" type="button" role="tab" aria-selected="${tab.id === current}" aria-controls="keysPanel-${tab.id}" data-action="keys-tab" data-tab="${tab.id}">${esc(tab.label)}</button>`).join('');
+    let panel = '';
+    if (current === 'team') panel = apiKeysTeamPanelHtml();
+    else if (current === 'personal-team') panel = apiKeysPersonalTeamPanelHtml();
+    else panel = apiKeysPersonalPanelHtml();
+    el.innerHTML = `<div class="section-head keys-head">
+      <div>
+        <p class="eyebrow">Доступ</p>
+        <h2>API-ключи</h2>
+        <p class="section-sub">Личные ключи вне команды, обще-командные ключи и личные ключи в командах. Значение ключа показывается один раз при создании.</p>
+      </div>
+    </div>
+    <div class="keys-tabs" role="tablist" aria-label="Типы API-ключей">${tabButtons}</div>
+    <div id="keysPanel-${current}" class="keys-panel-wrap">${panel}</div>`;
   }
 
   function renderViewError(view, message) {
@@ -3687,8 +4250,11 @@
   function renderOverview() {
     const el = $('overviewContent');
     if (!el) return;
+    const recovery = cloudRecoveryHtml();
     if (isApp) {
-      const parts = [serverPanelHtml(), deviceOverviewCardHtml()];
+      const parts = [];
+      if (recovery) parts.push(recovery);
+      parts.push(serverPanelHtml(), deviceOverviewCardHtml());
       if (!appActiveReady()) {
         el.innerHTML = `<div class="overview-stack">${parts.join('')}</div>`;
         return;
@@ -3704,10 +4270,10 @@
       return;
     }
     if (!state.key) {
-      el.innerHTML = `<div class="overview-stack">${keyPromptCardHtml()}</div>`;
+      el.innerHTML = `<div class="overview-stack">${recovery}${keyPromptCardHtml()}</div>`;
       return;
     }
-    el.innerHTML = `<div class="overview-stack">${overviewMainHtml()}</div>`;
+    el.innerHTML = `<div class="overview-stack">${recovery}${overviewMainHtml()}</div>`;
   }
 
   function overviewMainHtml() {
@@ -4087,20 +4653,6 @@
   /* Hermes                                                             */
   /* ------------------------------------------------------------------ */
 
-  function maskHubKey(key) {
-    if (!key) return '—';
-    if (key.length <= 14) return '••••••••••••';
-    return `${key.slice(0, 9)}${'•'.repeat(10)}${key.slice(-4)}`;
-  }
-
-  function updateHubKeyDisplay() {
-    const el = $('hubKeyDisplay');
-    if (!el) return;
-    el.textContent = state.hubKeyRevealed ? (state.key || '—') : maskHubKey(state.key);
-    const button = document.querySelector('[data-action="toggle-hub-key"]');
-    if (button) button.textContent = state.hubKeyRevealed ? 'Скрыть' : 'Показать';
-  }
-
   function renderHermesPreviewCard(preview) {
     let html = `<div class="card preview-card">
       <div class="preview-head">
@@ -4205,7 +4757,7 @@
       html += `<p class="result-path">Резервная копия: <code>${esc(result.backup)}</code></p>`;
     }
     if (result.envUpdated) {
-      html += `<p class="result-path">Ключ хаба записан в <code>${esc(result.envPath || '.env')}</code> (<code>BYOKDOCK_HUB_KEY</code>).</p>`;
+      html += `<p class="result-path">Ключ доступа Hermes записан в <code>${esc(result.envPath || '.env')}</code> (<code>BYOKDOCK_HUB_KEY</code>).</p>`;
     }
     const first = Array.isArray(result.providers) ? result.providers[0] : null;
     if (first) {
@@ -4271,11 +4823,14 @@ hermes config set model.base_url ""</pre>`;
   }
 
   function integrationKeyRowHtml() {
-    const value = state.key ? (state.hubKeyRevealed ? state.key : maskHubKey(state.key)) : '—';
-    return `<div class="key-row">
-      <code class="key-value" id="hubKeyDisplay">${esc(value)}</code>
-      <button class="btn btn-small" type="button" data-action="toggle-hub-key" ${state.key ? '' : 'disabled'}>${state.hubKeyRevealed ? 'Скрыть' : 'Показать'}</button>
-      <button class="btn btn-small" type="button" data-action="copy-hub-key" ${state.key ? '' : 'disabled'}>Копировать</button>
+    return `<div class="key-row keys-link-row">
+      <div class="key-info">
+        <strong>BYOK-ключи</strong>
+        <div class="member-meta">Ключи создаются и отзываются в разделе «API-ключи». Значение показывается один раз при создании.</div>
+      </div>
+      <div class="key-row-actions">
+        <button class="btn btn-small" type="button" data-action="nav" data-view="api-keys">Перейти в API-ключи</button>
+      </div>
     </div>`;
   }
 
@@ -4580,10 +5135,10 @@ hermes config set model.base_url ""</pre>`;
         </dl>
       </div>
       <div class="card card-pad">
-        <div class="card-head"><h3>Ключ хаба</h3><span class="badge">sessionStorage</span></div>
-        <p class="card-text">Один ключ для всех провайдеров Hermes. Значение хранится в <code>$HERMES_HOME/.env</code> как <code>BYOKDOCK_HUB_KEY</code>; API key провайдеров в Hermes не попадают.</p>
+        <div class="card-head"><h3>BYOK-ключи для Hermes</h3><span class="badge">API-ключи</span></div>
+        <p class="card-text">Один ключ доступа для всех провайдеров Hermes. Ключи создаются и отзываются в разделе «API-ключи»; значение показывается один раз и не хранится в разметке.</p>
         ${integrationKeyRowHtml()}
-        <p class="field-hint">Ключ исчезнет из этой вкладки после выхода или закрытия. В HTML и localStorage он не записывается.</p>
+        <p class="field-hint">При синхронизации ключ записывается в <code>$HERMES_HOME/.env</code> как <code>BYOKDOCK_HUB_KEY</code>; API key провайдеров в Hermes не попадают.</p>
       </div>
     </div>`;
 
@@ -5037,7 +5592,7 @@ hermes config set model.base_url ""</pre>`;
           </select>
         </div>
       </div>
-      <p class="settings-note hotkey-hint"><strong>Горячие клавиши:</strong> <code>⌘1</code>–<code>⌘7</code> — разделы, <code>⌘8</code> — связка, <code>⌘9</code> — команда, <code>⌘,</code> — настройки, <code>⌘+</code> / <code>⌘−</code> — масштаб, <code>⌘0</code> — 100%. В Windows — <code>Ctrl</code> вместо <code>⌘</code>.</p>
+      <p class="settings-note hotkey-hint"><strong>Горячие клавиши:</strong> <code>⌘1</code>–<code>⌘7</code> — разделы, <code>⌘8</code> — API-ключи, <code>⌘9</code> — команда, <code>⌘,</code> — настройки, <code>⌘+</code> / <code>⌘−</code> — масштаб, <code>⌘0</code> — 100%. В Windows — <code>Ctrl</code> вместо <code>⌘</code>.</p>
     </div>`;
   }
 
@@ -5165,9 +5720,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.21.1')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.22.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.21.1')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.22.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -5228,7 +5783,7 @@ hermes config set model.base_url ""</pre>`;
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.12.0: связки и команды — коллекция, названия, экраны            */
+  /* v0.12.0: команды — коллекция, названия, экраны                     */
   /* ------------------------------------------------------------------ */
 
   function groupScreenHead(eyebrow, title, lede, actions = '') {
@@ -5246,41 +5801,27 @@ hermes config set model.base_url ""</pre>`;
     return `<div class="group-screen">
       ${groupScreenHead('BYOK Dock', title, text)}
       <div class="section-open">
-        <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>Раздел доступен в приложении BYOK Dock: связки и команды работают с устройствами и локальными аккаунтами на этом Mac.</div></div>
+        <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div>Раздел доступен в приложении BYOK Dock: команды и ключи работают с устройствами и локальными аккаунтами на этом Mac.</div></div>
         <div class="auth-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="overview">На главную</button></div>
       </div>
     </div>`;
   }
 
-  function groupCreateScreenHtml(kind) {
-    const isLink = kind === 'link';
-    const title = isLink ? 'Создать связку' : 'Создать команду';
-    const defaultName = isLink ? 'Моя связка' : 'Моя команда';
-    const hint = isLink
-      ? 'Связка — одна на устройство. Сюда можно собрать свои устройства и общие ключи; команды при этом остаются отдельными.'
-      : 'Команд может быть сколько угодно. Устройство может состоять в своей связке и одновременно в нескольких командах.';
-    const ds = state.deviceStatus;
-    const existingLink = ds && ds.link;
-    if (isLink && existingLink) {
-      return `<div class="group-screen">
-        ${groupScreenHead('Связки', title, 'У этого устройства уже есть связка — она может быть только одна')}
-        <div class="section-open">
-          <p class="body-text">Текущая связка: <strong>«${esc(existingLink.name)}»</strong>.</p>
-          <div class="auth-actions"><button class="btn btn-primary btn-small" type="button" data-action="open-group" data-kind="link" data-team-id="${esc(existingLink.id)}">Открыть связку</button></div>
-        </div>
-      </div>`;
-    }
+  function groupCreateScreenHtml() {
+    const title = 'Создать команду';
+    const defaultName = 'Моя команда';
+    const hint = 'Команд может быть сколько угодно. Устройство может состоять сразу в нескольких командах.';
     return `<div class="group-screen">
-      ${groupScreenHead(isLink ? 'Связки' : 'Команды', title, hint)}
+      ${groupScreenHead('Команды', title, hint)}
       <div class="section-open">
-        <form id="groupCreateForm" class="form-stack group-form" data-kind="${isLink ? 'link' : 'team'}" novalidate>
+        <form id="groupCreateForm" class="form-stack group-form" data-kind="team" novalidate>
           <div class="field-block">
             <label class="field" for="groupNameInput"><span>Название</span></label>
-            <input id="groupNameInput" class="input" type="text" maxlength="40" autocomplete="off" placeholder="${esc(defaultName)}" value="${esc((state.groupDraft && state.groupDraft[kind]) || defaultName)}">
+            <input id="groupNameInput" class="input" type="text" maxlength="40" autocomplete="off" placeholder="${esc(defaultName)}" value="${esc((state.groupDraft && state.groupDraft.team) || defaultName)}">
             <p class="field-hint">От 1 до 40 печатных символов. Потом название можно изменить.</p>
           </div>
           <div class="auth-actions">
-            <button class="btn btn-primary btn-small" type="submit" ${state.groupBusy ? 'disabled' : ''}>${isLink ? 'Создать связку' : 'Создать команду'}</button>
+            <button class="btn btn-primary btn-small" type="submit" ${state.groupBusy ? 'disabled' : ''}>Создать команду</button>
             <button class="btn btn-small" type="button" data-action="nav" data-view="overview">Отмена</button>
           </div>
           <p class="field-hint">Создатель становится владельцем и может передать владение другому основному устройству.</p>
@@ -5314,7 +5855,7 @@ hermes config set model.base_url ""</pre>`;
 
   function groupActivatePromptHtml(group) {
     return `<div class="section-open">
-      <p class="body-text">Группа «${esc(group.name)}» не активна. Активная команда/связка используется ключами, голосованиями и синхронизацией.</p>
+      <p class="body-text">Команда «${esc(group.name)}» не активна. Активная команда используется ключами, голосованиями и синхронизацией.</p>
       <div class="auth-actions"><button class="btn btn-primary btn-small" type="button" data-action="group-activate" data-team-id="${esc(group.id)}" ${state.groupBusy ? 'disabled' : ''}>Сделать активной</button></div>
     </div>`;
   }
@@ -5333,8 +5874,6 @@ hermes config set model.base_url ""</pre>`;
 
   function renderGroupView(view) {
     const target = {
-      'link-create': $('linkCreateContent'),
-      'link': $('linkContent'),
       'team-create': $('teamCreateContent'),
       'team-join': $('teamJoinContent'),
       'team': $('teamContent'),
@@ -5348,11 +5887,11 @@ hermes config set model.base_url ""</pre>`;
     if (title) title.textContent = meta.title;
     if (subtitle) subtitle.textContent = meta.subtitle;
     if (!isApp) {
-      target.innerHTML = appOnlyScreen(meta.title, 'Локальные аккаунты, связки и команды доступны в приложении BYOK Dock.');
+      target.innerHTML = appOnlyScreen(meta.title, 'Локальные аккаунты и команды доступны в приложении BYOK Dock.');
       return;
     }
-    if (view === 'link-create' || view === 'team-create') {
-      target.innerHTML = groupCreateScreenHtml(view === 'link-create' ? 'link' : 'team');
+    if (view === 'team-create') {
+      target.innerHTML = groupCreateScreenHtml();
       return;
     }
     if (view === 'team-join') {
@@ -5365,17 +5904,11 @@ hermes config set model.base_url ""</pre>`;
       return;
     }
     const groups = deviceGroupsList();
-    const wantKind = view === 'link' ? 'link' : 'team';
     let group = currentGroup();
+    if (!group) group = groups.find((g) => g && !isLinkGroup(g)) || null;
     if (!group) {
-      if (view === 'link') group = ds.link || groups.find((g) => g && (g.kind === 'link' || g.label === 'связка')) || null;
-      else group = groups.find((g) => g && g.kind !== 'link' && g.label !== 'связка') || null;
-    }
-    if (!group) {
-      const text = view === 'link' ? 'Связки пока нет. Создайте её — она может быть только одна на устройство.' : 'Выберите команду в левом меню или создайте новую.';
-      const action = view === 'link'
-        ? '<button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="link-create">Создать связку</button>'
-        : '<button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="team-create">Создать команду</button><button class="btn btn-small" type="button" data-action="nav" data-view="team-join">Вступить в команду</button>';
+      const text = 'Выберите команду в левом меню или создайте новую.';
+      const action = '<button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="team-create">Создать команду</button><button class="btn btn-small" type="button" data-action="nav" data-view="team-join">Вступить в команду</button>';
       target.innerHTML = `<div class="group-screen">${groupScreenHead(meta.eyebrow, meta.title, meta.subtitle, action)}<div class="section-open"><p class="body-text">${esc(text)}</p></div></div>`;
       return;
     }
@@ -5402,22 +5935,26 @@ hermes config set model.base_url ""</pre>`;
         </div>`;
     }
     target.innerHTML = `<div class="group-screen">
-      ${groupScreenHead(view === 'link' ? 'Связки' : 'Команды', `${view === 'link' ? 'Связка' : 'Команда'} «${group.name}»`, 'Полноценный раздел: участники, роли, права, ключи, голосования и синхронизация.', headActions)}
+      ${groupScreenHead('Команды', `Команда «${group.name}»`, 'Полноценный раздел: участники, роли, права, ключи, голосования и синхронизация.', headActions)}
       <div class="section-open">${content}</div>
     </div>`;
   }
 
   async function openGroupFromUI(kind, teamId) {
-    if (!teamId) return;
+    if (!teamId || kind === 'link') return;
+    if (!cloudViewAllowed('team')) {
+      navigate(cloudGatePhase() === 'offline' ? 'team' : 'account');
+      return;
+    }
     state.selectedGroupId = teamId;
     state.groupBusy = true;
-    navigate(kind === 'link' ? 'link' : 'team');
+    navigate('team');
     if (!isApp) return;
     try {
       await bridgeCall('team.activate', { teamId });
       state.groupNotice = null;
     } catch (err) {
-      state.groupNotice = err && err.message ? err.message : 'Не удалось открыть группу';
+      state.groupNotice = err && err.message ? err.message : 'Не удалось открыть команду';
       toast(state.groupNotice, 'error');
     }
     state.groupBusy = false;
@@ -5428,6 +5965,7 @@ hermes config set model.base_url ""</pre>`;
 
   async function activateGroupFromUI(teamId) {
     if (!teamId || state.groupBusy) return;
+    if (cloudGatePhase() !== 'online') return;
     state.groupBusy = true;
     renderGroupView(state.view);
     try {
@@ -5444,13 +5982,11 @@ hermes config set model.base_url ""</pre>`;
 
   async function handleGroupCreateSubmit(event) {
     event.preventDefault();
-    const form = event.target;
-    const kind = form && form.dataset ? form.dataset.kind : 'team';
     const nameEl = $('groupNameInput');
     const raw = String(nameEl ? nameEl.value : '').trim();
-    const name = raw || (kind === 'link' ? 'Моя связка' : 'Моя команда');
+    const name = raw || 'Моя команда';
     if (!state.groupDraft) state.groupDraft = {};
-    state.groupDraft[kind] = raw;
+    state.groupDraft.team = raw;
     if (name.length < 1 || name.length > 40) {
       toast('Название: 1–40 символов', 'error');
       if (nameEl) nameEl.focus();
@@ -5459,17 +5995,17 @@ hermes config set model.base_url ""</pre>`;
     state.groupBusy = true;
     renderGroupView(state.view);
     try {
-      const reply = await bridgeCall('team.create', { label: kind === 'link' ? 'связка' : 'команда', name });
+      const reply = await bridgeCall('team.create', { label: 'команда', name });
       const created = reply && reply.team ? reply.team : null;
-      if (state.groupDraft) delete state.groupDraft[kind];
+      if (state.groupDraft) delete state.groupDraft.team;
       state.selectedGroupId = created ? created.id : null;
-      toast(kind === 'link' ? 'Связка создана' : 'Команда создана', 'success');
+      toast('Команда создана', 'success');
       state.groupBusy = false;
       await refreshDeviceStatus({ force: true });
-      navigate(kind === 'link' ? 'link' : 'team');
+      navigate('team');
     } catch (err) {
       state.groupBusy = false;
-      toast(err && err.message ? err.message : 'Не удалось создать группу', 'error');
+      toast(err && err.message ? err.message : 'Не удалось создать команду', 'error');
       renderGroupView(state.view);
     }
   }
@@ -5502,6 +6038,21 @@ hermes config set model.base_url ""</pre>`;
   /* Устройства и команда (v0.9.0, LAN-MVP)                             */
   /* ------------------------------------------------------------------ */
 
+  async function migrateActiveLinkGroup(status) {
+    if (!status || status.activeKind !== 'link') return status;
+    const teams = (Array.isArray(status.teams) ? status.teams : [])
+      .filter((team) => team && team.id && !isLinkGroup(team)
+        && (Array.isArray(team.members) ? team.members.some((member) => member && member.isLocal && !member.revoked) : true));
+    if (!teams.length) return status;
+    try {
+      await bridgeCall('team.activate', { teamId: teams[0].id });
+      const next = await bridgeCall('device.status');
+      return next && typeof next === 'object' ? next : status;
+    } catch {
+      return status;
+    }
+  }
+
   async function refreshDeviceStatus({ force = false } = {}) {
     if (!isApp) return null;
     const before = JSON.stringify([state.deviceStatus, state.deviceStatusError]);
@@ -5512,6 +6063,7 @@ hermes config set model.base_url ""</pre>`;
     } catch (err) {
       error = err && err.message ? err.message : 'Модуль устройств недоступен.';
     }
+    if (next) next = await migrateActiveLinkGroup(next);
     if (next) {
       state.deviceStatus = next;
       state.deviceStatusError = null;
@@ -5519,6 +6071,12 @@ hermes config set model.base_url ""</pre>`;
         state.selectedGroupId = null;
       }
       renderSidebarGroups();
+      if (next.activeKind === 'link' && state.view !== 'overview') {
+        const current = state.view;
+        setTimeout(() => {
+          if (state.view === current && state.view !== 'overview') navigate('overview');
+        }, 0);
+      }
     } else {
       state.deviceStatusError = error;
       renderSidebarGroups();
@@ -5532,7 +6090,9 @@ hermes config set model.base_url ""</pre>`;
         if (force || !typing) renderSettings();
       } else if (state.view === 'overview') {
         renderOverview();
-      } else if (['link-create', 'link', 'team-create', 'team-join', 'team'].includes(state.view)) {
+      } else if (state.view === 'api-keys') {
+        if (force || !typing) renderApiKeys();
+      } else if (['team-create', 'team-join', 'team'].includes(state.view)) {
         if (force || !typing) renderGroupView(state.view);
       }
     }
@@ -5587,7 +6147,7 @@ hermes config set model.base_url ""</pre>`;
     const teamForm = team
       ? `<form id="teamRenameForm" class="inline-form device-team-form" data-team-id="${esc(team.id)}" novalidate>
           <div class="field-block">
-            <label class="field" for="teamRenameInput"><span>Название (${esc(team.label)})</span></label>
+            <label class="field" for="teamRenameInput"><span>Название команды</span></label>
             <input id="teamRenameInput" class="input" type="text" maxlength="40" autocomplete="off" value="${esc(team.name)}">
           </div>
           <button class="btn btn-small" type="submit">Переименовать</button>
@@ -5595,19 +6155,12 @@ hermes config set model.base_url ""</pre>`;
       : `<form id="teamCreateForm" class="form-stack device-team-form" novalidate>
           <div class="device-form-row">
             <div class="field-block">
-              <label class="field" for="teamLabelSelect"><span>Что создать</span></label>
-              <select id="teamLabelSelect" class="select">
-                <option value="команда" ${draft.label !== 'связка' ? 'selected' : ''}>команду — можно несколько</option>
-                <option value="связка" ${draft.label === 'связка' ? 'selected' : ''}>связку — одна на устройство</option>
-              </select>
-            </div>
-            <div class="field-block">
               <label class="field" for="teamNameInput"><span>Название</span></label>
               <input id="teamNameInput" class="input" type="text" maxlength="40" autocomplete="off" placeholder="Моя команда" value="${esc(draft.name || '')}">
             </div>
-            <button class="btn btn-primary btn-small" type="submit">Создать</button>
+            <button class="btn btn-primary btn-small" type="submit">Создать команду</button>
           </div>
-          <p class="field-hint">Название — от 1 до 40 символов. Одна связка на устройство; команд может быть сколько угодно. Создатель становится владельцем.</p>
+          <p class="field-hint">Название — от 1 до 40 символов. Команд может быть сколько угодно. Создатель становится владельцем.</p>
         </form>`;
     return `<div class="card card-pad">
       <div class="card-head"><h3>Это устройство</h3><span class="badge">${esc(device.platformLabel || device.platform || '—')}</span></div>
@@ -5627,11 +6180,11 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.21.1')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.22.0')}</dd></div>
       </dl>
       ${team
-        ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
-        : `<p class="card-text">Команда ещё не создана. Создайте связку/команду, затем включите управление на другом устройстве и спарьте его.</p>${teamForm}`}
+        ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">команда</span> <code>${esc(team.id)}</code></div>${teamForm}`
+        : `<p class="card-text">Команда ещё не создана. Создайте команду, затем включите управление на другом устройстве и спарьте его.</p>${teamForm}`}
     </div>`;
   }
 
@@ -5794,11 +6347,11 @@ hermes config set model.base_url ""</pre>`;
     if (!team) {
       return `<div class="card card-pad">
         <div class="card-head"><h3>Команда</h3><span class="badge">участники</span></div>
-        <p class="card-text">Создайте связку или команду в карточке «Это устройство». Затем спарьте второе устройство — оно появится здесь с ролью и правами.</p>
+        <p class="card-text">Создайте команду в карточке «Это устройство». Затем спарьте второе устройство — оно появится здесь с ролью и правами.</p>
       </div>`;
     }
     return `<div class="card card-pad">
-      <div class="card-head"><h3>${team.label === 'связка' ? 'Связка' : 'Команда'}: ${esc(team.name)}</h3><span class="badge">${esc(team.label)} · ${team.members.filter((m) => !m.revoked).length} активн.</span></div>
+      <div class="card-head"><h3>Команда: ${esc(team.name)}</h3><span class="badge">команда · ${team.members.filter((m) => !m.revoked).length} активн.</span></div>
       <p class="card-text">Роли: владелец, основное, участник. Владелец выдаёт и забирает любые права, может повысить участника выше основного и передать владение другому основному устройству.</p>
       <div class="team-list">${team.members.map((member) => teamMemberRowHtml(member, team, caps)).join('')}</div>
       <p class="field-hint">Участник по умолчанию не видит изначальные ключи, не управляет сервером и не голосует.</p>
@@ -5871,7 +6424,7 @@ hermes config set model.base_url ""</pre>`;
     if (!team) {
       return `<div class="card card-pad">
         <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные в команде</span></div>
-        <p class="card-text">Создайте команду, чтобы выпускать командные и личные в команде BYOK-ключи. Личный ключ создаётся при вступлении устройства; обязательность можно отключить для команды или выбранных участников. Полностью личный ключ вне команды — в разделе «Аккаунт».</p>
+        <p class="card-text">Создайте команду, чтобы выпускать командные и личные в команде BYOK-ключи. Личный ключ создаётся при вступлении устройства; обязательность можно отключить для команды или выбранных участников. Полностью личный ключ вне команды — в разделе «API-ключи».</p>
       </div>`;
     }
     const personal = keys.personal || {};
@@ -5889,19 +6442,30 @@ hermes config set model.base_url ""</pre>`;
     ].filter(Boolean).join('');
     const rows = records.length
       ? records.map((record) => {
-        const typeLabel = record.type === 'team' ? 'командный' : 'личный в команде';
+        const isTeamKey = record.type === 'team';
+        const typeLabel = isTeamKey ? 'ОБЩЕ-КОМАНДНЫЙ' : 'ЛИЧНЫЙ-КОМАНДНЫЙ';
+        const typeBadgeClass = isTeamKey ? 'key-type-badge--team' : 'key-type-badge--personal-team';
         const target = record.type === 'personal'
           ? (record.deviceName || record.deviceId || '—')
           : 'все устройства команды';
         const owner = record.isLocal ? ' · это устройство' : '';
-        return `<div class="key-row ${record.revoked ? 'is-revoked' : ''}">
+        const canRevokePersonal = !isTeamKey && (record.isLocal || caps.canManageKeys === true);
+        const actionHtml = record.revoked
+          ? ''
+          : (isTeamKey
+            ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="vote-request" data-kind="byok" data-key-id="${esc(record.id)}" data-key-label="${esc(record.label)}" ${busy}>Удалить (голосование)</button>`
+            : (canRevokePersonal
+              ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="keys-personal-team-revoke" data-key-id="${esc(record.id)}" data-team-id="${esc(record.teamId || team.id)}" ${busy}>Отозвать</button>`
+              : ''));
+        const rowClass = isTeamKey ? 'api-key-row--team' : 'api-key-row--personal-team';
+        return `<div class="key-row api-key-row ${rowClass} ${record.revoked ? 'is-revoked' : ''}" data-key-type="${isTeamKey ? 'team' : 'personal'}">
           <div class="key-info">
             <strong>${esc(record.label)}</strong>
-            <span class="badge">${esc(typeLabel)}</span>
+            <span class="badge key-type-badge ${typeBadgeClass}">${esc(typeLabel)}</span>
             ${record.revoked ? '<span class="badge badge--prune">отозван</span>' : ''}
-            <div class="member-meta"><code>${esc(record.id)}</code> · ${esc(target)}${esc(owner)} · ${esc(record.createdByName || '—')} · ${esc(formatVoteTime(record.createdAt))}</div>
+            <div class="member-meta"><code>…${esc(String(record.id || '').slice(-4))}</code> · ${esc(target)}${esc(owner)} · ${esc(record.createdByName || '—')} · ${esc(formatVoteTime(record.createdAt))}</div>
           </div>
-          ${record.revoked ? '' : `<button class="btn btn-danger-ghost btn-small" type="button" data-action="vote-request" data-kind="byok" data-key-id="${esc(record.id)}" data-key-label="${esc(record.label)}" ${busy}>Удалить (голосование)</button>`}
+          ${actionHtml ? `<div class="key-row-actions">${actionHtml}</div>` : ''}
         </div>`;
       }).join('')
       : '<p class="field-hint">BYOK-ключей пока нет. Создайте командный ключ или личный ключ для устройства.</p>';
@@ -5944,7 +6508,7 @@ hermes config set model.base_url ""</pre>`;
       : `<p class="field-hint">Обязательность личного ключа: ${settings.personalRequired ? 'включена' : 'отключена для команды'}${(settings.personalOptionalFor || []).length ? ` · исключения: ${esc((settings.personalOptionalFor || []).length)}` : ''}.</p>`;
     return `<div class="card card-pad">
       <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные в команде</span></div>
-      <p class="card-text">Командных и личных в команде BYOK-ключей может быть сколько угодно. Личный ключ создаётся при вступлении, его можно заменить или задать свой — в каждой команде он свой. Значение нового ключа показывается один раз и не хранится на диске. Полностью личный ключ вне команды — в разделе «Аккаунт».</p>
+      <p class="card-text">Командных и личных в команде BYOK-ключей может быть сколько угодно. Личный ключ создаётся при вступлении, его можно заменить или задать свой — в каждой команде он свой. Значение нового ключа показывается один раз и не хранится на диске. Полностью личный ключ вне команды — в разделе «API-ключи».</p>
       <div class="key-personal">
         <p class="card-text"><strong>Мой личный ключ в этой команде:</strong> ${personalStatus}</p>
         ${personalButtons ? `<div class="auth-actions">${personalButtons}</div>` : ''}
@@ -5964,7 +6528,7 @@ hermes config set model.base_url ""</pre>`;
       ${teamForm}
       ${forForm}
       ${settingsBlock}
-      <p class="field-hint">Удаление BYOK-ключа, как и изначального ключа, возможно только через голосование устройств команды. Лимиты на командный ключ и личный ключ в команде задаются в разделе «Аналитика»; на изначальные ключи и полностью личный ключ вне команды лимитов нет.</p>
+      <p class="field-hint">Удаление командного BYOK-ключа, как и изначального ключа, возможно только через голосование устройств команды. Личный ключ в команде можно отозвать. Лимиты на командный ключ и личный ключ в команде задаются в разделе «Аналитика»; на изначальные ключи и полностью личный ключ вне команды лимитов нет.</p>
     </div>`;
   }
 
@@ -6271,12 +6835,8 @@ hermes config set model.base_url ""</pre>`;
 
   function linkSummaryText(ds) {
     const groups = deviceGroupsList();
-    const link = ds && ds.link ? ds.link : groups.find((g) => g && (g.kind === 'link' || g.label === 'связка'));
-    const teams = groups.filter((g) => g && g.kind !== 'link' && g.label !== 'связка');
-    const parts = [];
-    parts.push(link ? `связка «${link.name}»` : 'связки нет');
-    parts.push(teams.length ? `${teams.length} ${plural(teams.length, 'команда', 'команды', 'команд')}` : 'команд нет');
-    return parts.join(' · ');
+    const teams = groups.filter((g) => g && !isLinkGroup(g));
+    return teams.length ? `${teams.length} ${plural(teams.length, 'команда', 'команды', 'команд')}` : 'команд нет';
   }
 
   function localAccountText(ds) {
@@ -6301,11 +6861,11 @@ hermes config set model.base_url ""</pre>`;
     }
     const team = ds.team;
     return `<div class="card card-pad device-overview-card">
-      <div class="card-head"><h3>Устройства и команда</h3><span class="badge">${team ? esc(team.label) : 'вне команды'}</span></div>
+      <div class="card-head"><h3>Устройства и команда</h3><span class="badge">${team ? 'команда' : 'вне команды'}</span></div>
       <dl class="meta-list">
         <div><dt>Устройство</dt><dd>${esc(ds.device.name)} · ${esc(team ? roleDisplayLabel(ds.device.role, ds.device.roleLabel) : 'команда не создана')}</dd></div>
         <div><dt>Активная группа</dt><dd>${team ? `${esc(team.name)} · ${team.members.filter((m) => !m.revoked).length} активн.` : '—'}</dd></div>
-        <div><dt>Связка и команды</dt><dd>${esc(linkSummaryText(ds))}</dd></div>
+        <div><dt>Команды</dt><dd>${esc(linkSummaryText(ds))}</dd></div>
         <div><dt>Локальный аккаунт</dt><dd>${esc(localAccountText(ds))}</dd></div>
       </dl>
       <div class="auth-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="settings">Открыть настройки устройств</button></div>
@@ -6366,9 +6926,8 @@ hermes config set model.base_url ""</pre>`;
 
   async function handleTeamCreateSubmit(event) {
     event.preventDefault();
-    const labelEl = $('teamLabelSelect');
     const nameEl = $('teamNameInput');
-    const payload = { label: labelEl ? labelEl.value : 'команда' };
+    const payload = { label: 'команда' };
     const name = String(nameEl ? nameEl.value : '').trim();
     if (name && name.length > 40) {
       toast('Название: 1–40 символов', 'error');
@@ -6380,7 +6939,7 @@ hermes config set model.base_url ""</pre>`;
     try {
       await bridgeCall('team.create', payload);
       state.teamDraft = null;
-      toast(payload.label === 'связка' ? 'Связка создана. Теперь спарьте второе устройство.' : 'Команда создана. Теперь спарьте второе устройство.', 'success');
+      toast('Команда создана. Теперь спарьте второе устройство.', 'success');
     } catch (err) {
       toast(err && err.message ? err.message : 'Не удалось создать команду', 'error');
     }
@@ -6509,7 +7068,8 @@ hermes config set model.base_url ""</pre>`;
     }
     state.deviceBusy.keys = false;
     await refreshDeviceStatus({ force: true });
-    if (state.view === 'team' || state.view === 'link') renderGroupView(state.view);
+    if (state.view === 'team') renderGroupView(state.view);
+    else if (state.view === 'api-keys') renderApiKeys();
     else if (state.view === 'settings') renderSettings();
   }
 
@@ -6530,19 +7090,23 @@ hermes config set model.base_url ""</pre>`;
         }
         state.deviceBusy.keys = false;
         await refreshDeviceStatus({ force: true });
-        if (state.view === 'team' || state.view === 'link') renderGroupView(state.view);
+        if (state.view === 'team') renderGroupView(state.view);
+        else if (state.view === 'api-keys') renderApiKeys();
         else if (state.view === 'settings') renderSettings();
       },
     });
   }
 
-  async function createOutsideKeyFromUI() {
-    if (state.deviceBusy.keys) return;
+  async function createOutsideKeyFromUI(label = '') {
+    if (state.deviceBusy.keys) return null;
+    const cleanLabel = String(label || '').trim();
     state.deviceBusy.keys = true;
+    if (state.view === 'api-keys') renderApiKeys();
+    let reply = null;
     try {
-      const reply = await bridgeCall('keys.outside.create', { label: 'Личный ключ вне команды' });
+      reply = await bridgeCall('keys.outside.create', { label: cleanLabel || 'Личный ключ вне команды' });
       if (reply && reply.secretKey) {
-        showSecretOnce({ keyId: reply.key ? reply.key.id : null, secretKey: reply.secretKey, label: reply.key ? reply.key.label : 'Личный ключ вне команды' });
+        showSecretOnce({ keyId: reply.key ? reply.key.id : null, secretKey: reply.secretKey, label: reply.key ? reply.key.label : (cleanLabel || 'Личный ключ вне команды') });
       }
       toast('Личный ключ вне команды создан', 'success');
     } catch (err) {
@@ -6550,7 +7114,32 @@ hermes config set model.base_url ""</pre>`;
     }
     state.deviceBusy.keys = false;
     await refreshDeviceStatus({ force: true });
-    renderAccount();
+    if (state.view === 'api-keys') renderApiKeys();
+    else if (state.view === 'account') renderAccount();
+    return reply;
+  }
+
+  async function revokeOutsideKeyFromUI(keyId) {
+    if (!keyId || state.deviceBusy.keys) return;
+    openConfirm({
+      title: 'Отозвать личный ключ?',
+      bodyHtml: `<p>Личный ключ <code>…${esc(keyIdTail(keyId))}</code> перестанет работать для всех клиентов и устройств. Это действие нельзя отменить.</p>`,
+      confirmLabel: 'Отозвать',
+      danger: true,
+      onConfirm: async () => {
+        state.deviceBusy.keys = true;
+        try {
+          await bridgeCall('keys.outside.revoke', { keyId });
+          toast('Личный ключ отозван', 'success');
+        } catch (err) {
+          toast(err && err.message ? err.message : 'Не удалось отозвать личный ключ', 'error');
+        }
+        state.deviceBusy.keys = false;
+        await refreshDeviceStatus({ force: true });
+        if (state.view === 'api-keys') renderApiKeys();
+        else if (state.view === 'account') renderAccount();
+      },
+    });
   }
 
   async function revealOutsideKeyFromUI(keyId) {
@@ -6560,6 +7149,22 @@ hermes config set model.base_url ""</pre>`;
     } catch (err) {
       toast(err && err.message ? err.message : 'Ключ уже недоступен для показа', 'error');
     }
+  }
+
+  async function handleKeysOutsideCreateSubmit(event) {
+    event.preventDefault();
+    if (state.deviceBusy.keys) return;
+    const input = $('keysOutsideCreateLabel');
+    const label = String(input ? input.value : '').trim();
+    if (!label) {
+      toast('Укажите название личного ключа', 'error');
+      if (input) input.focus();
+      return;
+    }
+    const draft = apiKeysDraft();
+    draft.outsideLabel = '';
+    await createOutsideKeyFromUI(label);
+    if (state.view === 'api-keys') renderApiKeys();
   }
 
   async function handleKeysOutsideSubmit(event) {
@@ -6587,7 +7192,8 @@ hermes config set model.base_url ""</pre>`;
     }
     state.deviceBusy.keys = false;
     await refreshDeviceStatus({ force: true });
-    renderAccount();
+    if (state.view === 'api-keys') renderApiKeys();
+    else if (state.view === 'account') renderAccount();
   }
 
   /* v0.9.0: действия BYOK-ключей, голосования и синхронизации */
@@ -6618,8 +7224,10 @@ hermes config set model.base_url ""</pre>`;
   }
 
   async function createKeyFromUI(payload) {
+    if (state.deviceBusy.keys) return null;
     state.deviceBusy.keys = true;
     if (state.view === 'settings') renderSettings();
+    else if (state.view === 'api-keys') renderApiKeys();
     let reply = null;
     try {
       reply = await bridgeCall('keys.create', payload);
@@ -6632,6 +7240,7 @@ hermes config set model.base_url ""</pre>`;
     }
     state.deviceBusy.keys = false;
     await refreshDeviceStatus({ force: true });
+    if (state.view === 'api-keys') renderApiKeys();
     return reply;
   }
 
@@ -6639,8 +7248,82 @@ hermes config set model.base_url ""</pre>`;
     event.preventDefault();
     const input = $('keysTeamLabel');
     const label = String(input ? input.value : '').trim();
-    const reply = await createKeyFromUI({ type: 'team', label: label || null });
+    const teamId = state.deviceStatus && state.deviceStatus.team && state.deviceStatus.team.kind !== 'link'
+      ? state.deviceStatus.team.id
+      : null;
+    const payload = { type: 'team', label: label || null };
+    if (teamId) payload.teamId = teamId;
+    const reply = await createKeyFromUI(payload);
     if (reply && label) state.keyDraft = { label: '' };
+  }
+
+  async function handleKeysTeamCreateSubmit(event) {
+    event.preventDefault();
+    if (state.deviceBusy.keys) return;
+    const teamEl = $('keysTeamCreateTeam');
+    const labelEl = $('keysTeamCreateLabel');
+    const teamId = String(teamEl ? teamEl.value : '').trim();
+    const label = String(labelEl ? labelEl.value : '').trim();
+    if (!teamId) {
+      toast('Сначала создайте команду', 'error');
+      return;
+    }
+    if (!label) {
+      toast('Укажите название командного ключа', 'error');
+      if (labelEl) labelEl.focus();
+      return;
+    }
+    const draft = apiKeysDraft();
+    draft.teamLabel = '';
+    draft.teamId = teamId;
+    await createKeyFromUI({ type: 'team', label, teamId });
+    if (state.view === 'api-keys') renderApiKeys();
+  }
+
+  async function handleKeysPersonalTeamCreateSubmit(event) {
+    event.preventDefault();
+    if (state.deviceBusy.keys) return;
+    const teamEl = $('keysPersonalTeamCreateTeam');
+    const labelEl = $('keysPersonalTeamCreateLabel');
+    const teamId = String(teamEl ? teamEl.value : '').trim();
+    const label = String(labelEl ? labelEl.value : '').trim();
+    if (!teamId) {
+      toast('Сначала создайте команду', 'error');
+      return;
+    }
+    if (!label) {
+      toast('Укажите название личного ключа в команде', 'error');
+      if (labelEl) labelEl.focus();
+      return;
+    }
+    const draft = apiKeysDraft();
+    draft.personalLabel = '';
+    draft.personalTeamId = teamId;
+    await createKeyFromUI({ type: 'personal', label, teamId });
+    if (state.view === 'api-keys') renderApiKeys();
+  }
+
+  async function revokePersonalTeamKeyFromUI(keyId, teamId) {
+    if (!keyId || state.deviceBusy.keys) return;
+    openConfirm({
+      title: 'Отозвать личный ключ в команде?',
+      bodyHtml: `<p>Личный ключ <code>…${esc(keyIdTail(keyId))}</code> перестанет работать в команде. Командные ключи отзываются только голосованием.</p>`,
+      confirmLabel: 'Отозвать',
+      danger: true,
+      onConfirm: async () => {
+        state.deviceBusy.keys = true;
+        try {
+          await bridgeCall('keys.personal.revoke', { keyId, teamId: teamId || null });
+          toast('Личный ключ в команде отозван', 'success');
+        } catch (err) {
+          toast(err && err.message ? err.message : 'Не удалось отозвать личный ключ', 'error');
+        }
+        state.deviceBusy.keys = false;
+        await refreshDeviceStatus({ force: true });
+        if (state.view === 'api-keys') renderApiKeys();
+        else if (state.view === 'team') renderGroupView(state.view);
+      },
+    });
   }
 
   async function handleKeysPersonalSubmit(event) {
@@ -6680,7 +7363,12 @@ hermes config set model.base_url ""</pre>`;
       return;
     }
     const label = String(labelEl ? labelEl.value : '').trim();
-    await createKeyFromUI({ type: 'personal', deviceId, label: label || null });
+    const teamId = state.deviceStatus && state.deviceStatus.team && state.deviceStatus.team.kind !== 'link'
+      ? state.deviceStatus.team.id
+      : null;
+    const payload = { type: 'personal', deviceId, label: label || null };
+    if (teamId) payload.teamId = teamId;
+    await createKeyFromUI(payload);
   }
 
   async function handleVoteSettingsSubmit(event) {
@@ -6749,7 +7437,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.21.1')}
+          ${localityCardHtml('0.22.0')}
         </div>
       </div>`;
       return;
@@ -6758,7 +7446,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.21.1';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.22.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -7137,11 +7825,6 @@ hermes config set model.base_url ""</pre>`;
       askDeleteProvider(actionEl.dataset.alias || '');
     } else if (action === 'copy-text') {
       copyText(actionEl.dataset.copy || '', 'Скопировано');
-    } else if (action === 'copy-hub-key') {
-      copyText(state.key || '', 'Ключ хаба скопирован');
-    } else if (action === 'toggle-hub-key') {
-      state.hubKeyRevealed = !state.hubKeyRevealed;
-      updateHubKeyDisplay();
     } else if (action === 'refresh-preview') {
       refreshHermesPreview();
     } else if (action === 'sync-hermes') {
@@ -7230,11 +7913,26 @@ hermes config set model.base_url ""</pre>`;
     } else if (action === 'keys-reveal') {
       revealKeyFromUI(actionEl.dataset.keyId || null);
     } else if (action === 'keys-create-self') {
-      createKeyFromUI({ type: 'personal', label: 'Мой личный ключ' });
+      const teamId = state.deviceStatus && state.deviceStatus.team && state.deviceStatus.team.kind !== 'link'
+        ? state.deviceStatus.team.id
+        : null;
+      const payload = { type: 'personal', label: 'Мой личный ключ' };
+      if (teamId) payload.teamId = teamId;
+      createKeyFromUI(payload);
+    } else if (action === 'keys-tab') {
+      const tab = actionEl.dataset.tab || 'personal';
+      if (KEYS_TABS.some((item) => item.id === tab)) {
+        state.apiKeysTab = tab;
+        renderApiKeys();
+      }
+    } else if (action === 'keys-outside-revoke') {
+      revokeOutsideKeyFromUI(actionEl.dataset.keyId || '');
+    } else if (action === 'keys-personal-team-revoke') {
+      revokePersonalTeamKeyFromUI(actionEl.dataset.keyId || '', actionEl.dataset.teamId || null);
     } else if (action === 'team-group-delete') {
       deleteTeamGroupConfirm(actionEl.dataset.groupId || '', actionEl.dataset.groupName || '');
     } else if (action === 'keys-outside-create') {
-      createOutsideKeyFromUI();
+      createOutsideKeyFromUI(apiKeysDraft().outsideLabel || '');
     } else if (action === 'keys-outside-reveal') {
       revealOutsideKeyFromUI(actionEl.dataset.keyId || null);
     } else if (action === 'keys-receive') {
@@ -7272,6 +7970,8 @@ hermes config set model.base_url ""</pre>`;
       copyText(state.secretOnce && state.secretOnce.secretKey ? state.secretOnce.secretKey : '', 'BYOK-ключ скопирован');
     } else if (action === 'account-refresh') {
       loadView('account');
+    } else if (action === 'cloud-retry') {
+      retryCloudConnection();
     } else if (action === 'account-logout') {
       accountLogout();
     } else if (action === 'account-bind') {
@@ -7305,7 +8005,13 @@ hermes config set model.base_url ""</pre>`;
       copyText((state.cloudRecoveryCodes || []).join('\n'), 'Коды восстановления скопированы');
     } else if (action === 'cloud-dismiss-recovery') {
       state.cloudRecoveryCodes = [];
-      renderAccount();
+      if (state.view === 'overview') {
+        renderOverview();
+      } else if (state.view === 'account' && cloudGatePhase() === 'online') {
+        navigate('overview', { updateHash: true, silent: true });
+      } else {
+        renderAccount();
+      }
     } else if (action === 'modal-cancel') {
       closeModal();
     } else if (action === 'modal-confirm') {
@@ -7346,7 +8052,10 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'keysPersonalForm') handleKeysPersonalSubmit(event);
       else if (form.id === 'keysPersonalForForm') handleKeysPersonalForSubmit(event);
       else if (form.id === 'teamGroupForm') handleTeamGroupSubmit(event);
+      else if (form.id === 'keysOutsideCreateForm') handleKeysOutsideCreateSubmit(event);
       else if (form.id === 'keysOutsideSetForm') handleKeysOutsideSubmit(event);
+      else if (form.id === 'keysTeamCreateForm') handleKeysTeamCreateSubmit(event);
+      else if (form.id === 'keysPersonalTeamCreateForm') handleKeysPersonalTeamCreateSubmit(event);
       else if (form.id === 'voteSettingsForm') handleVoteSettingsSubmit(event);
       else if (form.id === 'voteStartForm') { event.preventDefault(); handleModalConfirm(); }
       else if (form.id === 'analyticsLimitForm') handleAnalyticsLimitSubmit(event);
@@ -7431,10 +8140,10 @@ hermes config set model.base_url ""</pre>`;
         if (block) block.hidden = target.value !== 'datetime';
         return;
       }
-      if (target.id === 'teamLabelSelect') {
-        const draft = teamDraftValue();
-        draft.label = target.value;
-        state.teamDraft = draft;
+      if (target.id === 'keysTeamCreateTeam' || target.id === 'keysPersonalTeamCreateTeam') {
+        const draft = apiKeysDraft();
+        if (target.id === 'keysTeamCreateTeam') draft.teamId = target.value;
+        else draft.personalTeamId = target.value;
         return;
       }
       if (target.id === 'pairRoleSelect') {
@@ -7466,11 +8175,17 @@ hermes config set model.base_url ""</pre>`;
         state.deviceNameDraft = target.value;
         return;
       }
-      if (target.id === 'teamNameInput' || target.id === 'teamLabelSelect') {
+      if (target.id === 'teamNameInput') {
         const draft = teamDraftValue();
-        if (target.id === 'teamNameInput') draft.name = target.value;
-        else draft.label = target.value;
+        draft.name = target.value;
         state.teamDraft = draft;
+        return;
+      }
+      if (target.id === 'keysOutsideCreateLabel' || target.id === 'keysTeamCreateLabel' || target.id === 'keysPersonalTeamCreateLabel') {
+        const draft = apiKeysDraft();
+        if (target.id === 'keysOutsideCreateLabel') draft.outsideLabel = target.value || '';
+        else if (target.id === 'keysTeamCreateLabel') draft.teamLabel = target.value || '';
+        else draft.personalLabel = target.value || '';
         return;
       }
       if (['pairHostInput', 'pairPortInput', 'pairCodeInput', 'pairRoleSelect'].includes(target.id)) {
@@ -7521,32 +8236,50 @@ hermes config set model.base_url ""</pre>`;
     });
   }
 
+  async function finishCloudBoot() {
+    await refreshCloudSession({ silent: true });
+    state.cloudBootPending = false;
+    const phase = applyCloudGate();
+    let target = state.bootTargetView || viewFromHash() || 'overview';
+    if (phase === 'online') {
+      if (!Object.prototype.hasOwnProperty.call(VIEW_META, target)) target = 'overview';
+    } else if (phase === 'offline') {
+      if (!Object.prototype.hasOwnProperty.call(VIEW_META, target)) target = 'account';
+    } else {
+      target = 'account';
+    }
+    state.bootTargetView = null;
+    navigate(target, { updateHash: phase === 'logged-out', silent: true });
+  }
+
   function boot() {
     bindEvents();
     applyAppearance();
     applyNavGroupState();
+    const stored = sessionGet(SESSION_KEY);
+    state.key = stored || null;
+    state.cloudBootPending = true;
+    state.bootTargetView = viewFromHash();
     showAppShell();
+    applyCloudGate();
     renderSidebarGroups();
     window.__byokStatusChanged = function () {
       if (isApp) refreshAppStatus();
     };
-    const stored = sessionGet(SESSION_KEY);
-    state.key = stored || null;
     updateSidebarKey();
+    updateChrome();
+    navigate('account', { updateHash: false, silent: true });
 
     if (isApp) {
       document.documentElement.dataset.app = '1';
-      updateChrome();
-      navigate(viewFromHash(), { updateHash: false });
       refreshAppStatus({ force: true });
       startStatusPolling();
       startDevicePolling();
       refreshDeviceStatus();
-      loadCloudQuiet();
+      finishCloudBoot();
       return;
     }
 
-    updateChrome();
     if (stored) {
       state.loggingIn = true;
       checkKey(stored)
@@ -7555,8 +8288,6 @@ hermes config set model.base_url ""</pre>`;
           state.summary = data.summary;
           state.health = data.health;
           updateChrome();
-          navigate(viewFromHash(), { updateHash: false });
-          loadCloudQuiet();
         })
         .catch((err) => {
           state.loggingIn = false;
@@ -7566,11 +8297,13 @@ hermes config set model.base_url ""</pre>`;
           }
           updateSidebarKey();
           updateChrome();
-          navigate(viewFromHash(), { updateHash: false });
           if (err && err.status !== 401) toast(err.message || 'Не удалось проверить ключ.', 'error');
+        })
+        .finally(() => {
+          finishCloudBoot();
         });
     } else {
-      navigate(viewFromHash(), { updateHash: false });
+      finishCloudBoot();
     }
   }
 

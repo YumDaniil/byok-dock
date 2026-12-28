@@ -53,6 +53,7 @@ export class NativeBridge {
     publicDir,
     settingsStore,
     credentials,
+    masterKeyStore = null,
     baseEnv = process.env,
     spawnImpl = undefined,
     fetchImpl = globalThis.fetch,
@@ -65,6 +66,7 @@ export class NativeBridge {
     this.publicDir = publicDir;
     this.settingsStore = settingsStore;
     this.credentials = credentials;
+    this.masterKeyStore = masterKeyStore;
     this.baseEnv = baseEnv;
     this.fetchImpl = fetchImpl;
     this.openExternal = openExternal;
@@ -76,6 +78,7 @@ export class NativeBridge {
       scriptPath,
       settingsStore,
       credentials,
+      masterKeyStore,
       baseEnv,
       spawnImpl,
       fetchImpl,
@@ -141,12 +144,15 @@ export class NativeBridge {
 
   /** Первый запуск: создать config.json и vault.enc, показать ключ хаба один раз. */
   async createVault({ password, passwordConfirm } = {}) {
-    if (typeof password !== 'string' || !password) throw new BridgeError('Введите пароль хранилища.');
-    if (password.length < 8) throw new BridgeError('Пароль хранилища должен быть не короче 8 символов.');
-    if (password.length > MAX_PASSWORD_LENGTH) throw new BridgeError('Слишком длинный пароль.');
-    if (/[\r\n\x00]/.test(password)) throw new BridgeError('Пароль не может содержать перевод строки.');
-    if (passwordConfirm !== undefined && passwordConfirm !== null && password !== passwordConfirm) {
-      throw new BridgeError('Пароли не совпадают.');
+    const autoMode = Boolean(this.masterKeyStore);
+    if (!autoMode) {
+      if (typeof password !== 'string' || !password) throw new BridgeError('Введите пароль хранилища.');
+      if (password.length < 8) throw new BridgeError('Пароль хранилища должен быть не короче 8 символов.');
+      if (password.length > MAX_PASSWORD_LENGTH) throw new BridgeError('Слишком длинный пароль.');
+      if (/[\r\n\x00]/.test(password)) throw new BridgeError('Пароль не может содержать перевод строки.');
+      if (passwordConfirm !== undefined && passwordConfirm !== null && password !== passwordConfirm) {
+        throw new BridgeError('Пароли не совпадают.');
+      }
     }
     const files = this._vaultFiles();
     if (files.configExists || files.vaultExists) {
@@ -155,6 +161,7 @@ export class NativeBridge {
     let configMod;
     let vaultMod;
     let authMod;
+    let vaultAutoMod;
     try {
       const modUrl = (name) => pathToFileURL(path.join(this.appDir, 'src', name)).href;
       [configMod, vaultMod, authMod] = await Promise.all([
@@ -162,13 +169,33 @@ export class NativeBridge {
         import(modUrl('vault.mjs')),
         import(modUrl('auth.mjs')),
       ]);
+      if (autoMode) vaultAutoMod = await import(modUrl('vault-auto.mjs'));
     } catch {
       throw new BridgeError('Не удалось загрузить модули хранилища из бандла приложения.');
     }
     const hubKey = authMod.generateHubKey();
+    const hadMasterKey = autoMode ? this.masterKeyStore.has() : false;
+    let masterKey = null;
+    if (autoMode) {
+      try {
+        masterKey = this.masterKeyStore.ensureKey();
+      } catch (err) {
+        throw new BridgeError(`Не удалось подготовить мастер-ключ хранилища: ${err && err.message ? err.message : 'ошибка'}`);
+      }
+    }
     try {
       fs.mkdirSync(files.home, { recursive: true });
-      vaultMod.writeVaultFile(files.vaultFile, vaultMod.emptyVaultData(), password);
+      if (autoMode) {
+        const adapter = {
+          get: () => masterKey,
+          set: () => {
+            throw new Error('Мастер-ключ уже задан в системном хранилище');
+          },
+        };
+        vaultAutoMod.openAutoVault({ home: files.home, adapter, legacyPassword: null });
+      } else {
+        vaultMod.writeVaultFile(files.vaultFile, vaultMod.emptyVaultData(), password);
+      }
       configMod.saveConfig(files.home, {
         version: APP_VERSION,
         createdAt: new Date().toISOString(),
@@ -179,7 +206,22 @@ export class NativeBridge {
     } catch (err) {
       try { if (fs.existsSync(files.vaultFile)) fs.unlinkSync(files.vaultFile); } catch { /* ignore */ }
       try { if (fs.existsSync(files.configFile)) fs.unlinkSync(files.configFile); } catch { /* ignore */ }
+      if (autoMode && !hadMasterKey) {
+        try { this.masterKeyStore.clear(); } catch { /* ignore */ }
+      }
       throw new BridgeError(`Не удалось создать хранилище: ${err && err.message ? err.message : 'ошибка записи'}`);
+    }
+    if (autoMode) {
+      await this.server.startFromUI();
+      this._syncDevicePassword();
+      return {
+        ok: true,
+        hubKey,
+        dataDir: files.home,
+        passwordSaved: false,
+        masterKeySaved: this.masterKeyStore.has(),
+        status: this.statusSnapshot(),
+      };
     }
     const passwordSaved = this.credentials.save(password);
     await this.server.submitPassword(password);
@@ -225,7 +267,9 @@ export class NativeBridge {
       mode: 'local',
       theme: settings.theme,
       accent: settings.accent,
-      keychainSaved: this.credentials.has(),
+      keychainSaved: this.masterKeyStore ? this.masterKeyStore.has() : this.credentials.has(),
+      masterKeySaved: Boolean(this.masterKeyStore && this.masterKeyStore.has()),
+      vaultAuto: Boolean(this.masterKeyStore),
       remoteKeychainSaved: false,
       addresses: localAddresses(),
       dataDir: this.baseEnv.BYOKDOCK_HOME && String(this.baseEnv.BYOKDOCK_HOME).trim()
@@ -243,6 +287,12 @@ export class NativeBridge {
 
   async startOnLaunch() {
     await this.server.startOnLaunch();
+    this._syncDevicePassword();
+    return this.statusSnapshot();
+  }
+
+  async startFromUI() {
+    await this.server.startFromUI();
     this._syncDevicePassword();
     return this.statusSnapshot();
   }

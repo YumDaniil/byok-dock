@@ -97,15 +97,24 @@ function validateModelsInput(value) {
 
 /**
  * Runtime-состояние процесса serve: config, keys, vaultData и парольная
- * фраза в памяти. Мутации пишут vault.enc и config.json атомарно и сразу
- * видны прокси (объекты config и keys остаются теми же ссылками).
+ * фраза в памяти (или vaultCodec для автоматического хранилища v2 без
+ * пароля). Мутации пишут vault.enc и config.json атомарно и сразу видны
+ * прокси (объекты config и keys остаются теми же ссылками).
  *
- * Если home/password не переданы (например, в тестах с готовым config/keys),
- * runtime работает только на чтение: мутации отклоняются с 503.
+ * vaultCodec — опциональный объект { read(): data, write(data): void } для
+ * автоматического хранилища (v2, мастер-ключ в ОС-хранилище): при его
+ * наличии password не требуется, persist пишет через write(data), reload
+ * читает через read(). Старый парольный режим (writeVaultFile/readVaultFile)
+ * остаётся без изменений, если vaultCodec не передан.
+ *
+ * Если home и (password или vaultCodec) не переданы (например, в тестах с
+ * готовым config/keys), runtime работает только на чтение: мутации
+ * отклоняются с 503.
  */
 export function createRuntime({
   home = null,
   password = null,
+  vaultCodec = null,
   config = null,
   keys = null,
   vaultData = null,
@@ -133,7 +142,25 @@ export function createRuntime({
     vd.keys = keyMap;
   }
 
-  const canPersist = Boolean(typeof home === 'string' && home && typeof password === 'string' && password.length > 0);
+  const hasVaultCodec = vaultCodec !== null && vaultCodec !== undefined;
+  if (
+    hasVaultCodec
+    && (
+      typeof vaultCodec !== 'object'
+      || Array.isArray(vaultCodec)
+      || typeof vaultCodec.read !== 'function'
+      || typeof vaultCodec.write !== 'function'
+    )
+  ) {
+    throw new TypeError('vaultCodec должен быть объектом с методами read() и write(data)');
+  }
+  const vaultCodecRead = hasVaultCodec ? vaultCodec.read.bind(vaultCodec) : null;
+  const vaultCodecWrite = hasVaultCodec ? vaultCodec.write.bind(vaultCodec) : null;
+  const canPersist = Boolean(
+    typeof home === 'string'
+    && home.length > 0
+    && (hasVaultCodec || (typeof password === 'string' && password.length > 0)),
+  );
   const catalog = createModelCatalog({
     getConfig: () => cfg,
     getKeys: () => keyMap,
@@ -199,7 +226,8 @@ export function createRuntime({
       throw new RuntimeError('Не удалось прочитать файлы хранилища для сохранения', 'RUNTIME_WRITE_FAILED', 500);
     }
     try {
-      writeVaultFile(vaultFile, nextVaultData, password);
+      if (hasVaultCodec) vaultCodecWrite(nextVaultData);
+      else writeVaultFile(vaultFile, nextVaultData, password);
       saveConfig(home, nextConfig);
     } catch (err) {
       restoreSnapshot(vaultFile, oldVault);
@@ -406,7 +434,9 @@ export function createRuntime({
     if (stamp === lastStamp) return false;
     try {
       const freshConfig = loadConfig(home);
-      const freshData = readVaultFile(vaultPath(home), password);
+      const freshData = hasVaultCodec
+        ? vaultCodecRead()
+        : readVaultFile(vaultPath(home), password);
       const freshKeys = vaultKeys(freshData);
       for (const key of Object.keys(cfg)) delete cfg[key];
       Object.assign(cfg, freshConfig);

@@ -166,7 +166,7 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.21.1');
+  assert.equal(summary.json.version, '0.22.0');
 });
 
 test('ui: HTML содержит основные экраны и элементы управления (v0.10.0, 18 интеграций + устройства + аналитика)', () => {
@@ -335,10 +335,10 @@ test('ui: HTML содержит основные экраны и элемент�
   assert.ok(!/Claude Code|Codex CLI/.test(files.html), 'Claude Code/Codex CLI не упомянуты в HTML');
 });
 
-test('ui v0.21.1: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
+test('ui v0.22.0: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
   const html = files.html;
   const js = files.js;
-  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.21.1']) {
+  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.22.0']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
   assert.ok(html.includes('id="view-account" data-view="account"'));
@@ -404,7 +404,7 @@ test('ui v0.21.1: облачный аккаунт — ник и пароль, б
   assert.ok(files.css.includes('.cloud-recovery-codes'));
 });
 
-test('ui v0.21.1: облачные команды и честное покрытие синхронизации', () => {
+test('ui v0.22.0: облачные команды и честное покрытие синхронизации', () => {
   const js = files.js;
   const css = files.css;
   for (const text of [
@@ -418,7 +418,7 @@ test('ui v0.21.1: облачные команды и честное покрыт
     'CLOUD_TEAM_ROLE_LABELS',
     'Облачные команды',
     'Создать облачную команду',
-    'Локальная команда или связка',
+    'Локальная команда',
     'Название облачной команды',
     'Без привязки к локальной команде',
     'Вступить по коду',
@@ -444,12 +444,12 @@ test('ui v0.21.1: облачные команды и честное покрыт
     'участник',
     'cloudTeamsCardHtml()',
     'cloudInviteHtml()',
-    'v0.21.1 · облачный аккаунт',
+    'v0.22.0 · облачный аккаунт',
     'Что синхронизируется',
     'Аккаунт и устройства',
     'Тема, акцент и масштаб',
     'Аналитика',
-    'Команды и связки',
+    'Команды:',
     'BYOK-метаданные',
     'Лимиты',
     'Голосования',
@@ -458,7 +458,7 @@ test('ui v0.21.1: облачные команды и честное покрыт
     'Не отправляется:',
     'исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы',
   ]) {
-    assert.ok(js.includes(text), `в ui.js нет v0.21.1-строки: ${text}`);
+    assert.ok(js.includes(text), `в ui.js нет строки: ${text}`);
   }
   for (const formId of ['cloudTeamCreateForm', 'cloudTeamJoinForm']) {
     assert.ok(js.includes(`form.id === '${formId}'`), `нет обработчика submit: ${formId}`);
@@ -467,31 +467,35 @@ test('ui v0.21.1: облачные команды и честное покрыт
     assert.ok(js.includes(`action === '${action}'`), `нет обработчика data-action: ${action}`);
   }
   for (const needle of ['.cloud-teams-card', '.cloud-invite-card', '.cloud-invite-code', '.cloud-sync-coverage', '.cloud-not-synced']) {
-    assert.ok(css.includes(needle), `в ui.css нет v0.21.1-стиля: ${needle}`);
+    assert.ok(css.includes(needle), `в ui.css нет v0.22.0-стиля: ${needle}`);
   }
   // Покрытие синхронизации перечислено честно: исключения перечислены отдельной строкой.
   assert.ok(js.includes("calloutHtml('warning', '<strong>Не отправляется:</strong>"), 'исключения синхронизации выделены предупреждением');
 });
 
-test('ui v0.21.1: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
+test('ui v0.22.0: открытый визуал A+B, 12 колонок, меню команд без «Связок», экраны и названия', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
 
-  // Сворачиваемые группы в левом меню и постоянные пункты создания/вступления.
+  // В левом меню только команды; старые экраны связок и пункты меню удалены.
   for (const text of [
-    'data-action="toggle-nav-group" data-group="links"',
     'data-action="toggle-nav-group" data-group="teams"',
-    'id="navGroupLinks"',
     'id="navGroupTeams"',
-    'id="navLinksItems"',
     'id="navTeamsItems"',
-    'Связки',
     'Команды',
   ]) assert.ok(html.includes(text), `в HTML нет: ${text}`);
-  for (const id of ['view-link-create', 'view-link', 'view-team-create', 'view-team-join', 'view-team', 'linkCreateContent', 'linkContent', 'teamCreateContent', 'teamJoinContent', 'teamContent']) {
+  for (const id of ['view-team-create', 'view-team-join', 'view-team', 'teamCreateContent', 'teamJoinContent', 'teamContent']) {
     assert.ok(html.includes(`id="${id}"`), `в HTML нет id: ${id}`);
   }
+  const linkForbiddenHtml = [
+    'navGroupLinks', 'navLinksItems', 'data-group="links"', 'Связки', 'Создать связку',
+    'view-link-create', 'view-link', 'linkCreateContent', 'linkContent',
+  ];
+  for (const forbidden of linkForbiddenHtml) {
+    assert.ok(!html.includes(forbidden), `в index.html остался UI связок: ${forbidden}`);
+  }
+  assert.ok(!/[Сс]вязк/.test(html), 'в index.html не должно быть упоминаний связок');
 
   for (const text of [
     'LS_NAV_GROUPS',
@@ -506,18 +510,16 @@ test('ui v0.21.1: открытый визуал A+B, 12 колонок, свор
     'function groupCreateScreenHtml',
     'function teamJoinScreenHtml',
     'function groupRenameFormHtml',
+    'function migrateActiveLinkGroup',
     "bridgeCall('team.activate'",
     "bridgeCall('team.create'",
     "bridgeCall('team.rename'",
     "action === 'toggle-nav-group'",
     'data-action="open-group"',
     'data-action="group-activate"',
-    'Связка «',
     'Команда «',
-    'Создать связку',
     'Создать команду',
     'Вступить в команду',
-    'Моя связка',
     'Моя команда',
     'maxlength="40"',
     '1–40',
@@ -527,6 +529,11 @@ test('ui v0.21.1: открытый визуал A+B, 12 колонок, свор
     'groupRenameForm',
     'function groupViewMeta',
   ]) assert.ok(js.includes(text), `в ui.js нет: ${text}`);
+  assert.ok(!/[Сс]вязк/.test(js), 'в ui.js не должно быть видимых строк про связки');
+  assert.ok(!js.includes("data-kind=\"link\""), 'в ui.js не должно быть открытия kind=link');
+  assert.ok(!js.includes('option value="связка"'), 'создание команды не должно предлагать связку');
+  assert.ok(js.includes("if (raw === 'link' || raw === 'link-create') return 'overview'"), 'старые hash-ссылки связок должны вести на обзор');
+  assert.ok(js.includes("if (!teamId || kind === 'link') return"), 'открытие kind=link должно быть запрещено');
 
   // Сворачивание сохраняется в localStorage (не секреты).
   assert.ok(js.includes("storageSet(LS_NAV_GROUPS"));
@@ -553,7 +560,7 @@ test('ui v0.21.1: открытый визуал A+B, 12 колонок, свор
   assert.ok(css.includes('.group-sections'));
 });
 
-test('ui v0.21.1: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
+test('ui v0.22.0: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
   const html = files.html;
   const js = files.js;
   for (const text of [
@@ -598,12 +605,12 @@ test('ui v0.21.1: три типа BYOK-ключей, группы команды
     assert.ok(js.includes(text), `в ui.js нет v0.13-строки: ${text}`);
   }
   assert.ok(!/innerHTML\s*=\s*[^;]*personalKey\.secret/.test(js), 'личный ключ не выводится без esc()');
-  assert.ok(html.includes('v0.21.1'));
+  assert.ok(html.includes('v0.22.0'));
 });
 
 
 
-test('ui v0.21.1: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
+test('ui v0.22.0: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
   const html = files.html;
   const css = files.css;
   assert.ok(html.includes('private key dock'));
@@ -627,7 +634,7 @@ test('ui v0.21.1: стиль Quiet Dock — спокойные панели, т�
 });
 
 
-test('ui v0.21.1: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
+test('ui v0.22.0: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -651,7 +658,7 @@ test('ui v0.21.1: горячие клавиши — разделы 1–9, нас
   assert.ok(css.includes('.hotkey-hint'));
 });
 
-test('ui v0.21.1: выбор удалённого устройства убран, данные remote не ломаются, есть заметка облачного шлюза', () => {
+test('ui v0.22.0: выбор удалённого устройства убран, данные remote не ломаются, есть заметка облачного шлюза', () => {
   const js = files.js;
   const html = files.html;
   const css = files.css;
@@ -707,7 +714,7 @@ test('ui v0.21.1: выбор удалённого устройства убра�
   assert.ok(css.includes('.cloud-gateway-card'), 'нет стиля карточки облачного шлюза');
 });
 
-test('ui v0.21.1: облачный шлюз - подтверждения клиентов, выбор ключей, аудит и настройки Hermes', () => {
+test('ui v0.22.0: облачный шлюз - подтверждения клиентов, выбор ключей, аудит и настройки Hermes', () => {
   const js = files.js;
   const css = files.css;
   const start = js.indexOf('const CLOUD_GATEWAY_POLL_MS');
@@ -736,18 +743,19 @@ test('ui v0.21.1: облачный шлюз - подтверждения кли�
   assert.ok(js.includes("'/api/cloud/gateway/approvals'"));
   assert.ok(js.includes('rememberDays'));
 
-  // Выбор ключей: availableKeys, переключатели, предупреждение про ключ хаба по умолчанию.
+  // Выбор ключей: availableKeys, переключатели, подсказка про все активные ключи по умолчанию.
   for (const needle of [
     'availableKeys',
     'cloud-gateway-key-toggle',
     'cloud-gateway-key',
     'aria-pressed',
-    'По умолчанию разрешён только ключ хаба.',
+    'По умолчанию разрешены все активные BYOK-ключи. Снимите галочки с тех, которым облачный шлюз не нужен.',
     'key.label',
     'key.kind',
   ]) {
     assert.ok(gatewayBlock.includes(needle), `в блоке шлюза нет выбора ключей: ${needle}`);
   }
+  assert.ok(!js.includes('По умолчанию разрешён только ключ хаба.'), 'старый текст про ключ хаба по умолчанию убран');
   assert.ok(js.includes("'/api/cloud/gateway/keys'"));
   assert.ok(js.includes('body: { keyIds }'));
 
@@ -822,7 +830,291 @@ test('ui v0.21.1: облачный шлюз - подтверждения кли�
   ]) {
     assert.ok(css.includes(needle), `в ui.css нет стиля шлюза: ${needle}`);
   }
-  const cssStart = css.indexOf('/* v0.21.1: облачный шлюз - подтверждения');
+  const cssStart = css.indexOf('/* v0.22.0: облачный шлюз - подтверждения');
   assert.ok(cssStart > 0, 'нет блока стилей облачного шлюза');
   assert.ok(!/[—–]/.test(css.slice(cssStart)), 'в стилях шлюза не должно быть длинных тире');
+});
+
+test('ui v0.22.0: ключи облачного шлюза - при gatewayKeyIds null разрешены все активные', () => {
+  const js = files.js;
+  const start = js.indexOf('function cloudGatewayKeyAllowed(');
+  const end = js.indexOf('function cloudGatewayKeyKindLabel(', start);
+  assert.ok(start > 0 && end > start, 'не найдена cloudGatewayKeyAllowed');
+  const source = js.slice(start, end);
+  const cloudGatewayKeyAllowed = new Function(`${source}\nreturn cloudGatewayKeyAllowed;`)();
+  const key = { keyId: 'key_1111111111111111' };
+
+  // Поле отсутствует или null: разрешены все активные ключи.
+  assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: null }, key), true);
+  assert.equal(cloudGatewayKeyAllowed({}, key), true);
+  assert.equal(cloudGatewayKeyAllowed(null, key), true);
+
+  // Пустой массив: не разрешён ни один ключ.
+  assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: [] }, key), false);
+
+  // Явный список: строго перечисленные ключи.
+  assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: [key.keyId] }, key), true);
+  assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: ['key_2222222222222222'] }, key), false);
+
+  // Флаг allowed с сервера важнее локального fallback.
+  assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: null }, { ...key, allowed: false }), false);
+  assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: [] }, { ...key, allowed: true }), true);
+  assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: null }, null), false);
+});
+
+test('ui v0.22.0: раздел «API-ключи» — три вкладки, команды keys.outside/keys.personal.revoke/keys.create и заметные бейджи', () => {
+  const html = files.html;
+  const js = files.js;
+  const css = files.css;
+
+  // Отдельный пункт меню и экран с контейнером.
+  for (const needle of [
+    'data-action="nav" data-view="api-keys"',
+    'id="view-api-keys"',
+    'id="apiKeysContent"',
+    'API-ключи',
+    'id="view-team"',
+  ]) {
+    assert.ok(html.includes(needle), `в HTML нет раздела API-ключей: ${needle}`);
+  }
+  assert.ok(html.includes('v0.22.0'), 'index.html должен показывать версию v0.22.0');
+
+  for (const needle of [
+    'const KEYS_TABS = [',
+    "label: 'Личные'",
+    "label: 'Командные'",
+    "label: 'Личные в командах'",
+    'function renderApiKeys',
+    'function apiKeysPersonalPanelHtml',
+    'function apiKeysTeamPanelHtml',
+    'function apiKeysPersonalTeamPanelHtml',
+    'function loadApiKeysView',
+    'function apiKeysDraft',
+    'function keyIdTail',
+    'function personalOutsideKeysList',
+    'function teamKeysRecords',
+    'function handleKeysOutsideCreateSubmit',
+    'function handleKeysTeamCreateSubmit',
+    'function handleKeysPersonalTeamCreateSubmit',
+    'function revokeOutsideKeyFromUI',
+    'function revokePersonalTeamKeyFromUI',
+    'data-action="keys-tab"',
+    'data-tab="${tab.id}"',
+    'keysOutsideCreateForm',
+    'keysTeamCreateForm',
+    'keysPersonalTeamCreateForm',
+    'keysOutsideCreateLabel',
+    'keysTeamCreateLabel',
+    'keysPersonalTeamCreateLabel',
+    'keysTeamCreateTeam',
+    'keysPersonalTeamCreateTeam',
+    'Создать личный ключ',
+    'Личных ключей пока нет',
+    'ОБЩЕ-КОМАНДНЫЙ',
+    'ЛИЧНЫЙ-КОМАНДНЫЙ',
+    'keys-outside-revoke',
+    'keys-personal-team-revoke',
+    'keys-outside-reveal',
+    'personalKeys',
+    'personalKey',
+    'teamKeys',
+    'keys.records',
+  ]) {
+    assert.ok(js.includes(needle), `в ui.js нет API-ключей: ${needle}`);
+  }
+
+  // Команды моста и передача секрета только через showSecretOnce.
+  for (const command of [
+    "bridgeCall('keys.outside.create'",
+    "bridgeCall('keys.outside.revoke'",
+    "bridgeCall('keys.outside.list'",
+    "bridgeCall('keys.personal.revoke'",
+    "bridgeCall('keys.create'",
+  ]) {
+    assert.ok(js.includes(command), `в ui.js нет команды моста: ${command}`);
+  }
+  assert.ok(js.includes("type: 'team'"), 'создание обще-командного ключа должно передавать type: team');
+  assert.ok(js.includes("type: 'personal'"), 'создание личного ключа в команде должно передавать type: personal');
+  assert.ok(js.includes('label, teamId'), 'создание ключа должно передавать label и teamId');
+  assert.ok(js.includes('await bridgeCall(\'keys.personal.revoke\', { keyId, teamId: teamId || null })'), 'отзыв личного-командного ключа должен передавать keyId и teamId');
+  assert.ok(js.includes('showSecretOnce({ keyId:'), 'секрет показывается один раз через showSecretOnce');
+  assert.match(js, /showSecretOnce\(\{ keyId: reply\.key \? reply\.key\.id : null, secretKey: reply\.secretKey/);
+  // Для чужих личных-командных ключей кнопка показа не выводится: условие требует record.isLocal.
+  assert.match(js, /const canReveal = !revoked && record\.isLocal && personalState\.revealAvailable === true/);
+  // Отзыв team-ключа не подменяется несуществующим ключом: используется голосование.
+  const panelBlock = js.slice(js.indexOf('function apiKeysDraft'), js.indexOf('function renderViewError'));
+  assert.ok(panelBlock.includes('data-action="vote-request"'), 'удаление командного ключа должно переиспользовать голосование');
+  assert.ok(panelBlock.includes('data-kind="byok"'), 'голосование за удаление BYOK-ключа должно передавать kind=byok');
+  assert.ok(panelBlock.includes('keys-personal-team-revoke'), 'в личных-командных строках есть кнопка отзыва');
+
+  // В разметке списков нет сырых ключей и хешей.
+  for (const forbidden of ['keyHash', 'keySalt', 'record.hash', 'personalKey.secret', 'record.secretKey', 'rawKey']) {
+    assert.ok(!js.includes(forbidden), `в ui.js не должно быть сырых полей ключей: ${forbidden}`);
+  }
+  for (const forbidden of ['keyHash', 'keySalt', 'secretKey', 'vault.enc', 'API_KEY=']) {
+    assert.ok(!html.includes(forbidden), `в index.html не должно быть секретов: ${forbidden}`);
+  }
+  assert.ok(!panelBlock.includes('secretKey'), 'панели списков не должны содержать secretKey');
+
+  // Список командных ключей фильтрует только type team, личные-командные — только personal.
+  assert.ok(js.includes("filter((record) => record && record.type === 'team')"), 'вкладка «Командные» фильтрует type team');
+  assert.ok(js.includes("filter((record) => record && record.type === 'personal')"), 'вкладка «Личные в командах» фильтрует type personal');
+
+  // Заметное визуальное разделение типов.
+  for (const needle of [
+    '.keys-tabs {',
+    '.keys-tab--personal.is-active',
+    '.keys-tab--team.is-active',
+    '.keys-tab--personal-team.is-active',
+    '.keys-panel--personal',
+    '.keys-panel--team',
+    '.keys-panel--personal-team',
+    '.key-type-badge--personal',
+    '.key-type-badge--team',
+    '.key-type-badge--personal-team',
+    '.api-key-row--personal',
+    '.api-key-row--team',
+    '.api-key-row--personal-team',
+  ]) {
+    assert.ok(css.includes(needle), `в ui.css нет стиля API-ключей: ${needle}`);
+  }
+
+  // Карточка и показ ключа хаба убраны из «Аккаунта»/«Интеграций»; вместо них ссылка в API-ключи.
+  for (const forbidden of [
+    'hubKeyDisplay',
+    'toggle-hub-key',
+    'copy-hub-key',
+    'updateHubKeyDisplay',
+    'maskHubKey',
+    'hubKeyRevealed',
+    '<h3>Ключ хаба</h3>',
+  ]) {
+    assert.ok(!js.includes(forbidden), `в ui.js остался показ ключа хаба: ${forbidden}`);
+  }
+  assert.ok(!html.includes('hubKeyDisplay'), 'в HTML не должно быть контейнера ключа хаба');
+  assert.ok(js.includes('Перейти в API-ключи'), 'интеграции должны вести в раздел API-ключи');
+  assert.ok(js.includes('Открыть API-ключи'), 'аккаунт должен вести в раздел API-ключи');
+  assert.ok(!js.includes("data-action=\"nav\" data-view=\"providers\">Ввести ключ</button></section>"), 'нет отдельной карточки создания ключа хаба');
+
+  // Старая активная группа kind=link переключается на первую команду или обзор.
+  assert.ok(js.includes('async function migrateActiveLinkGroup'), 'есть миграция активной группы link');
+  assert.ok(js.includes("status.activeKind !== 'link'"), 'проверяется активная группа kind=link');
+  assert.ok(js.includes("await bridgeCall('team.activate', { teamId: teams[0].id })"), 'активная группа link переключается на первую команду');
+  assert.ok(js.includes("if (state.view === current && state.view !== 'overview') navigate('overview')"), 'без команд активная группа link уводит на обзор');
+  assert.ok(js.includes("if (digit === 8) {\n      navigate('api-keys');"), '⌘8 открывает API-ключи');
+});
+
+test('ui v0.23.0: обязательный облачный аккаунт - гейт разделов, офлайн-режим и вход', () => {
+  const html = files.html;
+  const css = files.css;
+  const js = files.js;
+
+  // Чистый гейт проверяется отдельно: loading / logged-out / online / offline.
+  const gateStart = js.indexOf('/* cloud-gate:start */');
+  const gateEnd = js.indexOf('/* cloud-gate:end */');
+  assert.ok(gateStart > 0 && gateEnd > gateStart, 'не найден блок cloud-gate');
+  const gateSource = js.slice(gateStart + '/* cloud-gate:start */'.length, gateEnd);
+  const gate = new Function(`${gateSource}\nreturn { CLOUD_OFFLINE_MESSAGE, cloudGatePhaseFor, cloudViewAllowedForPhase };`)();
+  assert.equal(gate.CLOUD_OFFLINE_MESSAGE, 'Нет связи с облачным сервером. Доступны настройки и хранилище.');
+
+  // Пока статус не получен - экран загрузки, чужие разделы не показываем.
+  assert.equal(gate.cloudGatePhaseFor(null, {}), 'loading');
+  assert.equal(gate.cloudViewAllowedForPhase('providers', 'loading'), false);
+  assert.equal(gate.cloudViewAllowedForPhase('account', 'loading'), true);
+
+  // Без аккаунта доступен только «Аккаунт» (вход/регистрация + настройки сервера).
+  const loggedOut = { ok: true, loggedIn: false };
+  assert.equal(gate.cloudGatePhaseFor(loggedOut, { loaded: true }), 'logged-out');
+  for (const view of ['overview', 'providers', 'models', 'integrations', 'analytics', 'api-keys', 'settings', 'team', 'team-create', 'team-join']) {
+    assert.equal(gate.cloudViewAllowedForPhase(view, 'logged-out'), false, `без входа раздел ${view} должен быть закрыт`);
+  }
+  assert.equal(gate.cloudViewAllowedForPhase('account', 'logged-out'), true);
+
+  // После входа доступны все разделы.
+  const online = { ok: true, loggedIn: true };
+  assert.equal(gate.cloudGatePhaseFor(online, { loaded: true }), 'online');
+  for (const view of ['overview', 'providers', 'models', 'integrations', 'analytics', 'api-keys', 'account', 'settings', 'team']) {
+    assert.equal(gate.cloudViewAllowedForPhase(view, 'online'), true, `после входа раздел ${view} должен быть доступен`);
+  }
+
+  // Вход есть, но облако недоступно - офлайн: только аккаунт и настройки (включая vault).
+  assert.equal(gate.cloudGatePhaseFor(online, { loaded: true, offline: true }), 'offline');
+  assert.equal(gate.cloudGatePhaseFor({ loggedIn: true, ok: false }, { loaded: true }), 'offline');
+  assert.equal(gate.cloudViewAllowedForPhase('account', 'offline'), true);
+  assert.equal(gate.cloudViewAllowedForPhase('settings', 'offline'), true);
+  for (const view of ['overview', 'providers', 'models', 'api-keys', 'analytics', 'integrations', 'team']) {
+    assert.equal(gate.cloudViewAllowedForPhase(view, 'offline'), false, `офлайн раздел ${view} не должен раскрывать данные`);
+  }
+  // Статус не загрузился, но есть сохранённая сессия - офлайн; без признака входа - экран входа.
+  assert.equal(gate.cloudGatePhaseFor(null, { failed: true, sessionHint: true }), 'offline');
+  assert.equal(gate.cloudGatePhaseFor(null, { failed: true }), 'logged-out');
+
+  // UI: стартовый экран загрузки, без мигания чужими разделами.
+  assert.ok(html.includes('data-cloud-gate="loading"'), 'в html нет стартового cloud-gate');
+  assert.ok(html.includes('id="view-account" data-view="account"'), 'аккаунт должен быть стартовым экраном');
+  assert.ok(html.includes('Загружаем облачный аккаунт'), 'нет стартового экрана загрузки');
+  assert.ok(css.includes('html[data-cloud-gate="logged-out"] .nav-item[data-view]:not([data-view="account"])'));
+  assert.ok(css.includes('html[data-cloud-gate="offline"] .nav-groups'));
+  assert.ok(css.includes('.cloud-offline-card'));
+  assert.ok(css.includes('.cloud-gate-loading-card'));
+
+  // Стражи навигации и загрузки разделов.
+  for (const needle of [
+    'function isCloudLoggedIn',
+    'function applyCloudGate',
+    'function cloudGatePhase',
+    'function cloudViewAllowed',
+    'function refreshCloudSession',
+    'function renderCloudOffline',
+    'function afterCloudAuth',
+    'function cloudOfflineBannerHtml',
+    'function retryCloudConnection',
+    'CLOUD_OFFLINE_MESSAGE',
+    'Нет связи с облачным сервером. Доступны настройки и хранилище.',
+    'data-action="cloud-retry"',
+    "if ((gatePhase === 'loading' || gatePhase === 'logged-out') && view !== 'account')",
+    "if (gatePhase === 'offline' && view !== 'account' && view !== 'settings')",
+    'renderCloudOffline(view)',
+    "if (cloudGatePhase() !== 'online')",
+    'button.hidden = !visible',
+    'Настройки подключения к серверу',
+    'Вход обязателен: без облачного аккаунта доступны только вход/регистрация и настройки подключения к серверу.',
+  ]) {
+    assert.ok(js.includes(needle), `в ui.js нет cloud-gate строки: ${needle}`);
+  }
+
+  // Навигация: без входа любой hash/клик ведёт в «Аккаунт».
+  const navigateBlock = js.slice(js.indexOf('function navigate('), js.indexOf('/* v0.22.0: горячие клавиши'));
+  assert.ok(navigateBlock.includes('const gatePhase = applyCloudGate();'));
+  assert.ok(navigateBlock.includes("view = 'account';"));
+  assert.ok(navigateBlock.includes('forceHash = true;'));
+  // Загрузка данных: офлайн-заглушка стоит до обращения к данным разделов.
+  const loadViewStart = js.indexOf('async function loadView(');
+  const loadViewBlock = js.slice(loadViewStart, js.indexOf('async function loadIntegrations', loadViewStart));
+  assert.ok(loadViewBlock.includes("if (gatePhase === 'offline' && view !== 'account' && view !== 'settings')"));
+  assert.ok(loadViewBlock.indexOf("if (gatePhase === 'offline'") < loadViewBlock.indexOf("if (view === 'api-keys')"));
+  assert.ok(loadViewBlock.indexOf("if (gatePhase === 'offline'") < loadViewBlock.indexOf("api('/api/summary')"));
+
+  // После входа/регистрации открывается «Обзор», при отсутствии связи остаётся «Аккаунт».
+  const afterAuthStart = js.indexOf('function afterCloudAuth');
+  const afterAuthBlock = js.slice(afterAuthStart, js.indexOf('async function retryCloudConnection', afterAuthStart));
+  assert.ok(afterAuthBlock.includes("navigate('overview', { updateHash: true, silent: true })"));
+  assert.ok(afterAuthBlock.includes("navigate('account', { updateHash: true, silent: true })"));
+  const handlersBlock = js.slice(js.indexOf('async function handleAccountLogin'), js.indexOf('async function handleAccountPassword'));
+  assert.equal((handlersBlock.match(/afterCloudAuth\(\)/g) || []).length, 3, 'вход, регистрация и восстановление должны вызывать afterCloudAuth');
+  assert.ok(js.includes('const recovery = cloudRecoveryHtml();'), 'коды восстановления показываются на обзоре после регистрации');
+  // Во время входа/регистрации ключи хаба и BYOK не создаются.
+  assert.ok(!/keys\.(create|outside\.create)|showSecretOnce|keys\.personal/.test(handlersBlock), 'вход/регистрация не должны создавать ключи');
+  const authHtmlStart = js.indexOf('function cloudAuthHtml');
+  const authHtmlBlock = js.slice(authHtmlStart, js.indexOf('function cloudProfileCardHtml', authHtmlStart));
+  assert.ok(authHtmlBlock.includes('cloudServerCardHtml()'), 'на экране входа должна быть карточка настроек подключения');
+  const serverCardBlock = js.slice(js.indexOf('function cloudServerCardHtml'), authHtmlStart);
+  assert.ok(serverCardBlock.includes('Настройки подключения к серверу'));
+  assert.ok(!/Создать ключ|keys\.create|Ключ хаба/.test(authHtmlBlock), 'на экране входа не должно быть создания ключа хаба');
+  assert.ok(!/Создать ключ|keys\.create|Ключ хаба/.test(serverCardBlock), 'в настройках подключения не должно быть создания ключа хаба');
+  // Стартовый экран загрузки показывает только «Аккаунт».
+  const bootBlock = js.slice(js.indexOf('function boot()'), js.indexOf("if (document.readyState === 'loading')"));
+  assert.ok(bootBlock.includes("navigate('account', { updateHash: false, silent: true })"));
+  assert.ok(bootBlock.includes('finishCloudBoot'));
+  assert.ok(bootBlock.includes('state.cloudBootPending = true'));
 });

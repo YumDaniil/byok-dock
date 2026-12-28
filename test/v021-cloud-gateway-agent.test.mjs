@@ -20,7 +20,7 @@ function fakeHash(seed) {
 function writeKeyFiles(home) {
   const hub = createHubKeyRecord(generateHubKey());
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    version: '0.21.1',
+    version: '0.22.0',
     createdAt: '2026-12-28T10:00:00.000Z',
     keyHash: hub.keyHash,
     keySalt: hub.keySalt,
@@ -332,21 +332,31 @@ test('collectGatewayKeyVerifiers: битые и отсутствующие фа�
   }
 });
 
-test('collectGatewayKeyVerifiers: allowlist — по умолчанию hub, фильтр из cloud.json, пустой список', () => {
+test('collectGatewayKeyVerifiers: allowlist — по умолчанию все активные ключи, фильтр из cloud.json, пустой список', () => {
   const home = makeTempHome('byokdock-v021-allowlist-');
   const TEAM_KEY = 'key_1111111111111111';
   const PERSONAL_KEY = 'key_2222222222222222';
+  const ALL_ACTIVE = ['hub', TEAM_KEY, PERSONAL_KEY].sort();
   try {
     writeKeyFiles(home);
 
-    // Без cloud.json разрешён только ключ хаба (безопасный дефолт).
-    assert.deepEqual(collectGatewayKeyVerifiers({ home }).map((item) => item.keyId), ['hub']);
+    // Без cloud.json разрешены все активные ключи.
+    assert.deepEqual(
+      collectGatewayKeyVerifiers({ home }).map((item) => item.keyId).sort(),
+      ALL_ACTIVE,
+    );
 
-    // gatewayKeyIds: null или не массив — тоже дефолт hub.
+    // gatewayKeyIds: null или не массив — тоже все активные ключи.
     writeCloud(home, { schemaVersion: 1, gatewayKeyIds: null });
-    assert.deepEqual(collectGatewayKeyVerifiers({ home }).map((item) => item.keyId), ['hub']);
+    assert.deepEqual(
+      collectGatewayKeyVerifiers({ home }).map((item) => item.keyId).sort(),
+      ALL_ACTIVE,
+    );
     writeCloud(home, { schemaVersion: 1, gatewayKeyIds: 'hub' });
-    assert.deepEqual(collectGatewayKeyVerifiers({ home }).map((item) => item.keyId), ['hub']);
+    assert.deepEqual(
+      collectGatewayKeyVerifiers({ home }).map((item) => item.keyId).sort(),
+      ALL_ACTIVE,
+    );
 
     // Фильтр по массиву из cloud.json: строго только перечисленные keyId.
     writeCloud(home, { schemaVersion: 1, gatewayKeyIds: [TEAM_KEY, PERSONAL_KEY] });
@@ -370,6 +380,79 @@ test('collectGatewayKeyVerifiers: allowlist — по умолчанию hub, ф�
     assert.deepEqual(collectGatewayKeyVerifiers({ home, allowedKeyIds: [] }), []);
     writeCloud(home, { schemaVersion: 1, gatewayKeyIds: [] });
     assert.deepEqual(collectGatewayKeyVerifiers({ home }), []);
+  } finally {
+    removeDir(home);
+  }
+});
+
+test('collectGatewayKeyVerifiers: без gatewayKeyIds разрешены все типы ключей (hub/team/personal/personal-outside)', () => {
+  const home = makeTempHome('byokdock-v021-all-kinds-');
+  const TEAM_KEY = 'key_1111111111111111';
+  const PERSONAL_OUTSIDE_KEY = 'key_2222222222222222';
+  const PERSONAL_IN_TEAM_KEY = 'key_3333333333333333';
+  try {
+    const hub = createHubKeyRecord(generateHubKey());
+    const t = '2026-12-28T10:00:00.000Z';
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
+      version: '0.22.0',
+      createdAt: t,
+      keyHash: hub.keyHash,
+      keySalt: hub.keySalt,
+      keyKdf: hub.keyKdf,
+      providers: {},
+    }, null, 2));
+    fs.writeFileSync(path.join(home, 'team-keys.json'), JSON.stringify({
+      schemaVersion: 2,
+      keys: {
+        [TEAM_KEY]: {
+          id: TEAM_KEY, teamId: TEAM_ID, type: 'team', label: 'Командный ключ',
+          deviceId: null, createdBy: DEVICE_ID, createdAt: t, version: 1, revokedAt: null,
+          hash: fakeHash('12'),
+        },
+        [PERSONAL_IN_TEAM_KEY]: {
+          id: PERSONAL_IN_TEAM_KEY, teamId: TEAM_ID, type: 'personal', label: 'Личный в команде',
+          deviceId: DEVICE_ID, createdBy: DEVICE_ID, createdAt: t, version: 1, revokedAt: null,
+          hash: fakeHash('34'),
+        },
+      },
+    }, null, 2));
+    fs.writeFileSync(path.join(home, 'personal-keys.json'), JSON.stringify({
+      schemaVersion: 1,
+      keys: {
+        [PERSONAL_OUTSIDE_KEY]: {
+          id: PERSONAL_OUTSIDE_KEY, type: 'personal-outside', label: 'Личный ключ',
+          deviceId: DEVICE_ID, createdBy: DEVICE_ID, createdAt: t, version: 1,
+          revokedAt: null, revokedReason: null, replacedBy: null,
+          hash: fakeHash('56'),
+        },
+      },
+    }, null, 2));
+
+    const allIds = ['hub', TEAM_KEY, PERSONAL_IN_TEAM_KEY, PERSONAL_OUTSIDE_KEY].sort();
+
+    // cloud.json без gatewayKeyIds: разрешены все активные ключи всех типов.
+    writeCloud(home, { schemaVersion: 1, token: 'cloud-token' });
+    const all = collectGatewayKeyVerifiers({ home });
+    assert.deepEqual(all.map((item) => item.keyId).sort(), allIds);
+    assert.equal(all.find((item) => item.keyId === 'hub').kind, 'hub');
+    assert.equal(all.find((item) => item.keyId === TEAM_KEY).kind, 'team');
+    assert.equal(all.find((item) => item.keyId === PERSONAL_IN_TEAM_KEY).kind, 'personal');
+    assert.equal(all.find((item) => item.keyId === PERSONAL_OUTSIDE_KEY).kind, 'personal');
+
+    // Нет cloud.json: тоже разрешены все активные ключи.
+    fs.rmSync(path.join(home, 'cloud.json'));
+    assert.deepEqual(collectGatewayKeyVerifiers({ home }).map((item) => item.keyId).sort(), allIds);
+
+    // gatewayKeyIds: [] — ни одного ключа.
+    writeCloud(home, { schemaVersion: 1, token: 'cloud-token', gatewayKeyIds: [] });
+    assert.deepEqual(collectGatewayKeyVerifiers({ home }), []);
+
+    // gatewayKeyIds: [key] — строго только он.
+    writeCloud(home, { schemaVersion: 1, token: 'cloud-token', gatewayKeyIds: [PERSONAL_OUTSIDE_KEY] });
+    assert.deepEqual(
+      collectGatewayKeyVerifiers({ home }).map((item) => item.keyId),
+      [PERSONAL_OUTSIDE_KEY],
+    );
   } finally {
     removeDir(home);
   }
@@ -666,13 +749,13 @@ test('CloudGatewayAgent: availableKeys отдаёт ключи с allowed и б�
     assert.equal(text.includes('keyKdf'), false);
     assert.equal(agent.status().keys, 2);
 
-    // Без gatewayKeyIds разрешён только hub.
+    // Без gatewayKeyIds разрешены все активные ключи.
     writeCloud(home, { schemaVersion: 1, token: 'cloud-token' });
     assert.deepEqual(
-      agent.availableKeys().filter((item) => item.allowed).map((item) => item.keyId),
-      ['hub'],
+      agent.availableKeys().filter((item) => item.allowed).map((item) => item.keyId).sort(),
+      ['hub', 'key_1111111111111111', 'key_2222222222222222'].sort(),
     );
-    assert.equal(agent.status().keys, 1);
+    assert.equal(agent.status().keys, 3);
 
     // Пустой allowlist — не разрешён и не зарегистрирован ни один ключ.
     writeCloud(home, { schemaVersion: 1, token: 'cloud-token', gatewayKeyIds: [] });

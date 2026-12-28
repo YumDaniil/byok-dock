@@ -13,7 +13,16 @@ import {
   permissionWarnings,
 } from './config.mjs';
 import { generateHubKey, createHubKeyRecord, resetHubKey, verifyHubKey } from './auth.mjs';
-import { emptyVaultData, readVaultFile, vaultKeys, writeVaultFile } from './vault.mjs';
+import { emptyVaultData, readVaultFile, vaultKeys, writeVaultFile, VaultError } from './vault.mjs';
+import {
+  AUTO_VAULT_FORMAT_VERSION,
+  KeychainAdapterError,
+  commandKeychainAdapter,
+  openAutoVault,
+  readAutoVaultFile,
+  saveAutoVault,
+  validateVaultMasterKey,
+} from './vault-auto.mjs';
 import { validateAlias, normalizeBaseUrl, parseModels, maskSecret } from './providers.mjs';
 import { createLogger } from './log.mjs';
 import { createDockServer, HOST, LAN_HOST } from './server.mjs';
@@ -40,15 +49,23 @@ import {
 const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совместимый шлюз для ваших API-ключей
 
 Использование:
-  byokdock init                       создать хранилище и ключ хаба
+  byokdock init [--vault-auto]       создать хранилище и ключ хаба
   byokdock provider add <alias> --base-url <url> [--models m1,m2]
   byokdock provider list              alias, baseUrl, маска ключа, модели
   byokdock provider remove <alias>    удалить провайдера и его ключ
   byokdock key reset                  выпустить новый ключ хаба
-  byokdock serve [--port 8787] [--lan] [--password-stdin]
+  byokdock serve [--port 8787] [--lan] [--password-stdin] [--vault-auto]
+                 [--vault-master-key-stdin]
                                       запустить шлюз (по умолчанию только 127.0.0.1;
                                       --lan — доступ в локальной сети по HTTP без шифрования;
-                                      --password-stdin — прочитать пароль одной строкой из stdin)
+                                      --password-stdin — прочитать пароль одной строкой из stdin;
+                                      --vault-auto — хранилище v2 без пароля: мастер-ключ
+                                      в ОС-хранилище (macOS Keychain / Linux keyring),
+                                      старый vault v1 мигрирует при первом запуске;
+                                      --vault-master-key-stdin — мастер-ключ v2 (base64url,
+                                      32 байта) читается одной строкой из stdin; вместе с
+                                      --password-stdin первая строка — ключ, вторая — пароль
+                                      для однократной миграции старого vault v1)
   byokdock hermes-sync [--prune] [--port 8787]
                                       добавить/обновить провайдеров в Hermes
   byokdock device <команда>           удалённые устройства и команды (LAN-MVP):
@@ -68,6 +85,7 @@ const USAGE = `BYOK Dock ${VERSION} — локальный OpenAI-совмест
 
 Переменные окружения:
   BYOKDOCK_HOME                       каталог данных (по умолчанию ~/.config/byokdock)
+  BYOKDOCK_VAULT_AUTO=1               то же, что --vault-auto для serve/init
   HERMES_HOME                         каталог Hermes (по умолчанию ~/.hermes)
 
 Парольная фраза и ключи провайдеров вводятся скрыто с терминала и не попадают
@@ -223,6 +241,110 @@ export function readStdinLine({ maxBytes = 8192, timeoutMs = 30_000 } = {}) {
   });
 }
 
+/**
+ * Прочитать несколько строк из stdin (без эха и без логов). Нужно для
+ * --vault-master-key-stdin: первая строка — мастер-ключ, вторая (если передан
+ * --password-stdin) — пароль legacy-vault для однократной миграции. Хвост
+ * последней строки без перевода строки берётся при EOF.
+ */
+export function readStdinLines(count = 1, { maxBytes = 8192, timeoutMs = 30_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    const wanted = Number.isInteger(count) && count > 0 ? count : 1;
+    if (!stdin) {
+      reject(new Error('Не удалось прочитать данные из stdin: stdin недоступен'));
+      return;
+    }
+    const lines = [];
+    let buffer = Buffer.alloc(0);
+    let total = 0;
+    let done = false;
+    let timer = null;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      stdin.removeListener('data', onData);
+      stdin.removeListener('end', onEnd);
+      stdin.removeListener('error', onError);
+      try {
+        stdin.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        stdin.unref?.();
+      } catch {
+        // ignore
+      }
+    };
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(lines.slice());
+    };
+    const takeLine = (nl) => {
+      let lineBuf = buffer.subarray(0, nl);
+      buffer = buffer.subarray(nl + 1);
+      if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) lineBuf = lineBuf.subarray(0, -1);
+      lines.push(lineBuf.toString('utf8'));
+    };
+    const consume = () => {
+      while (lines.length < wanted) {
+        const nl = buffer.indexOf(0x0a);
+        if (nl === -1) break;
+        takeLine(nl);
+      }
+      if (lines.length >= wanted) finish();
+    };
+    const onData = (chunk) => {
+      if (done) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        finish(new Error('Строка из stdin слишком длинная'));
+        return;
+      }
+      buffer = Buffer.concat([buffer, buf]);
+      consume();
+    };
+    const onEnd = () => {
+      if (done) return;
+      if (lines.length < wanted && buffer.length > 0) {
+        let lineBuf = buffer;
+        buffer = Buffer.alloc(0);
+        if (lineBuf[lineBuf.length - 1] === 0x0d) lineBuf = lineBuf.subarray(0, -1);
+        lines.push(lineBuf.toString('utf8'));
+      }
+      finish();
+    };
+    const onError = () => finish(new Error('Не удалось прочитать данные из stdin'));
+
+    timer = setTimeout(() => finish(new Error('Данные не получены из stdin за отведённое время')), timeoutMs);
+    stdin.on('data', onData);
+    stdin.on('end', onEnd);
+    stdin.on('error', onError);
+    stdin.resume();
+  });
+}
+
+/** Мастер-ключ хранилища из stdin (одна строка; в TTY — скрытый ввод). */
+export async function readVaultMasterKeyFromStdin({ stdin = process.stdin } = {}) {
+  let value = null;
+  if (stdin && stdin.isTTY) value = await readHidden('Мастер-ключ хранилища: ');
+  else {
+    const lines = await readStdinLines(1);
+    value = lines.length > 0 ? lines[0] : '';
+  }
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error('Мастер-ключ хранилища не получен из stdin');
+  }
+  return value.trim();
+}
+
 function testPassword(home) {
   if (!isTestHome(home, process.env)) return null;
   const value = process.env.BYOKDOCK_TEST_PASSWORD;
@@ -251,6 +373,264 @@ async function getProviderApiKey(home, alias) {
   value = String(value).trim();
   if (!value) throw new Error('API-ключ провайдера не может быть пустым');
   return value;
+}
+
+/** Включён ли автоматический vault через BYOKDOCK_VAULT_AUTO=1 (или true). */
+export function isVaultAutoEnvEnabled(env = process.env) {
+  if (!env) return false;
+  const value = env.BYOKDOCK_VAULT_AUTO;
+  if (value === true) return true;
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+/**
+ * Адаптер ОС-хранилища для автоматического vault (macOS Keychain / Linux
+ * keyring). adapter можно передать явно (тесты/встраивание). Для Windows и
+ * других платформ без адаптера — понятная ошибка с подсказкой про пароль.
+ */
+export function resolveAutoVaultAdapter({ platform = process.platform, adapter = null } = {}) {
+  if (adapter) return adapter;
+  if (platform !== 'darwin' && platform !== 'linux') {
+    const label = platform === 'win32' ? 'Windows' : String(platform);
+    throw new Error(
+      `Автоматическое хранилище (--vault-auto) не поддерживается на платформе ${label}: ` +
+        'нужен адаптер ОС-хранилища (для Windows — Electron safeStorage). ' +
+        'Запустите без --vault-auto с парольной фразой.',
+    );
+  }
+  const created = commandKeychainAdapter({ platform });
+  if (!created) {
+    throw new Error(
+      'Автоматическое хранилище (--vault-auto) недоступно: адаптер ОС-хранилища не создан. ' +
+        'Запустите без --vault-auto с парольной фразой.',
+    );
+  }
+  return created;
+}
+
+function readMasterKeyFromAdapter(adapter) {
+  let value;
+  try {
+    value = adapter.get();
+  } catch (err) {
+    if (err instanceof VaultError) throw err;
+    throw new KeychainAdapterError('Не удалось прочитать мастер-ключ из связки ключей', 'KEYCHAIN_READ_FAILED');
+  }
+  if (value === null || value === undefined) {
+    throw new KeychainAdapterError(
+      'Мастер-ключ хранилища не найден в связке ключей; хранилище нельзя открыть без него',
+      'KEY_MISSING',
+    );
+  }
+  if (typeof value !== 'string') {
+    throw new KeychainAdapterError('Адаптер связки ключей вернул некорректное значение', 'KEYCHAIN_READ_FAILED');
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new KeychainAdapterError(
+      'Мастер-ключ хранилища не найден в связке ключей; хранилище нельзя открыть без него',
+      'KEY_MISSING',
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Кодек автоматического хранилища v2 для runtime: read() расшифровывает
+ * vault.enc ключом из адаптера, write(data) перешифровывает через
+ * saveAutoVault. Мастер-ключ в кодеке не хранится — только в ОС-хранилище.
+ */
+export function createAutoVaultCodec({ home, adapter } = {}) {
+  if (typeof home !== 'string' || home.trim() === '') {
+    throw new Error('Не указан каталог хранилища');
+  }
+  if (
+    !adapter
+    || typeof adapter !== 'object'
+    || typeof adapter.get !== 'function'
+    || typeof adapter.set !== 'function'
+  ) {
+    throw new KeychainAdapterError(
+      'Адаптер связки ключей не передан или не поддерживает get/set (для Windows нужен адаптер Electron safeStorage)',
+      'KEYCHAIN_ADAPTER_INVALID',
+    );
+  }
+  return {
+    read() {
+      const key = readMasterKeyFromAdapter(adapter);
+      return readAutoVaultFile(vaultPath(home), key);
+    },
+    write(data) {
+      saveAutoVault({ home, data, adapter });
+    },
+  };
+}
+
+/**
+ * Адаптер с фиксированным мастер-ключом (передан из Electron safeStorage
+ * через stdin). Ключ не читается с диска и не логируется; set() запрещён,
+ * потому что смена ключа переданного извне не должна происходить незаметно.
+ */
+export function createFixedMasterKeyAdapter(masterKey) {
+  const validated = validateVaultMasterKey(masterKey);
+  const value = validated.toString('base64url');
+  return {
+    get() {
+      return value;
+    },
+    set() {
+      throw new KeychainAdapterError(
+        'Мастер-ключ хранилища передан из stdin — изменять его в этом режиме нельзя',
+        'KEYCHAIN_READ_ONLY',
+      );
+    },
+  };
+}
+
+/** Версия формата vault.enc без расшифровки (null — нет файла/не JSON). */
+function peekVaultVersion(home) {
+  let raw;
+  try {
+    raw = fs.readFileSync(vaultPath(home), 'utf8');
+  } catch {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed.version;
+  } catch {
+    // повреждённый файл разберут readVaultFile/openAutoVault с понятной ошибкой
+  }
+  return null;
+}
+
+/**
+ * Открыть хранилище для CLI.
+ *
+ * vaultAuto=true: ключ из ОС-хранилища через адаптер (или переданный adapter),
+ * openAutoVault без пароля; для legacy v1 пароль спрашивается один раз через
+ * passwordReader (миграция v1->v2 с резервной копией). Возвращает auto-кодек
+ * для runtime, пароль в этом режиме не хранится.
+ *
+ * vaultAuto=false: старый парольный путь readVaultFile. Если vault.enc уже
+ * v2 (без пароля), он открывается автоматически через адаптер — пароль не
+ * спрашивается; для такого vault тоже возвращается auto-кодек, чтобы persist
+ * не перезаписал v2 старым форматом.
+ */
+export async function openVaultForCli({
+  home,
+  vaultAuto = false,
+  adapter = null,
+  platform = process.platform,
+  passwordReader = null,
+  masterKey = null,
+} = {}) {
+  if (typeof home !== 'string' || home.trim() === '') {
+    throw new Error('Не указан каталог хранилища');
+  }
+  const askPassword = typeof passwordReader === 'function'
+    ? passwordReader
+    : () => getPassword(home);
+
+  if (masterKey !== null && masterKey !== undefined) {
+    if (typeof masterKey !== 'string' || masterKey.trim() === '') {
+      throw new VaultError('Мастер-ключ хранилища не получен из stdin', 'VAULT_KEY_INVALID');
+    }
+    let keychain;
+    try {
+      keychain = createFixedMasterKeyAdapter(masterKey.trim());
+    } catch (err) {
+      if (err instanceof VaultError && err.code === 'VAULT_KEY_INVALID') {
+        throw new VaultError(`Мастер-ключ хранилища из stdin некорректен: ${err.message}`, 'VAULT_KEY_INVALID');
+      }
+      throw new VaultError(
+        `Мастер-ключ хранилища из stdin некорректен: ${err && err.message ? err.message : 'ошибка'}`,
+        'VAULT_KEY_INVALID',
+      );
+    }
+    let opened;
+    try {
+      opened = openAutoVault({ home, adapter: keychain, legacyPassword: null });
+    } catch (err) {
+      if (!err || err.code !== 'MIGRATION_PASSWORD_REQUIRED') throw err;
+      const legacyPassword = await askPassword();
+      if (typeof legacyPassword !== 'string' || legacyPassword.length === 0) {
+        throw new Error('Парольная фраза не может быть пустой');
+      }
+      opened = openAutoVault({ home, adapter: keychain, legacyPassword });
+    }
+    return {
+      mode: 'auto',
+      data: opened.data,
+      keys: vaultKeys(opened.data),
+      password: null,
+      vaultCodec: createAutoVaultCodec({ home, adapter: keychain }),
+      adapter: keychain,
+      migrated: opened.migrated === true,
+    };
+  }
+
+  if (vaultAuto) {
+    const keychain = resolveAutoVaultAdapter({ platform, adapter });
+    let opened;
+    try {
+      opened = openAutoVault({ home, adapter: keychain, legacyPassword: null });
+    } catch (err) {
+      if (!err || err.code !== 'MIGRATION_PASSWORD_REQUIRED') throw err;
+      const legacyPassword = await askPassword();
+      if (typeof legacyPassword !== 'string' || legacyPassword.length === 0) {
+        throw new Error('Парольная фраза не может быть пустой');
+      }
+      opened = openAutoVault({ home, adapter: keychain, legacyPassword });
+    }
+    return {
+      mode: 'auto',
+      data: opened.data,
+      keys: vaultKeys(opened.data),
+      password: null,
+      vaultCodec: createAutoVaultCodec({ home, adapter: keychain }),
+      adapter: keychain,
+      migrated: opened.migrated === true,
+    };
+  }
+
+  if (peekVaultVersion(home) === AUTO_VAULT_FORMAT_VERSION) {
+    // Vault уже без пароля: старым парольным кодом его не открыть. Открываем
+    // через ОС-хранилище, чтобы serve/CLI продолжали работать после миграции.
+    let keychain;
+    try {
+      keychain = resolveAutoVaultAdapter({ platform, adapter });
+    } catch (err) {
+      throw new Error(`Хранилище создано в формате v2 (без пароля): ${err.message}`);
+    }
+    const opened = openAutoVault({ home, adapter: keychain, legacyPassword: null });
+    return {
+      mode: 'auto',
+      data: opened.data,
+      keys: vaultKeys(opened.data),
+      password: null,
+      vaultCodec: createAutoVaultCodec({ home, adapter: keychain }),
+      adapter: keychain,
+      migrated: false,
+    };
+  }
+
+  const password = await askPassword();
+  if (typeof password !== 'string' || password.length === 0) {
+    throw new Error('Парольная фраза не может быть пустой');
+  }
+  const data = readVaultFile(vaultPath(home), password);
+  return {
+    mode: 'password',
+    data,
+    keys: vaultKeys(data),
+    password,
+    vaultCodec: null,
+    adapter: null,
+    migrated: false,
+  };
 }
 
 function parseFlags(args, allowed, { booleans = [] } = {}) {
@@ -304,20 +684,42 @@ function parsePortFlag(value, min, max) {
   return port;
 }
 
+/** Разобрать аргументы `init`. */
+export function parseInitArgs(args) {
+  const { positional, flags } = parseFlags(args, [], { booleans: ['vault-auto', 'vault-master-key-stdin'] });
+  if (positional.length > 0) {
+    throw new Error('Использование: byokdock init [--vault-auto] [--vault-master-key-stdin]');
+  }
+  const parsed = {
+    vaultAuto: flags['vault-auto'] === true,
+  };
+  if (flags['vault-master-key-stdin'] === true) parsed.vaultMasterKeyStdin = true;
+  return parsed;
+}
+
 /** Разобрать аргументы `serve` без запуска сервера (удобно для тестов и GUI-обвязки). */
 export function parseServeArgs(args) {
-  const { positional, flags } = parseFlags(args, ['port'], { booleans: ['lan', 'password-stdin'] });
+  const { positional, flags } = parseFlags(
+    args,
+    ['port'],
+    { booleans: ['lan', 'password-stdin', 'vault-auto', 'vault-master-key-stdin'] },
+  );
   if (positional.length > 0) {
-    throw new Error('Использование: byokdock serve [--port 8787] [--lan] [--password-stdin]');
+    throw new Error('Использование: byokdock serve [--port 8787] [--lan] [--password-stdin] [--vault-auto] [--vault-master-key-stdin]');
   }
   const port = Object.hasOwn(flags, 'port') ? parsePortFlag(flags.port, 0, 65535) : DEFAULT_PORT;
   const lan = flags.lan === true;
-  return {
+  const parsed = {
     port,
     lan,
     host: lan ? LAN_HOST : HOST,
     passwordStdin: flags['password-stdin'] === true,
   };
+  // Обратная совместимость: без --vault-auto форма объекта прежняя (без лишнего
+  // поля), чтобы точные deepEqual-проверки старых вызовов не ломались.
+  if (flags['vault-auto'] === true) parsed.vaultAuto = true;
+  if (flags['vault-master-key-stdin'] === true) parsed.vaultMasterKeyStdin = true;
+  return parsed;
 }
 
 /** Разобрать аргументы `hermes-sync`. */
@@ -340,15 +742,43 @@ export function formatLanWarning(port) {
   );
 }
 
-async function cmdInit() {
+async function cmdInit(args = [], options = {}) {
+  const parsed = parseInitArgs(args);
+  const vaultMasterKeyStdin = parsed.vaultMasterKeyStdin === true;
+  const vaultAuto = parsed.vaultAuto === true || vaultMasterKeyStdin || isVaultAutoEnvEnabled(process.env);
   const home = getHome();
   if (fs.existsSync(configPath(home)) || fs.existsSync(vaultPath(home))) {
     throw new Error(`BYOK Dock уже инициализирован в ${home}: config.json или vault.enc уже существует. Ничего не перезаписано.`);
   }
   ensureHome(home);
-  const password = await getPassword(home, { confirm: true });
-  if (password.length < 8) {
-    process.stderr.write('Предупреждение: парольная фраза короче 8 символов — лучше выбрать длиннее.\n');
+  const vaultFile = vaultPath(home);
+  if (vaultAuto) {
+    let adapter;
+    if (vaultMasterKeyStdin) {
+      const masterKey = await readVaultMasterKeyFromStdin();
+      try {
+        adapter = createFixedMasterKeyAdapter(masterKey);
+      } catch (err) {
+        throw new VaultError(
+          `Мастер-ключ хранилища из stdin некорректен: ${err && err.message ? err.message : 'ошибка'}`,
+          err && err.code ? err.code : 'VAULT_KEY_INVALID',
+        );
+      }
+    } else {
+      adapter = resolveAutoVaultAdapter({
+        platform: options.platform || process.platform,
+        adapter: options.vaultAdapter || null,
+      });
+    }
+    // Пустое хранилище v2 без пароля; мастер-ключ остаётся в ОС-хранилище
+    // (или был передан из Electron safeStorage через stdin).
+    openAutoVault({ home, adapter, legacyPassword: null });
+  } else {
+    const password = await getPassword(home, { confirm: true });
+    if (password.length < 8) {
+      process.stderr.write('Предупреждение: парольная фраза короче 8 символов — лучше выбрать длиннее.\n');
+    }
+    writeVaultFile(vaultFile, emptyVaultData(), password);
   }
   const hubKey = generateHubKey();
   const record = createHubKeyRecord(hubKey);
@@ -360,8 +790,6 @@ async function cmdInit() {
     providers: {},
   };
 
-  const vaultFile = vaultPath(home);
-  writeVaultFile(vaultFile, emptyVaultData(), password);
   try {
     saveConfig(home, config);
   } catch (err) {
@@ -381,7 +809,7 @@ async function cmdInit() {
   process.stdout.write('Дальше: byokdock provider add <alias> --base-url <url> --models <m1,m2>\n');
 }
 
-async function cmdProviderAdd(args) {
+async function cmdProviderAdd(args, options = {}) {
   const { positional, flags } = parseFlags(args, ['base-url', 'models']);
   if (positional.length !== 1) {
     throw new Error('Использование: byokdock provider add <alias> --base-url <url> [--models m1,m2]');
@@ -397,11 +825,21 @@ async function cmdProviderAdd(args) {
     throw new Error(`Провайдер «${alias}» уже есть. Сначала удалите его: byokdock provider remove ${alias}`);
   }
 
-  const password = await getPassword(home);
-  const data = readVaultFile(vaultPath(home), password);
-  const keys = vaultKeys(data);
+  const opened = await openVaultForCli({
+    home,
+    vaultAuto: isVaultAutoEnvEnabled(process.env),
+    adapter: options.vaultAdapter || null,
+    platform: options.platform || process.platform,
+  });
   const apiKey = await getProviderApiKey(home, alias);
-  const runtime = createRuntime({ home, password, config, keys, vaultData: data });
+  const runtime = createRuntime({
+    home,
+    password: opened.password,
+    vaultCodec: opened.vaultCodec,
+    config,
+    keys: opened.keys,
+    vaultData: opened.data,
+  });
   runtime.addProvider({ alias, baseUrl, models, apiKey });
 
   process.stdout.write(`Провайдер «${alias}» добавлен.\n`);
@@ -409,7 +847,7 @@ async function cmdProviderAdd(args) {
   process.stdout.write(`  модели: ${models ? models.join(', ') : 'не заданы (будут запрошены у провайдера: GET /models)'}\n`);
 }
 
-async function cmdProviderList(args) {
+async function cmdProviderList(args, options = {}) {
   if (args.length > 0) throw new Error('Использование: byokdock provider list');
   const home = getHome();
   const config = loadConfig(home);
@@ -418,8 +856,13 @@ async function cmdProviderList(args) {
     process.stdout.write('Провайдеры не добавлены.\n');
     return;
   }
-  const password = await getPassword(home);
-  const keys = vaultKeys(readVaultFile(vaultPath(home), password));
+  const opened = await openVaultForCli({
+    home,
+    vaultAuto: isVaultAutoEnvEnabled(process.env),
+    adapter: options.vaultAdapter || null,
+    platform: options.platform || process.platform,
+  });
+  const keys = opened.keys;
   const width = Math.max(5, ...providers.map((p) => String(p.alias || '').length));
   process.stdout.write(`${'alias'.padEnd(width)}  ${'baseUrl'.padEnd(4)}  ключ      модели\n`);
   for (const p of providers) {
@@ -430,7 +873,7 @@ async function cmdProviderList(args) {
   }
 }
 
-async function cmdProviderRemove(args) {
+async function cmdProviderRemove(args, options = {}) {
   const { positional, flags } = parseFlags(args, []);
   if (Object.keys(flags).length > 0 || positional.length !== 1) {
     throw new Error('Использование: byokdock provider remove <alias>');
@@ -451,22 +894,36 @@ async function cmdProviderRemove(args) {
     throw new Error('Ключ провайдера в команде удаляется только через голосование устройств (раздел «Устройства и команда» в приложении).');
   }
 
-  const password = await getPassword(home);
-  const data = readVaultFile(vaultPath(home), password);
-  const keys = vaultKeys(data);
-  const runtime = createRuntime({ home, password, config, keys, vaultData: data });
+  const opened = await openVaultForCli({
+    home,
+    vaultAuto: isVaultAutoEnvEnabled(process.env),
+    adapter: options.vaultAdapter || null,
+    platform: options.platform || process.platform,
+  });
+  const runtime = createRuntime({
+    home,
+    password: opened.password,
+    vaultCodec: opened.vaultCodec,
+    config,
+    keys: opened.keys,
+    vaultData: opened.data,
+  });
   runtime.removeProvider(alias);
 
   process.stdout.write(`Провайдер «${alias}» удалён.\n`);
 }
 
-async function cmdKeyReset(args) {
+async function cmdKeyReset(args, options = {}) {
   if (args.length > 0) throw new Error('Использование: byokdock key reset');
   const home = getHome();
   const config = loadConfig(home);
-  const password = await getPassword(home);
-  // Проверяем парольную фразу: без неё ключ хаба не меняем.
-  readVaultFile(vaultPath(home), password);
+  // Проверяем доступ к хранилищу: без него ключ хаба не меняем.
+  await openVaultForCli({
+    home,
+    vaultAuto: isVaultAutoEnvEnabled(process.env),
+    adapter: options.vaultAdapter || null,
+    platform: options.platform || process.platform,
+  });
   const hubKey = resetHubKey(config);
   saveConfig(home, config);
 
@@ -500,15 +957,27 @@ async function resolveHubKeyForSync(home, config, hermesHome) {
   return entered;
 }
 
-async function cmdHermesSync(args) {
+async function cmdHermesSync(args, options = {}) {
   const { prune, port } = parseHermesSyncArgs(args);
 
   const home = getHome();
   const config = loadConfig(home);
-  const password = await getPassword(home);
-  const vaultData = readVaultFile(vaultPath(home), password);
-  const keys = vaultKeys(vaultData);
-  const runtime = createRuntime({ home, password, config, keys, vaultData });
+  const opened = await openVaultForCli({
+    home,
+    vaultAuto: isVaultAutoEnvEnabled(process.env),
+    adapter: options.vaultAdapter || null,
+    platform: options.platform || process.platform,
+  });
+  const vaultData = opened.data;
+  const keys = opened.keys;
+  const runtime = createRuntime({
+    home,
+    password: opened.password,
+    vaultCodec: opened.vaultCodec,
+    config,
+    keys,
+    vaultData,
+  });
   const candidates = await runtime.hermesProviders();
   const providers = candidates.filter((item) => item.models.length > 0);
   const skipped = candidates.filter((item) => item.models.length === 0).map((item) => item.alias);
@@ -573,24 +1042,66 @@ function listen(server, port, host = HOST) {
   });
 }
 
-async function cmdServe(args) {
-  const { port, lan, host, passwordStdin } = parseServeArgs(args);
+async function cmdServe(args, options = {}) {
+  const parsed = parseServeArgs(args);
+  const { port, lan, host, passwordStdin, vaultMasterKeyStdin } = parsed;
+  const vaultAuto = parsed.vaultAuto === true || vaultMasterKeyStdin === true || isVaultAutoEnvEnabled(process.env);
 
   const home = getHome();
   const config = loadConfig(home);
   for (const warning of permissionWarnings(home)) {
     process.stderr.write(`Предупреждение: ${warning}\n`);
   }
-  let password;
-  if (passwordStdin) {
-    // В терминале скрываем ввод (в консоли он не эхится); из pipe читаем одну строку.
-    password = process.stdin.isTTY ? await readHidden('Парольная фраза: ') : await readStdinLine();
-    if (!password) throw new Error('Парольная фраза не может быть пустой');
-  } else {
-    password = await getPassword(home);
+
+  // Мастер-ключ v2 из Electron safeStorage читается только из stdin (не argv/env).
+  // При --password-stdin следующая строка — пароль legacy-vault для миграции v1.
+  let vaultMasterKey = null;
+  let stdinPassword = null;
+  if (vaultMasterKeyStdin) {
+    if (process.stdin.isTTY) {
+      vaultMasterKey = await readVaultMasterKeyFromStdin();
+    } else {
+      const lines = await readStdinLines(passwordStdin ? 2 : 1);
+      const rawKey = lines.length > 0 ? lines[0] : '';
+      vaultMasterKey = typeof rawKey === 'string' ? rawKey.trim() : '';
+      if (!vaultMasterKey) throw new Error('Мастер-ключ хранилища не получен из stdin');
+      if (passwordStdin) stdinPassword = lines.length > 1 ? lines[1] : '';
+    }
   }
-  const vaultData = readVaultFile(vaultPath(home), password);
-  const keys = vaultKeys(vaultData);
+
+  const readServePassword = async () => {
+    let password;
+    if (stdinPassword !== null) {
+      if (!stdinPassword) throw new Error('Парольная фраза не может быть пустой');
+      password = stdinPassword;
+    } else if (passwordStdin) {
+      // В терминале скрываем ввод (в консоли он не эхится); из pipe читаем одну строку.
+      password = process.stdin.isTTY ? await readHidden('Парольная фраза: ') : await readStdinLine();
+      if (!password) throw new Error('Парольная фраза не может быть пустой');
+    } else if (vaultMasterKeyStdin && !process.stdin.isTTY) {
+      throw new Error(
+        'Хранилище создано в старом формате v1: для однократной миграции нужен пароль; передайте его через --password-stdin второй строкой после мастер-ключа.',
+      );
+    } else {
+      password = await getPassword(home);
+    }
+    return password;
+  };
+  const opened = await openVaultForCli({
+    home,
+    vaultAuto,
+    adapter: options.vaultAdapter || null,
+    platform: options.platform || process.platform,
+    passwordReader: readServePassword,
+    masterKey: vaultMasterKey,
+  });
+  if (opened.migrated) {
+    process.stderr.write(
+      'Хранилище v1 мигрировано в формат v2 без пароля; резервная копия сохранена в каталоге данных.\n',
+    );
+  }
+  const vaultData = opened.data;
+  const keys = opened.keys;
   for (const provider of Object.values(config.providers)) {
     if (provider && provider.alias && !Object.hasOwn(keys, provider.alias)) {
       process.stderr.write(`Предупреждение: для провайдера «${provider.alias}» нет ключа в хранилище.\n`);
@@ -598,7 +1109,14 @@ async function cmdServe(args) {
   }
 
   const log = createLogger();
-  const runtime = createRuntime({ home, password, config, keys, vaultData });
+  const runtime = createRuntime({
+    home,
+    password: opened.password,
+    vaultCodec: opened.vaultCodec,
+    config,
+    keys,
+    vaultData,
+  });
   let actualPort = port;
   const server = createDockServer({
     runtime,
@@ -846,7 +1364,8 @@ async function cmdRelay(args) {
   throw new Error('Использование: byokdock relay serve|agent|status ...');
 }
 
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), options = {}) {
+  const cliOptions = options && typeof options === 'object' ? options : {};
   const [command, ...rest] = argv;
   if (!command) {
     process.stdout.write(USAGE);
@@ -861,22 +1380,21 @@ export async function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (command === 'init') {
-    if (rest.length > 0) throw new Error('Использование: byokdock init');
-    await cmdInit();
+    await cmdInit(rest, cliOptions);
     return 0;
   }
   if (command === 'provider') {
     const [sub, ...args] = rest;
     if (sub === 'add') {
-      await cmdProviderAdd(args);
+      await cmdProviderAdd(args, cliOptions);
       return 0;
     }
     if (sub === 'list') {
-      await cmdProviderList(args);
+      await cmdProviderList(args, cliOptions);
       return 0;
     }
     if (sub === 'remove') {
-      await cmdProviderRemove(args);
+      await cmdProviderRemove(args, cliOptions);
       return 0;
     }
     throw new Error('Использование: byokdock provider add|list|remove ...');
@@ -884,17 +1402,17 @@ export async function main(argv = process.argv.slice(2)) {
   if (command === 'key') {
     const [sub, ...args] = rest;
     if (sub === 'reset') {
-      await cmdKeyReset(args);
+      await cmdKeyReset(args, cliOptions);
       return 0;
     }
     throw new Error('Использование: byokdock key reset');
   }
   if (command === 'serve') {
-    await cmdServe(rest);
+    await cmdServe(rest, cliOptions);
     return 0;
   }
   if (command === 'hermes-sync') {
-    await cmdHermesSync(rest);
+    await cmdHermesSync(rest, cliOptions);
     return 0;
   }
   if (command === 'device') {

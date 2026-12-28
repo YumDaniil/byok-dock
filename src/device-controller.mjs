@@ -477,13 +477,22 @@ export class DeviceController extends EventEmitter {
         const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
         const deviceId = this._field(payload.deviceId, 64) || null;
         const teamId = this._teamId(payload.teamId, { required: false });
-        const result = this.agent.keys.createKey({
-          type,
-          label,
-          deviceId: type === 'personal' ? deviceId : null,
-          actorId: localId,
-          teamId,
-        });
+        // v0.22: ручное создание личного-командного ключа не отзывает прежние —
+        // активных личных-командных ключей у устройства может быть несколько.
+        const result = type === 'personal'
+          ? this.agent.keys.createPersonalKey({
+            label,
+            deviceId: deviceId || null,
+            actorId: localId,
+            teamId,
+          })
+          : this.agent.keys.createKey({
+            type: 'team',
+            label,
+            deviceId: null,
+            actorId: localId,
+            teamId,
+          });
         if (type === 'personal' && deviceId && deviceId !== localId) {
           this.agent.queueKeyDelivery(deviceId, {
             keyId: result.record.id,
@@ -506,6 +515,16 @@ export class DeviceController extends EventEmitter {
         const result = this.agent.keys.setPersonalKey({ value, label, actorId: localId, teamId });
         await this.syncKeysToAll();
         return { ok: true, key: result.record, secretKey: result.secretKey, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.personal.revoke': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const keyId = this._field(payload.keyId, 64);
+        if (!keyId) throw new TeamError('Не указан ключ для отзыва', 'KEY_BAD_ID');
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const record = this.agent.keys.revokePersonalKey({ keyId, actorId: localId, teamId });
+        await this.syncKeysToAll();
+        return { ok: true, key: record, status: await this.agent.getLocalStatus() };
       }
 
       case 'keys.reveal': {
@@ -539,9 +558,36 @@ export class DeviceController extends EventEmitter {
         return { ok: true, reveal };
       }
 
+      case 'keys.outside.list': {
+        const includeRevoked = payload.includeRevoked === true;
+        const keys = this.agent.personalKeys.publicRecords({ includeRevoked });
+        return { ok: true, keys, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.outside.revoke': {
+        const localId = this.store.ensureIdentity().deviceId;
+        const keyId = this._field(payload.keyId, 64);
+        if (!keyId) throw new TeamError('Не указан ключ для отзыва', 'KEY_BAD_ID');
+        const reason = typeof payload.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : 'revoked';
+        const record = this.agent.personalKeys.revokeKey({ keyId, actorId: localId, reason });
+        return { ok: true, key: record, status: await this.agent.getLocalStatus() };
+      }
+
       case 'keys.receive': {
         const received = await this.receiveKeysFromPeers();
         return { ok: true, ...received, status: await this.agent.getLocalStatus() };
+      }
+
+      case 'keys.list': {
+        const teamId = this._teamId(payload.teamId, { required: false });
+        const personal = this.agent.personalKeys.publicRecords();
+        let team = [];
+        if (teamId) {
+          team = this.agent.keys.publicRecords({ teamId });
+        } else if (this.store.getTeam()) {
+          team = this.agent.keys.publicRecords();
+        }
+        return { ok: true, personal, team, status: await this.agent.getLocalStatus() };
       }
 
       case 'keys.settings.set': {

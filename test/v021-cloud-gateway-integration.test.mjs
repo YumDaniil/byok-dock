@@ -21,7 +21,7 @@ function fakeHash(seed) {
 function writeGatewayKeysHome(home, hubRecord) {
   const t = '2026-12-28T12:00:00.000Z';
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    version: '0.21.1', createdAt: t,
+    version: '0.22.0', createdAt: t,
     keyHash: hubRecord.keyHash, keySalt: hubRecord.keySalt, keyKdf: hubRecord.keyKdf,
     modelDisplayMode: 'plain', providers: {},
   }, null, 2), { mode: 0o600 });
@@ -106,7 +106,7 @@ test('cloud gateway v0.21: VPS-сервер + агент устройства + 
   const hubKey = generateHubKey();
   const hub = createHubKeyRecord(hubKey);
   fs.writeFileSync(`${deviceHome}/config.json`, JSON.stringify({
-    version: '0.21.1', createdAt: '2026-12-28T12:00:00.000Z',
+    version: '0.22.0', createdAt: '2026-12-28T12:00:00.000Z',
     keyHash: hub.keyHash, keySalt: hub.keySalt, keyKdf: hub.keyKdf,
     modelDisplayMode: 'plain', providers: {},
   }, null, 2), { mode: 0o600 });
@@ -199,7 +199,7 @@ test('cloud gateway v0.21: локальный API /api/cloud/gateway включ�
   const hubKey = generateHubKey();
   const hub = createHubKeyRecord(hubKey);
   fs.writeFileSync(`${home}/config.json`, JSON.stringify({
-    version: '0.21.1', createdAt: '2026-12-28T12:00:00.000Z',
+    version: '0.22.0', createdAt: '2026-12-28T12:00:00.000Z',
     keyHash: hub.keyHash, keySalt: hub.keySalt, keyKdf: hub.keyKdf,
     modelDisplayMode: 'plain', providers: {},
   }, null, 2), { mode: 0o600 });
@@ -209,7 +209,7 @@ test('cloud gateway v0.21: локальный API /api/cloud/gateway включ�
   try {
     process.env.BYOKDOCK_CLOUD_URL = cloudUrl;
     gateway = await startGateway({
-      config: { version: '0.21.1', providers: {} },
+      config: { version: '0.22.0', providers: {} },
       keys: {},
       authRecord: hub,
       usageHome: home,
@@ -264,7 +264,7 @@ test('cloud gateway v0.21: локальный API — approvals, audit и выб
   let gateway = null;
   try {
     gateway = await startGateway({
-      config: { version: '0.21.1', providers: {} },
+      config: { version: '0.22.0', providers: {} },
       keys: {},
       authRecord: hub,
       usageHome: home,
@@ -272,7 +272,11 @@ test('cloud gateway v0.21: локальный API — approvals, audit и выб
     // Агент стартует сам (gatewayEnabled:true) и подключается к шлюзу.
     await waitFor(() => fake.frames.some((frame) => frame.type === 'hello'), 5000);
     const hello = fake.frames.find((frame) => frame.type === 'hello');
-    assert.deepEqual(hello.keys.map((key) => key.keyId), ['hub'], 'по умолчанию только hub');
+    assert.deepEqual(
+      hello.keys.map((key) => key.keyId).sort(),
+      ['hub', 'key_1111111111111111', 'key_2222222222222222'].sort(),
+      'без gatewayKeyIds разрешены все активные ключи',
+    );
 
     let status = null;
     await waitFor(async () => {
@@ -284,8 +288,9 @@ test('cloud gateway v0.21: локальный API — approvals, audit и выб
     assert.deepEqual(status.approvals, []);
     assert.deepEqual(status.audit, []);
     assert.equal(status.gatewayKeyIds, null);
-    assert.equal(status.keys, 1);
+    assert.equal(status.keys, 3);
     assert.equal(status.availableKeys.length, 3);
+    assert.equal(status.availableKeys.every((key) => key.allowed), true, 'без allowlist разрешены все активные ключи');
     assert.deepEqual(status.availableKeys.find((key) => key.keyId === 'hub'), {
       keyId: 'hub', label: 'Ключ хаба', kind: 'hub', teamId: null, allowed: true,
     });
@@ -358,11 +363,11 @@ test('cloud gateway v0.21: локальный API — approvals, audit и выб
     });
     assert.equal(refreshed.status, 200);
     assert.equal(refreshed.json.gatewayKeyIds, null);
-    assert.equal(refreshed.json.keys, 1);
+    assert.equal(refreshed.json.keys, 3);
     await waitFor(() => fake.frames.filter((frame) => frame.type === 'keys').length >= 1, 3000);
     assert.deepEqual(
-      fake.frames.filter((frame) => frame.type === 'keys').at(-1).keys.map((key) => key.keyId),
-      ['hub'],
+      fake.frames.filter((frame) => frame.type === 'keys').at(-1).keys.map((key) => key.keyId).sort(),
+      ['hub', 'key_1111111111111111', 'key_2222222222222222'].sort(),
     );
 
     // Нельзя разрешить неизвестный ключ.

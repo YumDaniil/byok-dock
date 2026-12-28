@@ -18,9 +18,9 @@ import {
 import { APP_BUILD, APP_VERSION, SettingsStore, dataDirectory, defaultSettings, profileTarget } from '../src/settings-store.mjs';
 import { MemoryCredentials, SafeStorageCredentials } from '../src/credentials.mjs';
 
-test('windows: версия и настройки 0.21.1', () => {
-  assert.equal(APP_VERSION, '0.21.1');
-  assert.equal(APP_BUILD, '25');
+test('windows: версия и настройки 0.22.0', () => {
+  assert.equal(APP_VERSION, '0.22.0');
+  assert.equal(APP_BUILD, '26');
   const def = defaultSettings();
   assert.equal(def.port, 8787);
   assert.equal(def.mode, 'local');
@@ -59,7 +59,7 @@ test('windows: правила моста — пути API, методы, нас�
   assert.throws(() => parseSettingsPatch({ theme: 'neon' }), BridgeError);
   assert.throws(() => parseSettingsPatch({ remoteProfile: { mode: 'bad' } }), BridgeError);
 
-  assert.equal(DEVICE_ALLOWED_COMMANDS.length, 36);
+  assert.equal(DEVICE_ALLOWED_COMMANDS.length, 40);
   assert.equal(VALID_PERMISSIONS.length, 9);
   assert.ok(DEVICE_ALLOWED_COMMANDS.includes('keys.outside.create'));
   assert.ok(DEVICE_ALLOWED_COMMANDS.includes('team.group.create'));
@@ -79,6 +79,55 @@ test('windows: правила моста — пути API, методы, нас�
   assert.equal(req.id, 'opencode');
   assert.throws(() => parseIntegrationRequest({ id: 'hermes', alias: 'm', model: 'm', apiKey: 'k' }), BridgeError);
   assert.equal(MAX_BODY_BYTES, 2_000_000);
+});
+
+test('windows: команды ключей v0.22 в политике моста — списки только для чтения, отзыв по keyId', () => {
+  for (const command of ['keys.list', 'keys.outside.list', 'keys.outside.revoke', 'keys.personal.revoke']) {
+    assert.ok(DEVICE_ALLOWED_COMMANDS.includes(command), `в allowlist: ${command}`);
+  }
+
+  assert.deepEqual(parseDevicePayload({ command: 'keys.list' }), { command: 'keys.list', params: {} });
+  assert.deepEqual(parseDevicePayload({ command: 'keys.list', teamId: 'team_0123456789abcdef' }).params, {
+    teamId: 'team_0123456789abcdef',
+  });
+  assert.throws(() => parseDevicePayload({ command: 'keys.list', teamId: 'bad' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.list', value: 'byokdock_my_own_key_0123456789abcdef' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.list', secretKey: 'secret' }), BridgeError);
+
+  assert.deepEqual(parseDevicePayload({ command: 'keys.outside.list' }), { command: 'keys.outside.list', params: {} });
+  assert.deepEqual(parseDevicePayload({ command: 'keys.outside.list', includeRevoked: true }).params, { includeRevoked: true });
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.list', includeRevoked: 'yes' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.list', value: 'byokdock_my_own_key_0123456789abcdef' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.list', apiKey: 'secret' }), BridgeError);
+
+  const outside = parseDevicePayload({ command: 'keys.outside.revoke', keyId: 'key_0123456789abcdef' });
+  assert.equal(outside.params.keyId, 'key_0123456789abcdef');
+  assert.equal(
+    parseDevicePayload({ command: 'keys.outside.revoke', keyId: 'key_0123456789abcdef', reason: 'compromised' }).params.reason,
+    'compromised',
+  );
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.revoke' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.revoke', keyId: 42 }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.revoke', keyId: 'bad' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.revoke', keyId: 'key_0123456789abcdef', value: 'byokdock_secret_0123456789abcdef' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.outside.revoke', keyId: 'key_0123456789abcdef', secretKey: 'secret' }), BridgeError);
+
+  const personal = parseDevicePayload({
+    command: 'keys.personal.revoke',
+    keyId: 'key_0123456789abcdef',
+    teamId: 'team_0123456789abcdef',
+  });
+  assert.equal(personal.params.keyId, 'key_0123456789abcdef');
+  assert.equal(personal.params.teamId, 'team_0123456789abcdef');
+  assert.throws(() => parseDevicePayload({ command: 'keys.personal.revoke' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.personal.revoke', keyId: 'bad' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.personal.revoke', keyId: 'key_0123456789abcdef', teamId: 'bad' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.personal.revoke', keyId: 'key_0123456789abcdef', value: 'byokdock_secret_0123456789abcdef' }), BridgeError);
+  assert.throws(() => parseDevicePayload({ command: 'keys.personal.revoke', keyId: 'key_0123456789abcdef', apiKey: 'secret' }), BridgeError);
+
+  assert.equal(parseDevicePayload({ command: 'keys.create', type: 'personal' }).params.type, 'personal');
+  assert.equal(parseDevicePayload({ command: 'keys.create', type: 'team' }).params.type, 'team');
+  assert.throws(() => parseDevicePayload({ command: 'keys.create', type: 'root' }), BridgeError);
 });
 
 test('windows: хранилище пароля — safeStorage-обёртка и память', () => {

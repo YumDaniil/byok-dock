@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.21.1:
+# Self-тесты оболочки v0.22.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,10 +34,10 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.21.1 (локальный UI + мост + интеграции + устройства + аналитика + команды)"
+echo "Структурные проверки оболочки v0.22.0 (локальный UI + мост + интеграции + устройства + аналитика + команды)"
 
 # --- Файлы оболочки ---
-for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
+for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift VaultAuto.swift; do
   check "есть Sources/BYOKDock/$file" test -f "$SRC_DIR/$file"
 done
 for file in AppHeaderView.swift SettingsView.swift NativeControls.swift RemoteSettingsView.swift RemoteStatusBadge.swift ToolbarView.swift; do
@@ -178,7 +178,7 @@ contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
 contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
 not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
 contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
-contains "index.html: версия 0.21.1" "$UI_DIR/index.html" 'v0.21.1'
+contains "index.html: версия 0.22.0" "$UI_DIR/index.html" 'v0.22.0'
 contains "ui.css: .vote-overlay" "$UICSS" '.vote-overlay {'
 contains "ui.css: .vote-panel" "$UICSS" '.vote-panel {'
 contains "ui.css: .vote-actions" "$UICSS" '.vote-actions {'
@@ -260,14 +260,21 @@ not_contains_file "MenuBar: без openSettings" "$MENU" 'openSettings'
 # --- ServerController / ServerConfig / ThemeSync ---
 SERVER="$SRC_DIR/ServerController.swift"
 contains "ServerController: startFromUI" "$SERVER" 'func startFromUI() async'
-contains "ServerController: пароль из Keychain при запуске" "$SERVER" 'if passwordSavedInKeychain, let saved = keychain.readPassword()'
+contains "ServerController: план запуска из Keychain" "$SERVER" 'VaultLaunchPreparer.prepare'
 contains "ServerController: пароль только в stdin" "$SERVER" 'password + "\n"'
+contains "ServerController: миграция удаляет старый пароль" "$SERVER" 'VaultLaunchCompletion.legacyMigrationSucceeded'
 contains "ServerController: guard isLocalMode" "$SERVER" 'guard isLocalMode else { return }'
 CONFIG="$SRC_DIR/ServerConfig.swift"
 contains "ServerConfig: localUIPublicDirectory" "$CONFIG" 'static var localUIPublicDirectory'
 contains "ServerConfig: dataDirectoryPath" "$CONFIG" 'static var dataDirectoryPath'
 contains "ServerConfig: isAllowedLocalUIURL" "$CONFIG" 'static func isAllowedLocalUIURL'
 contains "ServerConfig: --password-stdin" "$CONFIG" '"--password-stdin"'
+contains "ServerConfig: --vault-auto" "$CONFIG" '"--vault-auto"'
+contains "ServerConfig: Keychain мастер-ключа byokdock-vault" "$CONFIG" 'byokdock-vault'
+contains "ServerConfig: аккаунт master-key" "$CONFIG" 'master-key'
+contains "VaultAuto: генерация мастер-ключа" "$SRC_DIR/VaultAuto.swift" 'static func generate() -> String?'
+contains "VaultAuto: keychain-адаптер протокол" "$SRC_DIR/VaultAuto.swift" 'protocol VaultKeychainAdapter'
+contains "VaultAuto: план vault-auto" "$SRC_DIR/VaultAuto.swift" 'case vaultAuto(legacyPassword: String?)'
 THEMESYNC="$SRC_DIR/ThemeSync.swift"
 contains "ThemeSync: setPreferences" "$THEMESYNC" 'func setPreferences'
 contains "ThemeSync: системная тема" "$THEMESYNC" 'AppleInterfaceThemeChangedNotification'
@@ -361,7 +368,7 @@ contains "ui.css: .log-box" "$UICSS" '.log-box {'
 contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
 contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
 
-# v0.21.1: облачный аккаунт (ник + пароль), устройства, синхронизация
+# v0.22.0: облачный аккаунт (ник + пароль), устройства, синхронизация
 contains "ui.js: loadCloud" "$UIJS" 'function loadCloud'
 contains "ui.js: renderAccount" "$UIJS" 'function renderAccount'
 contains "ui.js: cloudAccountApi" "$UIJS" 'function cloudAccountApi'
@@ -392,9 +399,9 @@ contains "Node: relay-config.mjs" "$ROOT/src/relay-config.mjs" 'export function 
 contains "Node: CLI account" "$ROOT/src/cli.mjs" "command === 'account'"
 contains "Node: CLI relay" "$ROOT/src/cli.mjs" "command === 'relay'"
 not_contains_file "ui.js: пароль не выводится" "$UIJS" 'esc(password)'
-contains "AppBridge: fallback версии 0.21.1" "$SRC_DIR/AppBridge.swift" '"0.21.1"'
+contains "AppBridge: fallback версии 0.22.0" "$SRC_DIR/AppBridge.swift" '"0.22.0"'
 
-# v0.21.1: облачные команды, приглашения и честное покрытие синхронизации
+# v0.22.0: облачные команды, приглашения и честное покрытие синхронизации
 contains "ui.js: облачные команды" "$UIJS" 'function cloudTeamsCardHtml'
 contains "ui.js: приглашение в команду" "$UIJS" 'function cloudInviteHtml'
 contains "ui.js: создание облачной команды" "$UIJS" 'cloudTeamCreateForm'
@@ -414,28 +421,28 @@ contains "ui.css: облачные команды" "$UICSS" '.cloud-teams-card'
 contains "ui.css: код приглашения" "$UICSS" '.cloud-invite-code'
 contains "ui.css: покрытие синхронизации" "$UICSS" '.cloud-sync-coverage'
 
-# v0.12.0: открытый визуал A+B, коллекция команд/связок, сворачиваемые группы, названия
-contains "ui.js: коллекция команд/связок" "$UIJS" 'function renderSidebarGroups'
+# v0.12.0: открытый визуал A+B, коллекция команд, сворачиваемые группы, названия
+contains "ui.js: коллекция команд" "$UIJS" 'function renderSidebarGroups'
 contains "ui.js: сворачивание групп" "$UIJS" 'function toggleNavGroup'
 contains "ui.js: сохранение сворачивания" "$UIJS" 'LS_NAV_GROUPS'
-contains "ui.js: экран группы" "$UIJS" 'function renderGroupView'
-contains "ui.js: активация команды/связки" "$UIJS" "bridgeCall('team.activate'"
-contains "ui.js: создание команды/связки" "$UIJS" 'function handleGroupCreateSubmit'
+contains "ui.js: экран команды" "$UIJS" 'function renderGroupView'
+contains "ui.js: активация команды" "$UIJS" "bridgeCall('team.activate'"
+contains "ui.js: создание команды" "$UIJS" 'function handleGroupCreateSubmit'
 contains "ui.js: переименование" "$UIJS" 'function handleGroupRenameSubmit'
 contains "ui.js: аккаунт устройства" "$UIJS" 'function teamAccountLabel'
 contains "ui.js: локальный аккаунт не привязан" "$UIJS" 'Локальный аккаунт не привязан'
 contains "ui.js: имя 1–40" "$UIJS" 'maxlength="40"'
-contains "ui.js: связка по умолчанию" "$UIJS" 'Моя связка'
+not_contains_file "ui.js: нет связки по умолчанию" "$UIJS" 'Моя связка'
 contains "ui.js: команда по умолчанию" "$UIJS" 'Моя команда'
-contains "index.html: группа Связки" "$UI_DIR/index.html" 'id="navGroupLinks"'
+not_contains_file "index.html: нет группы Связки" "$UI_DIR/index.html" 'id="navGroupLinks"'
 contains "index.html: группа Команды" "$UI_DIR/index.html" 'id="navGroupTeams"'
-contains "index.html: сворачивание Связок" "$UI_DIR/index.html" 'data-action="toggle-nav-group" data-group="links"'
+not_contains_file "index.html: нет сворачивания Связок" "$UI_DIR/index.html" 'data-action="toggle-nav-group" data-group="links"'
 contains "index.html: сворачивание Команд" "$UI_DIR/index.html" 'data-action="toggle-nav-group" data-group="teams"'
-contains "index.html: view-link" "$UI_DIR/index.html" 'id="view-link"'
+not_contains_file "index.html: нет view-link" "$UI_DIR/index.html" 'id="view-link"'
 contains "index.html: view-team" "$UI_DIR/index.html" 'id="view-team"'
 contains "index.html: view-team-create" "$UI_DIR/index.html" 'id="view-team-create"'
 contains "index.html: view-team-join" "$UI_DIR/index.html" 'id="view-team-join"'
-contains "index.html: view-link-create" "$UI_DIR/index.html" 'id="view-link-create"'
+not_contains_file "index.html: нет view-link-create" "$UI_DIR/index.html" 'id="view-link-create"'
 contains "ui.css: сетка 12 колонок" "$UICSS" 'repeat(12, minmax(0, 1fr))'
 contains "ui.css: сpan 8" "$UICSS" 'grid-column: span 8;'
 contains "ui.css: span 4" "$UICSS" 'grid-column: span 4;'
@@ -461,7 +468,7 @@ contains "Swift: allowlist team.activate" "$SRC_DIR/DeviceAgentController.swift"
 contains "Swift: teamId в парсере" "$SRC_DIR/DeviceAgentController.swift" 'func teamId('
 contains "Swift: имя команды до 40" "$SRC_DIR/DeviceAgentController.swift" 'maxLength: 40, required: false'
 
-# v0.21.1: три типа BYOK-ключей, личный ключ вне команды, группы и лимиты
+# v0.22.0: три типа BYOK-ключей, личный ключ вне команды, группы и лимиты
 contains "Node: personal-keys.mjs" "$ROOT/src/personal-keys.mjs" 'export class PersonalKeyStore'
 contains "Node: personal-outside тип" "$ROOT/src/personal-keys.mjs" "PERSONAL_OUTSIDE_TYPE = 'personal-outside'"
 contains "ui.js: ключ вне команды" "$UIJS" 'function accountPersonalKeyCardHtml'
@@ -486,7 +493,111 @@ contains "Node: usage-limits субъектные" "$ROOT/src/usage-limits.mjs" 
 contains "Node: usage-access personal-outside" "$ROOT/src/usage-access.mjs" 'limitTargetInfo'
 contains "Node: тест v0.13" "$ROOT/test/v013-keys-limits.test.mjs" 'v0.13 personal-outside'
 
-# v0.21.1: облачный шлюз - подтверждения клиентов, выбор ключей, аудит, настройки Hermes
+# v0.22.0: раздел API-ключи — три вкладки, личные/командные/личные-командные, без связок и ключа хаба
+contains "index.html: пункт меню API-ключи" "$UI_DIR/index.html" 'data-action="nav" data-view="api-keys"'
+contains "index.html: экран API-ключи" "$UI_DIR/index.html" 'id="view-api-keys"'
+contains "index.html: контент API-ключи" "$UI_DIR/index.html" 'id="apiKeysContent"'
+contains "ui.js: вкладки API-ключей" "$UIJS" 'const KEYS_TABS = ['
+contains "ui.js: вкладка Личные" "$UIJS" "label: 'Личные'"
+contains "ui.js: вкладка Командные" "$UIJS" "label: 'Командные'"
+contains "ui.js: вкладка Личные в командах" "$UIJS" "label: 'Личные в командах'"
+contains "ui.js: рендер API-ключей" "$UIJS" 'function renderApiKeys'
+contains "ui.js: личная вкладка" "$UIJS" 'function apiKeysPersonalPanelHtml'
+contains "ui.js: командная вкладка" "$UIJS" 'function apiKeysTeamPanelHtml'
+contains "ui.js: личные в командах вкладка" "$UIJS" 'function apiKeysPersonalTeamPanelHtml'
+contains "ui.js: загрузка API-ключей" "$UIJS" 'function loadApiKeysView'
+contains "ui.js: форма создания личного ключа" "$UIJS" 'keysOutsideCreateForm'
+contains "ui.js: форма создания командного ключа" "$UIJS" 'keysTeamCreateForm'
+contains "ui.js: форма создания личного-командного ключа" "$UIJS" 'keysPersonalTeamCreateForm'
+contains "ui.js: выбор команды для командного ключа" "$UIJS" 'keysTeamCreateTeam'
+contains "ui.js: выбор команды для личного-командного ключа" "$UIJS" 'keysPersonalTeamCreateTeam'
+contains "ui.js: кнопка создать личный ключ" "$UIJS" 'Создать личный ключ'
+contains "ui.js: пустое состояние личных ключей" "$UIJS" 'Личных ключей пока нет'
+contains "ui.js: бейдж обще-командного ключа" "$UIJS" 'ОБЩЕ-КОМАНДНЫЙ'
+contains "ui.js: бейдж лично-командного ключа" "$UIJS" 'ЛИЧНЫЙ-КОМАНДНЫЙ'
+contains "ui.js: вкладки data-action keys-tab" "$UIJS" 'data-action="keys-tab"'
+contains "ui.js: отзыв личного ключа" "$UIJS" 'data-action="keys-outside-revoke"'
+contains "ui.js: отзыв личного-командного ключа" "$UIJS" 'data-action="keys-personal-team-revoke"'
+contains "ui.js: показ личного ключа" "$UIJS" 'data-action="keys-outside-reveal"'
+contains "ui.js: bridgeCall keys.outside.create" "$UIJS" "bridgeCall('keys.outside.create'"
+contains "ui.js: bridgeCall keys.outside.revoke" "$UIJS" "bridgeCall('keys.outside.revoke'"
+contains "ui.js: bridgeCall keys.outside.list" "$UIJS" "bridgeCall('keys.outside.list'"
+contains "ui.js: bridgeCall keys.personal.revoke" "$UIJS" "bridgeCall('keys.personal.revoke'"
+contains "ui.js: bridgeCall keys.create" "$UIJS" "bridgeCall('keys.create'"
+contains "ui.js: keys.create type team" "$UIJS" "type: 'team'"
+contains "ui.js: keys.create type personal" "$UIJS" "type: 'personal'"
+contains "ui.js: showSecretOnce для новых ключей" "$UIJS" 'showSecretOnce({ keyId:'
+contains "ui.js: чужие личные ключи без показа" "$UIJS" 'const canReveal = !revoked && record.isLocal'
+contains "ui.js: фильтр командных ключей" "$UIJS" "record.type === 'team'"
+contains "ui.js: фильтр личных-командных ключей" "$UIJS" "record.type === 'personal'"
+contains "ui.js: карточка ключей на экране команды" "$UIJS" 'deviceKeysCardHtml(scopedDs)'
+contains "ui.js: миграция активной группы link" "$UIJS" 'function migrateActiveLinkGroup'
+contains "ui.js: проверка активной группы link" "$UIJS" "status.activeKind !== 'link'"
+contains "ui.js: переход из link на обзор" "$UIJS" "navigate('overview')"
+not_contains_file "ui.js: нет Создать связку" "$UIJS" 'Создать связку'
+not_contains_file "ui.js: нет Связка по умолчанию" "$UIJS" 'Моя связка'
+not_contains_file "ui.js: нет Связка «" "$UIJS" 'Связка «'
+not_contains_file "ui.js: нет option связка" "$UIJS" 'option value="связка"'
+not_contains_file "ui.js: нет data-kind link" "$UIJS" 'data-kind="link"'
+not_contains_file "ui.js: нет скрытого меню Связки" "$UIJS" 'navLinksItems'
+not_contains_file "index.html: нет текста Связки" "$UI_DIR/index.html" 'Связки'
+not_contains_file "index.html: нет Создать связку" "$UI_DIR/index.html" 'Создать связку'
+not_contains_file "ui.js: нет показа hub key" "$UIJS" 'hubKeyDisplay'
+not_contains_file "ui.js: нет кнопки toggle-hub-key" "$UIJS" 'toggle-hub-key'
+not_contains_file "ui.js: нет кнопки copy-hub-key" "$UIJS" 'copy-hub-key'
+not_contains_file "ui.js: нет updateHubKeyDisplay" "$UIJS" 'updateHubKeyDisplay'
+not_contains_file "ui.js: нет maskHubKey" "$UIJS" 'maskHubKey'
+not_contains_file "ui.js: нет hubKeyRevealed" "$UIJS" 'hubKeyRevealed'
+not_contains_file "ui.js: нет карточки Ключ хаба" "$UIJS" '<h3>Ключ хаба</h3>'
+contains "ui.js: ссылка интеграций в API-ключи" "$UIJS" 'Перейти в API-ключи'
+contains "ui.js: ссылка аккаунта в API-ключи" "$UIJS" 'Открыть API-ключи'
+not_contains_file "ui.js: нет record.hash" "$UIJS" 'record.hash'
+not_contains_file "ui.js: нет rawKey" "$UIJS" 'rawKey'
+not_contains_file "index.html: нет secretKey" "$UI_DIR/index.html" 'secretKey'
+contains "ui.css: вкладки API-ключей" "$UICSS" '.keys-tabs {'
+contains "ui.css: личная панель ключей" "$UICSS" '.keys-panel--personal'
+contains "ui.css: командная панель ключей" "$UICSS" '.keys-panel--team'
+contains "ui.css: лично-командная панель ключей" "$UICSS" '.keys-panel--personal-team'
+contains "ui.css: бейдж командного ключа" "$UICSS" '.key-type-badge--team'
+contains "ui.css: бейдж лично-командного ключа" "$UICSS" '.key-type-badge--personal-team'
+contains "ui.css: строка командного ключа" "$UICSS" '.api-key-row--team'
+contains "ui.css: строка лично-командного ключа" "$UICSS" '.api-key-row--personal-team'
+
+# v0.23.0: обязательный облачный аккаунт - гейт разделов, офлайн-режим, без автосоздания ключей
+contains "index.html: стартовый cloud-gate" "$UI_DIR/index.html" 'data-cloud-gate="loading"'
+contains "index.html: аккаунт стартовый" "$UI_DIR/index.html" 'id="view-account" data-view="account"'
+contains "index.html: экран загрузки аккаунта" "$UI_DIR/index.html" 'Загружаем облачный аккаунт'
+contains "ui.js: isCloudLoggedIn" "$UIJS" 'function isCloudLoggedIn'
+contains "ui.js: applyCloudGate" "$UIJS" 'function applyCloudGate'
+contains "ui.js: cloudGatePhase" "$UIJS" 'function cloudGatePhase'
+contains "ui.js: cloudViewAllowed" "$UIJS" 'function cloudViewAllowed'
+contains "ui.js: refreshCloudSession" "$UIJS" 'function refreshCloudSession'
+contains "ui.js: renderCloudOffline" "$UIJS" 'function renderCloudOffline'
+contains "ui.js: afterCloudAuth" "$UIJS" 'function afterCloudAuth'
+contains "ui.js: cloudOfflineBannerHtml" "$UIJS" 'function cloudOfflineBannerHtml'
+contains "ui.js: retryCloudConnection" "$UIJS" 'function retryCloudConnection'
+contains "ui.js: офлайн-сообщение" "$UIJS" 'Нет связи с облачным сервером. Доступны настройки и хранилище.'
+contains "ui.js: настройки подключения к серверу" "$UIJS" 'Настройки подключения к серверу'
+contains "ui.js: вход обязателен" "$UIJS" 'Вход обязателен: без облачного аккаунта доступны только вход/регистрация и настройки подключения к серверу.'
+contains "ui.js: редирект без входа" "$UIJS" "if ((gatePhase === 'loading' || gatePhase === 'logged-out') && view !== 'account')"
+contains "ui.js: офлайн-гейт разделов" "$UIJS" "if (gatePhase === 'offline' && view !== 'account' && view !== 'settings')"
+contains "ui.js: кнопка повторить связь" "$UIJS" 'data-action="cloud-retry"'
+contains "ui.js: после входа обзор" "$UIJS" "navigate('overview', { updateHash: true, silent: true })"
+contains "ui.js: после входа аккаунт офлайн" "$UIJS" "navigate('account', { updateHash: true, silent: true })"
+AUTH_CALLS=$(awk '/async function handleAccountLogin/,/async function handleAccountPassword/' "$UIJS" | grep -Fc 'afterCloudAuth();' || true)
+check "ui.js: вход/регистрация/восстановление открывают обзор" test "$AUTH_CALLS" -eq 3
+contains "ui.js: коды восстановления на обзоре" "$UIJS" 'const recovery = cloudRecoveryHtml();'
+contains "ui.js: навигация скрывает пункты" "$UIJS" 'button.hidden = !visible'
+contains "ui.css: гейт loading/logged-out" "$UICSS" 'html[data-cloud-gate="logged-out"] .nav-item[data-view]:not([data-view="account"])'
+contains "ui.css: офлайн без групп" "$UICSS" 'html[data-cloud-gate="offline"] .nav-groups'
+contains "ui.css: офлайн-карточка" "$UICSS" '.cloud-offline-card'
+contains "ui.css: карточка загрузки" "$UICSS" '.cloud-gate-loading-card'
+AUTH_BLOCK_KEYS=$(awk '/async function handleAccountLogin/,/async function handleAccountPassword/' "$UIJS" | grep -Ec 'keys\.(create|outside\.create)|showSecretOnce' || true)
+check "ui.js: вход/регистрация не создают ключи" test "$AUTH_BLOCK_KEYS" -eq 0
+AUTH_HTML_KEYS=$(awk '/function cloudAuthHtml/,/function cloudProfileCardHtml/' "$UIJS" | grep -Ec 'Создать ключ|keys\.create|Ключ хаба' || true)
+check "ui.js: экран входа без создания ключа хаба" test "$AUTH_HTML_KEYS" -eq 0
+
+# v0.22.0: облачный шлюз - подтверждения клиентов, выбор ключей, аудит, настройки Hermes
 contains "ui.js: подтверждения клиентов шлюза" "$UIJS" 'cloudGatewayApprovals'
 contains "ui.js: карточки подтверждения" "$UIJS" 'cloud-gateway-approval-actions'
 contains "ui.js: кнопка Разрешить" "$UIJS" 'data-action="cloud-gateway-approve"'
@@ -495,7 +606,7 @@ contains "ui.js: API подтверждения" "$UIJS" '/api/cloud/gateway/app
 contains "ui.js: помнить клиента" "$UIJS" 'rememberDays'
 contains "ui.js: выбор availableKeys" "$UIJS" 'availableKeys'
 contains "ui.js: переключатель ключа" "$UIJS" 'data-action="cloud-gateway-key-toggle"'
-contains "ui.js: предупреждение про ключ хаба" "$UIJS" 'По умолчанию разрешён только ключ хаба.'
+contains "ui.js: подсказка про все активные ключи" "$UIJS" 'По умолчанию разрешены все активные BYOK-ключи. Снимите галочки с тех, которым облачный шлюз не нужен.'
 contains "ui.js: последние запросы" "$UIJS" 'Запросов пока нет'
 contains "ui.js: лимит аудита" "$UIJS" 'CLOUD_GATEWAY_AUDIT_LIMIT = 8'
 contains "ui.js: копирование настроек Hermes" "$UIJS" 'data-action="cloud-gateway-copy"'
@@ -541,12 +652,12 @@ contains "build-macos: вызывает refresh-macos-icon-cache.sh" "$ROOT/scri
 contains "verify-macos-bundle: сверяет sha256 AppIcon.icns" "$ROOT/scripts/verify-macos-bundle.sh" 'shasum -a 256'
 
 # --- Версии ---
-check "Info.plist: версия 0.21.1" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.21.1'"
-check "Info.plist: build 25" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '25'"
-check "project.yml: MARKETING_VERSION 0.21.1" bash -c "grep -q 'MARKETING_VERSION: \"0.21.1\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 25" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"25\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.21.1" bash -c "grep -q 'BYOKDOCK_VERSION:-0.21.1' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.21.1" bash -c "grep -q '^VERSION=\"0.21.1\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.22.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.22.0'"
+check "Info.plist: build 26" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '26'"
+check "project.yml: MARKETING_VERSION 0.22.0" bash -c "grep -q 'MARKETING_VERSION: \"0.22.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 26" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"26\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.22.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.22.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.22.0" bash -c "grep -q '^VERSION=\"0.22.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'
@@ -571,10 +682,32 @@ else
   sed -n '1,60p' "$TMP_DIR/compile.log"
 fi
 
+echo "Swift self-test vault без пароля (мастер-ключ, Keychain, аргументы, миграция)"
+if xcrun swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos14.0 \
+  "$SRC_DIR/ServerConfig.swift" \
+  "$SRC_DIR/KeychainStore.swift" \
+  "$SRC_DIR/VaultAuto.swift" \
+  "$ROOT/macos/Tests/VaultAutoSelfTest.swift" -o "$TMP_DIR/vault-auto-test" >"$TMP_DIR/vault-auto-compile.log" 2>&1; then
+  pass "VaultAutoSelfTest компилируется"
+  if "$TMP_DIR/vault-auto-test" >"$TMP_DIR/vault-auto.log" 2>&1; then
+    pass "VaultAutoSelfTest выполнен"
+    grep -c "  PASS  " "$TMP_DIR/vault-auto.log" | awk '{print "  INFO  Swift PASS-проверок vault-auto: " $1}'
+    tail -1 "$TMP_DIR/vault-auto.log"
+  else
+    fail "VaultAutoSelfTest выполнен"
+    grep "  FAIL  " "$TMP_DIR/vault-auto.log" | head -30
+    tail -20 "$TMP_DIR/vault-auto.log"
+  fi
+else
+  fail "VaultAutoSelfTest компилируется"
+  sed -n '1,80p' "$TMP_DIR/vault-auto-compile.log"
+fi
+
 echo "Swift self-test моста/локальной схемы/офлайн-состояний"
 if xcrun swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos14.0 \
   "$SRC_DIR/ServerConfig.swift" \
   "$SRC_DIR/KeychainStore.swift" \
+  "$SRC_DIR/VaultAuto.swift" \
   "$SRC_DIR/RemoteProfile.swift" \
   "$SRC_DIR/SSHCommandBuilder.swift" \
   "$SRC_DIR/RemoteServerController.swift" \

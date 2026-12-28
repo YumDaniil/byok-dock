@@ -2,7 +2,10 @@ import Foundation
 import Combine
 
 /// Управляет встроенным Node-сервером BYOK Dock: запуск, остановка, перезапуск, статус.
-/// Пароль хранилища передаётся серверу только через stdin и никогда не пишется в журнал.
+/// Хранилище открывается без пароля: мастер-ключ 32 байта (base64url) лежит в
+/// Keychain (`byokdock-vault` / `master-key`), сервер запускается с `--vault-auto`.
+/// Старый пароль vault (v1) передаётся только через stdin и только один раз —
+/// для миграции v1→v2; аварийный пароль остаётся на случай недоступного Keychain.
 @MainActor
 final class ServerController: NSObject, ObservableObject {
     enum State: Equatable {
@@ -36,13 +39,28 @@ final class ServerController: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .stopped
     @Published private(set) var logLines: [String] = []
+    /// Мастер-ключ vault (или старый пароль для миграции) сохранён в Keychain.
+    /// UI показывает это как «пароль сохранён»; для новых профилей это мастер-ключ.
     @Published private(set) var passwordSavedInKeychain: Bool = false
     @Published private(set) var activePort: Int?
     @Published private(set) var activeLan: Bool = false
 
     let settings: AppSettings
 
-    private let keychain: KeychainStore
+    private enum PasswordPurpose {
+        /// Однократная миграция старого vault v1: пароль идёт в `--vault-auto --password-stdin`.
+        case legacyMigration
+        /// Keychain недоступен: аварийный старый парольный запуск.
+        case emergency
+    }
+
+    private enum LaunchMode {
+        case vaultAuto(legacyPassword: String?, fromKeychain: Bool)
+        case password(String, saveToKeychain: Bool, fromKeychain: Bool)
+    }
+
+    private let keychain: VaultKeychainAdapter
+    private let vaultKindProvider: () -> VaultFileKind
     private let healthSession: URLSession
     private var process: Process?
     private var stdinPipe: Pipe?
@@ -51,15 +69,21 @@ final class ServerController: NSObject, ObservableObject {
     private var launchID = UUID()
     private var isRestarting = false
     private var unlockedPassword: String?
+    private var pendingPurpose: PasswordPurpose?
     private var stdoutBuffer = ""
     private var stderrBuffer = ""
     private var recentStderr = ""
     private let maxLogLines = 400
     private let maxStderrChars = 16_000
 
-    init(settings: AppSettings, keychain: KeychainStore = KeychainStore()) {
+    init(
+        settings: AppSettings,
+        keychain: VaultKeychainAdapter = SystemVaultKeychain(),
+        vaultKindProvider: @escaping () -> VaultFileKind = { VaultFileInspector.inspect(fileURL: ServerConfig.vaultFileURL) }
+    ) {
         self.settings = settings
         self.keychain = keychain
+        self.vaultKindProvider = vaultKindProvider
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 1.0
         configuration.timeoutIntervalForResource = 1.5
@@ -67,18 +91,18 @@ final class ServerController: NSObject, ObservableObject {
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         self.healthSession = URLSession(configuration: configuration)
         super.init()
-        self.passwordSavedInKeychain = keychain.hasPassword()
+        self.passwordSavedInKeychain = keychain.hasMasterKey() || keychain.hasLegacyPassword()
     }
 
     /// Есть ли разблокированный пароль в памяти (без раскрытия значения).
     var hasUnlockedPassword: Bool { unlockedPassword != nil }
 
-    /// Пароль vault только для локального stdio-runtime устройств (sync):
-    /// из памяти или Keychain. В LAN, веб-UI и журналы не передаётся.
+    /// Старый пароль vault только для локального stdio-runtime устройств (sync):
+    /// из памяти или старой записи Keychain. Для новых профилей (vault v2 без
+    /// пароля) возвращает nil; в LAN, веб-UI и журналы не передаётся.
     func deviceSyncPassword() -> String? {
         if let unlockedPassword { return unlockedPassword }
-        if passwordSavedInKeychain, let saved = keychain.readPassword() { return saved }
-        return nil
+        return keychain.readLegacyPassword()
     }
 
     /// В удалённом режиме локальный сервер не запускается (активен один сервер).
@@ -86,7 +110,9 @@ final class ServerController: NSObject, ObservableObject {
 
     /// Можно ли перезапустить сервер без нового ввода пароля (в памяти или в Keychain).
     private var canRestartWithoutPrompt: Bool {
-        unlockedPassword != nil || passwordSavedInKeychain
+        if unlockedPassword != nil { return true }
+        if passwordSavedInKeychain { return true }
+        return keychain.hasMasterKey() || keychain.hasLegacyPassword()
     }
 
     /// Перезапустит ли сервер применение настроек порта/LAN.
@@ -96,7 +122,7 @@ final class ServerController: NSObject, ObservableObject {
         case .running, .starting:
             return true
         case .error:
-            return unlockedPassword != nil
+            return true
         default:
             return false
         }
@@ -104,26 +130,30 @@ final class ServerController: NSObject, ObservableObject {
 
     // MARK: Публичные действия
 
-    /// Автозапуск при открытии приложения: пароль из Keychain или запрос пароля.
+    /// Автозапуск при открытии приложения: мастер-ключ из Keychain (без пароля),
+    /// миграция старого v1 по сохранённому паролю или однократный запрос пароля.
     func startOnLaunch() async {
         guard isLocalMode else { return }
         guard case .stopped = state else { return }
         refreshKeychainStatus()
-        if let saved = keychain.readPassword() {
-            appendLog("Пароль хранилища найден в Keychain — авто-разблокировка.")
-            await start(password: saved, saveToKeychain: false, fromKeychain: true)
-        } else {
-            appendLog("Пароль хранилища не сохранён в Keychain — нужен ввод.")
-            state = .needsPassword(message: nil)
-        }
+        await startPrepared()
     }
 
-    /// Ввод пароля пользователем. При успешном запуске пароль сохраняется в Keychain.
+    /// Ввод пароля пользователем.
+    /// Для старого vault v1 — однократная миграция v1→v2 (пароль не сохраняется).
+    /// Если Keychain недоступен — аварийный парольный запуск с сохранением пароля.
     func submitPassword(_ password: String) async {
         guard isLocalMode else { return }
         guard !password.isEmpty else { return }
         if state == .running || state == .starting { return }
-        await start(password: password, saveToKeychain: true, fromKeychain: false)
+        let purpose = pendingPurpose ?? (keychain.hasMasterKey() ? .legacyMigration : .emergency)
+        pendingPurpose = nil
+        switch purpose {
+        case .legacyMigration:
+            await start(mode: .vaultAuto(legacyPassword: password, fromKeychain: false))
+        case .emergency:
+            await start(mode: .password(password, saveToKeychain: true, fromKeychain: false))
+        }
     }
 
     /// Кнопка «Запустить» в окне/меню.
@@ -139,19 +169,13 @@ final class ServerController: NSObject, ObservableObject {
         }
     }
 
-    /// Запуск из веб-UI/моста: пароль из памяти, затем из Keychain, иначе запрос пароля.
+    /// Запуск из веб-UI/моста: план по Keychain/vault, пароль только для миграции.
     func startFromUI() async {
         guard isLocalMode else { return }
         switch state {
         case .stopped, .error:
-            if let password = unlockedPassword {
-                await start(password: password, saveToKeychain: false, fromKeychain: false)
-            } else if passwordSavedInKeychain, let saved = keychain.readPassword() {
-                await start(password: saved, saveToKeychain: false, fromKeychain: true)
-            } else {
-                refreshKeychainStatus()
-                state = .needsPassword(message: nil)
-            }
+            refreshKeychainStatus()
+            await startPrepared()
         default:
             break
         }
@@ -181,22 +205,22 @@ final class ServerController: NSObject, ObservableObject {
         case .running, .starting:
             Task { await self.restart() }
         case .error:
-            if unlockedPassword != nil {
-                Task { await self.restart() }
-            }
+            Task { await self.restart() }
         default:
             break
         }
     }
 
-    /// «Забыть пароль»: удалить запись из Keychain и пароль из памяти приложения.
-    /// Уже запущенный сервер продолжает работать; после остановки/перезапуска
-    /// (и при следующем запуске приложения) пароль нужно ввести снова.
+    /// «Забыть пароль»: удалить старый пароль v1 из Keychain и памяти приложения.
+    /// Мастер-ключ v2 не удаляется — иначе потеряется доступ к хранилищу без пароля.
     func forgetPassword() {
-        let ok = keychain.deletePassword()
+        let legacyDeleted = keychain.deleteLegacyPassword()
         unlockedPassword = nil
+        pendingPurpose = nil
         refreshKeychainStatus()
-        if ok {
+        if keychain.hasMasterKey() {
+            appendLog("Старый пароль удалён из памяти и Keychain; мастер-ключ хранилища сохранён — запуск остаётся без пароля.")
+        } else if legacyDeleted {
             appendLog("Пароль удалён из Keychain и из памяти приложения.")
         } else {
             appendLog("Не удалось удалить пароль из Keychain; пароль удалён только из памяти приложения.")
@@ -204,7 +228,7 @@ final class ServerController: NSObject, ObservableObject {
     }
 
     func refreshKeychainStatus() {
-        passwordSavedInKeychain = keychain.hasPassword()
+        passwordSavedInKeychain = keychain.hasMasterKey() || keychain.hasLegacyPassword()
     }
 
     /// Запись строки в журнал приложения (используется, в том числе, WKWebView-делегатом).
@@ -220,9 +244,51 @@ final class ServerController: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Подготовка запуска
+
+    /// Чистый план + создание мастер-ключа в Keychain для нового профиля/v1.
+    private func startPrepared() async {
+        guard isLocalMode else { return }
+        let prep = VaultLaunchPreparer.prepare(
+            vaultKind: vaultKindProvider(),
+            keychain: keychain,
+            memoryLegacyPassword: unlockedPassword
+        )
+        if prep.masterKeyGenerated {
+            appendLog("Мастер-ключ хранилища создан и сохранён в Keychain (byokdock-vault / master-key).")
+        }
+        refreshKeychainStatus()
+        switch prep.plan {
+        case .vaultAuto(let legacyPassword):
+            pendingPurpose = nil
+            if legacyPassword == nil {
+                appendLog("Запуск без пароля: мастер-ключ хранилища в Keychain.")
+            } else {
+                appendLog("Однократная миграция старого хранилища: пароль передаётся через stdin.")
+            }
+            await start(mode: .vaultAuto(legacyPassword: legacyPassword, fromKeychain: prep.legacyPasswordFromKeychain))
+        case .emergencyPassword(let password):
+            if let password, !password.isEmpty {
+                pendingPurpose = nil
+                await start(mode: .password(password, saveToKeychain: true, fromKeychain: prep.legacyPasswordFromKeychain))
+            } else {
+                pendingPurpose = .emergency
+                appendLog("Keychain недоступен — нужен аварийный пароль хранилища.")
+                state = .needsPassword(message: "Keychain macOS недоступен. Введите аварийный пароль хранилища.")
+            }
+        case .needsPassword(let message):
+            pendingPurpose = .legacyMigration
+            appendLog("Хранилище в старом формате: нужен однократный ввод пароля для перехода на новый формат.")
+            state = .needsPassword(message: message)
+        case .error(let message):
+            pendingPurpose = nil
+            state = .error(message)
+        }
+    }
+
     // MARK: Запуск
 
-    private func start(password: String, saveToKeychain: Bool, fromKeychain: Bool) async {
+    private func start(mode: LaunchMode) async {
         guard isLocalMode else { return }
         if case .running = state { return }
         if case .starting = state { return }
@@ -244,6 +310,17 @@ final class ServerController: NSObject, ObservableObject {
             return
         }
         let lan = settings.lan
+        let vaultAuto: Bool
+        var password: String?
+        switch mode {
+        case .vaultAuto(let legacyPassword, _):
+            vaultAuto = true
+            password = legacyPassword
+        case .password(let submitted, _, _):
+            vaultAuto = false
+            password = submitted
+        }
+        let usesPasswordStdin = password.map { !$0.isEmpty } ?? false
         let myID = UUID()
         launchID = myID
         cleanupProcess()
@@ -256,7 +333,12 @@ final class ServerController: NSObject, ObservableObject {
 
         let proc = Process()
         proc.executableURL = nodeURL
-        proc.arguments = [scriptURL.path] + ServerConfig.serveArguments(port: port, lan: lan)
+        proc.arguments = [scriptURL.path] + ServerConfig.serveArguments(
+            port: port,
+            lan: lan,
+            vaultAuto: vaultAuto,
+            passwordStdin: usesPasswordStdin
+        )
         proc.currentDirectoryURL = appDirectory
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "NODE_OPTIONS")
@@ -316,9 +398,11 @@ final class ServerController: NSObject, ObservableObject {
             return
         }
 
-        // Пароль уходит только в stdin; после перевода строки pipe закрывается.
+        // Пароль (только для миграции/аварийного режима) уходит в stdin;
+        // после перевода строки pipe закрывается. Для --vault-auto без пароля
+        // stdin сразу закрывается пустым.
         do {
-            if let data = (password + "\n").data(using: .utf8) {
+            if let password, !password.isEmpty, let data = (password + "\n").data(using: .utf8) {
                 try inputPipe.fileHandleForWriting.write(contentsOf: data)
             }
             try inputPipe.fileHandleForWriting.close()
@@ -345,23 +429,39 @@ final class ServerController: NSObject, ObservableObject {
         guard launchID == myID else { return }
 
         if ready && proc.isRunning {
-            unlockedPassword = password
-            activePort = port
-            activeLan = lan
-            if saveToKeychain {
-                let saved = keychain.savePassword(password)
-                passwordSavedInKeychain = saved ? true : keychain.hasPassword()
-                if saved {
-                    appendLog("Пароль хранилища сохранён в Keychain.")
-                } else {
-                    appendLog("Предупреждение: не удалось сохранить пароль в Keychain. Сервер работает; при следующем запуске пароль будет запрошен снова.")
+            switch mode {
+            case .vaultAuto(let legacyPassword, _):
+                let migrated = legacyPassword != nil
+                if migrated {
+                    VaultLaunchCompletion.legacyMigrationSucceeded(keychain: keychain)
+                    appendLog("Хранилище v1 мигрировано в формат v2 без пароля; резервная копия сохранена в каталоге данных.")
                 }
-            } else if fromKeychain {
-                passwordSavedInKeychain = true
+                unlockedPassword = nil
+                pendingPurpose = nil
+                refreshKeychainStatus()
+                state = .running
+                appendLog("Сервер готов: http://\(ServerConfig.loopbackHost):\(port)/")
+                return
+            case .password(let submitted, let saveToKeychain, let fromKeychain):
+                unlockedPassword = submitted
+                pendingPurpose = nil
+                if saveToKeychain {
+                    let saved = keychain.saveLegacyPassword(submitted)
+                    passwordSavedInKeychain = saved ? true : (keychain.hasMasterKey() || keychain.hasLegacyPassword())
+                    if saved {
+                        appendLog("Пароль хранилища сохранён в Keychain.")
+                    } else {
+                        appendLog("Предупреждение: не удалось сохранить пароль в Keychain. Сервер работает; при следующем запуске пароль будет запрошен снова.")
+                    }
+                } else if fromKeychain {
+                    passwordSavedInKeychain = true
+                } else {
+                    refreshKeychainStatus()
+                }
+                state = .running
+                appendLog("Сервер готов: http://\(ServerConfig.loopbackHost):\(port)/")
+                return
             }
-            state = .running
-            appendLog("Сервер готов: http://\(ServerConfig.loopbackHost):\(port)/")
-            return
         }
 
         // Ошибка запуска: дожидаемся выхода процесса и читаем stderr.
@@ -383,24 +483,52 @@ final class ServerController: NSObject, ObservableObject {
         guard launchID == myID else { return }
 
         if Self.looksLikeSetupError(detail) {
-            state = .error("Хранилище ещё не создано. Один раз выполните в терминале в папке проекта: byokdock init, затем нажмите «Запустить».")
+            state = .error("Хранилище ещё не создано. Один раз выполните в терминале в папке проекта: byokdock init --vault-auto, затем нажмите «Запустить».")
             return
         }
         if Self.looksLikePasswordError(detail) {
             unlockedPassword = nil
-            if fromKeychain {
-                keychain.deletePassword()
-                refreshKeychainStatus()
-                appendLog("Сохранённый в Keychain пароль не подошёл — запись удалена из Keychain.")
-                state = .needsPassword(message: "Сохранённый пароль не подошёл. Введите пароль хранилища снова.")
-            } else {
-                state = .needsPassword(message: "Неверный пароль хранилища. Попробуйте снова.")
+            switch mode {
+            case .vaultAuto(let legacyPassword, let fromKeychain):
+                if legacyPassword != nil {
+                    pendingPurpose = .legacyMigration
+                    if fromKeychain {
+                        keychain.deleteLegacyPassword()
+                        refreshKeychainStatus()
+                        appendLog("Сохранённый в Keychain пароль не подошёл — запись удалена из Keychain.")
+                        state = .needsPassword(message: "Сохранённый пароль не подошёл. Введите пароль хранилища снова.")
+                    } else {
+                        state = .needsPassword(message: "Неверный пароль хранилища. Попробуйте снова.")
+                    }
+                } else {
+                    pendingPurpose = nil
+                    state = .error(Self.summarizeError(detail))
+                }
+            case .password(_, _, let fromKeychain):
+                pendingPurpose = .emergency
+                if fromKeychain {
+                    keychain.deleteLegacyPassword()
+                    refreshKeychainStatus()
+                    appendLog("Сохранённый в Keychain пароль не подошёл — запись удалена из Keychain.")
+                    state = .needsPassword(message: "Сохранённый пароль не подошёл. Введите пароль хранилища снова.")
+                } else {
+                    state = .needsPassword(message: "Неверный пароль хранилища. Попробуйте снова.")
+                }
             }
             return
         }
         if Self.looksLikePortBusy(detail) {
-            // Пароль был принят (vault расшифрован), но порт занят.
-            unlockedPassword = password
+            // Пароль/ключ был принят (vault открыт), но порт занят.
+            switch mode {
+            case .vaultAuto(let legacyPassword, _):
+                unlockedPassword = nil
+                if legacyPassword != nil {
+                    VaultLaunchCompletion.legacyMigrationSucceeded(keychain: keychain)
+                    refreshKeychainStatus()
+                }
+            case .password(let submitted, _, _):
+                unlockedPassword = submitted
+            }
             state = .error("Порт \(port) уже занят. Закройте программу, которая его использует, или измените порт в настройках.")
             return
         }
@@ -455,17 +583,9 @@ final class ServerController: NSObject, ObservableObject {
         guard !isRestarting else { return }
         isRestarting = true
         defer { isRestarting = false }
-        let password = unlockedPassword
         await stop()
-        if let password {
-            await start(password: password, saveToKeychain: false, fromKeychain: false)
-            return
-        }
-        if passwordSavedInKeychain, let saved = keychain.readPassword() {
-            await start(password: saved, saveToKeychain: false, fromKeychain: true)
-            return
-        }
-        state = .needsPassword(message: nil)
+        guard isLocalMode else { return }
+        await startPrepared()
     }
 
     // MARK: Готовность и потоки

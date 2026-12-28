@@ -127,7 +127,7 @@ test('v0.13 keys: миграция team-keys v1 → v2 к активной ко�
   }
 });
 
-test('v0.13 personal-outside: отдельный личный ключ вне команды, замена, reveal, без команды и синхронизации', () => {
+test('v0.13 personal-outside: отдельный личный ключ вне команды, несколько активных, reveal, без команды и синхронизации', () => {
   const home = makeTempHome('byokdock-v013-outside-');
   try {
     const store = new TeamStore({ home });
@@ -150,15 +150,20 @@ test('v0.13 personal-outside: отдельный личный ключ вне к
 
     const second = personal.createKey({ label: 'Новый личный', actorId: local.deviceId });
     assert.equal(personal.activeKey().id, second.record.id);
-    assert.equal(personal.activeRecords().length, 1, 'активен только один личный ключ вне команды');
+    assert.equal(personal.activeRecords().length, 2, 'v0.22: активных личных ключей может быть несколько');
     const old = personal.get(first.record.id);
-    assert.equal(old.revokedReason, 'replaced');
-    assert.equal(old.replacedBy, second.record.id);
+    assert.equal(old.revokedAt, null, 'прежний ключ не отзывается при создании нового');
+    assert.equal(old.revokedReason, null);
+    assert.equal(old.replacedBy, null);
 
     const custom = personal.setKey({ value: generateHubKey(), label: 'Свой', actorId: local.deviceId });
     assert.equal(personal.activeKey().id, custom.record.id);
+    assert.equal(personal.activeRecords().length, 3, 'все три личных ключа активны');
     const auth = readPersonalKeyAuthRecords(home);
-    assert.equal(auth.length, 1);
+    assert.equal(auth.length, 3);
+    assert.ok(auth.some((r) => r.keyId === first.record.id));
+    assert.ok(auth.some((r) => r.keyId === second.record.id));
+    assert.ok(auth.some((r) => r.keyId === custom.record.id));
     assert.equal(auth[0].type, 'personal-outside');
     assert.equal(auth[0].teamId, null);
     assert.equal(auth[0].deviceId, local.deviceId);
@@ -190,7 +195,7 @@ test('v0.13 auth: шлюз принимает три типа ключей; ли
     const outside = personal.createKey({ label: 'Вне команды', actorId: local.deviceId });
 
     const gateway = await startGateway({
-      config: { version: '0.21.1', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
+      config: { version: '0.22.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
       keys: { mock: MOCK_KEY },
       authRecord: createHubKeyRecord(HUB_KEY),
       getExtraAuthRecords: () => [...readTeamKeyAuthRecords(home), ...readPersonalKeyAuthRecords(home)],
@@ -418,7 +423,7 @@ test('v0.13 API/шлюз: лимиты групп и ключей, запрет 
     const group = store.createMemberGroup({ name: 'Своя', devices: [owner], actorId: owner });
 
     const gateway = await startGateway({
-      config: { version: '0.21.1', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
+      config: { version: '0.22.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
       keys: { mock: MOCK_KEY },
       authRecord: createHubKeyRecord(HUB_KEY),
       getExtraAuthRecords: () => [...readTeamKeyAuthRecords(home), ...readPersonalKeyAuthRecords(home)],

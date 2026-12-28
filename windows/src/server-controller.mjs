@@ -6,10 +6,11 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { validPort } from './settings-store.mjs';
+import { dataDirectory, validPort } from './settings-store.mjs';
 
 const MAX_LOG_LINES = 400;
 const MAX_STDERR_CHARS = 16_000;
+const SECRET_LINE_RE = /[\r\n\0]/;
 
 function cleanEnv(baseEnv) {
   const env = { ...baseEnv };
@@ -18,14 +19,56 @@ function cleanEnv(baseEnv) {
   return env;
 }
 
-export function serveArguments(port, lan) {
-  const args = ['serve', '--password-stdin', '--port', String(port)];
+export function serveArguments(port, lan, { vaultAuto = false, masterKeyStdin = false, passwordStdin = true } = {}) {
+  if (!vaultAuto) {
+    const args = ['serve', '--password-stdin', '--port', String(port)];
+    if (lan) args.push('--lan');
+    return args;
+  }
+  const args = ['serve', '--vault-auto'];
+  if (masterKeyStdin) args.push('--vault-master-key-stdin');
+  if (passwordStdin) args.push('--password-stdin');
+  args.push('--port', String(port));
   if (lan) args.push('--lan');
   return args;
 }
 
+/**
+ * План запуска Node-сервера: аргументы и строки stdin. Мастер-ключ и пароль
+ * никогда не попадают в argv/env — только в stdin (по строке на секрет).
+ */
+export function buildServeLaunch({ port, lan = false, masterKey = null, legacyPassword = null, password = null } = {}) {
+  if (typeof masterKey === 'string' && masterKey.length > 0) {
+    if (SECRET_LINE_RE.test(masterKey)) throw new Error('Мастер-ключ хранилища содержит недопустимые символы');
+    const hasLegacy = typeof legacyPassword === 'string' && legacyPassword.length > 0;
+    if (hasLegacy && SECRET_LINE_RE.test(legacyPassword)) {
+      throw new Error('Пароль хранилища содержит недопустимые символы');
+    }
+    return {
+      args: serveArguments(port, lan, { vaultAuto: true, masterKeyStdin: true, passwordStdin: hasLegacy }),
+      stdinLines: hasLegacy ? [masterKey, legacyPassword] : [masterKey],
+    };
+  }
+  return {
+    args: serveArguments(port, lan),
+    stdinLines: typeof password === 'string' && password.length > 0 ? [password] : [],
+  };
+}
+
 export function looksLikeSetupError(text) {
   return text.includes('Хранилище не найдено') || text.includes('Конфигурация не найдена');
+}
+
+export function looksLikeMigrationError(text) {
+  return text.includes('MIGRATION_PASSWORD_REQUIRED')
+    || text.includes('старом формате (v1)')
+    || text.includes('для однократной миграции нужен пароль');
+}
+
+export function looksLikeMasterKeyError(text) {
+  return text.includes('VAULT_KEY_INVALID')
+    || text.includes('Мастер-ключ хранилища')
+    || text.includes('мастер-ключ');
 }
 
 export function looksLikePasswordError(text) {
@@ -58,6 +101,7 @@ export class ServerController {
     scriptPath,
     settingsStore,
     credentials,
+    masterKeyStore = null,
     baseEnv = process.env,
     spawnImpl = nodeSpawn,
     fetchImpl = globalThis.fetch,
@@ -69,6 +113,7 @@ export class ServerController {
     this.scriptPath = scriptPath;
     this.settingsStore = settingsStore;
     this.credentials = credentials;
+    this.masterKeyStore = masterKeyStore;
     this.baseEnv = baseEnv;
     this.spawnImpl = spawnImpl;
     this.fetchImpl = fetchImpl;
@@ -88,8 +133,32 @@ export class ServerController {
     this.recentStderr = '';
   }
 
+  get autoVault() {
+    return Boolean(this.masterKeyStore);
+  }
+
+  get masterKeySaved() {
+    if (!this.masterKeyStore) return false;
+    try {
+      if (typeof this.masterKeyStore.has === 'function') return Boolean(this.masterKeyStore.has());
+      if (typeof this.masterKeyStore.hasKey === 'function') return Boolean(this.masterKeyStore.hasKey());
+      return Boolean(this.masterKeyStore.read && this.masterKeyStore.read());
+    } catch {
+      return false;
+    }
+  }
+
   get passwordSaved() {
+    if (this.masterKeyStore) return this.masterKeySaved;
     return this.credentials.has();
+  }
+
+  get legacyPasswordSaved() {
+    try {
+      return this.credentials.has();
+    } catch {
+      return false;
+    }
   }
 
   get hasUnlockedPassword() {
@@ -97,8 +166,46 @@ export class ServerController {
   }
 
   deviceSyncPassword() {
+    if (this.autoVault) return null;
     if (this.unlockedPassword) return this.unlockedPassword;
     if (this.passwordSaved) return this.credentials.read();
+    return null;
+  }
+
+  _ensureMasterKey({ allowCreate = true } = {}) {
+    if (!this.masterKeyStore) return null;
+    let key = null;
+    try {
+      const store = this.masterKeyStore;
+      let hasExisting = true;
+      if (typeof store.has === 'function') hasExisting = Boolean(store.has());
+      if (!allowCreate && !hasExisting) {
+        throw new Error('Мастер-ключ хранилища не найден в системном хранилище');
+      }
+      if (typeof store.ensureKey === 'function') key = store.ensureKey();
+      else if (typeof store.ensure === 'function') key = store.ensure();
+      else {
+        key = typeof store.read === 'function' ? store.read() : null;
+        if (!key) throw new Error('Мастер-ключ хранилища не найден');
+      }
+    } catch (err) {
+      throw new Error(err && err.message ? err.message : 'Не удалось получить мастер-ключ хранилища');
+    }
+    if (typeof key !== 'string' || !key.trim()) {
+      throw new Error('Мастер-ключ хранилища не получен из системного хранилища');
+    }
+    return key.trim();
+  }
+
+  _peekVaultVersion() {
+    try {
+      const vaultFile = path.join(dataDirectory(this.baseEnv), 'vault.enc');
+      if (!fs.existsSync(vaultFile)) return null;
+      const parsed = JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed.version;
+    } catch {
+      // повреждённый файл разберёт Node-сервер с понятной ошибкой
+    }
     return null;
   }
 
@@ -128,10 +235,10 @@ export class ServerController {
   willRestartOnSettingsChange() {
     const settings = this.settingsStore.get();
     if (settings.mode !== 'local') return false;
-    const canRestart = Boolean(this.unlockedPassword) || this.passwordSaved;
+    const canRestart = this.autoVault || Boolean(this.unlockedPassword) || this.passwordSaved;
     if (!canRestart) return false;
     if (this.state === 'running' || this.state === 'starting') return true;
-    if (this.state === 'error') return Boolean(this.unlockedPassword);
+    if (this.state === 'error') return this.autoVault || Boolean(this.unlockedPassword);
     return false;
   }
 
@@ -139,6 +246,17 @@ export class ServerController {
     const settings = this.settingsStore.get();
     if (settings.mode !== 'local') return;
     if (this.state !== 'stopped') return;
+    if (this.autoVault) {
+      const savedLegacy = this.legacyPasswordSaved ? this.credentials.read() : null;
+      if (savedLegacy) {
+        this.appendLog('Найден старый пароль хранилища — однократная миграция в формат без пароля.');
+        await this.start(savedLegacy, { save: false, fromSaved: true });
+        return;
+      }
+      this.appendLog('Запуск с мастер-ключом из системного хранилища (без пароля).');
+      await this.start(null, { save: false, fromSaved: false });
+      return;
+    }
     if (this.passwordSaved) {
       const saved = this.credentials.read();
       if (saved) {
@@ -155,6 +273,11 @@ export class ServerController {
     const settings = this.settingsStore.get();
     if (settings.mode !== 'local') return;
     if (this.state !== 'stopped' && this.state !== 'error') return;
+    if (this.autoVault) {
+      const savedLegacy = this.legacyPasswordSaved ? this.credentials.read() : null;
+      await this.start(savedLegacy, { save: false, fromSaved: Boolean(savedLegacy) });
+      return;
+    }
     if (this.unlockedPassword) {
       await this.start(this.unlockedPassword, { save: false, fromSaved: false });
     } else if (this.passwordSaved) {
@@ -169,6 +292,12 @@ export class ServerController {
   async submitPassword(password) {
     if (typeof password !== 'string' || !password) return;
     if (this.state === 'running' || this.state === 'starting') return;
+    if (this.autoVault) {
+      // В auto-режиме пароль нужен только для однократной миграции legacy v1;
+      // в системное хранилище он больше не сохраняется.
+      await this.start(password, { save: false, fromSaved: false });
+      return;
+    }
     await this.start(password, { save: true, fromSaved: false });
   }
 
@@ -223,6 +352,43 @@ export class ServerController {
       return;
     }
     const lan = settings.lan;
+    const auto = this.autoVault;
+    let masterKey = null;
+    let legacyPassword = null;
+    let migratingFromV1 = false;
+    if (auto) {
+      const version = this._peekVaultVersion();
+      try {
+        masterKey = this._ensureMasterKey({ allowCreate: version !== 2 });
+      } catch (err) {
+        this.setState('error', err && err.message ? err.message : 'Не удалось получить мастер-ключ хранилища.');
+        return;
+      }
+      if (version === 1) {
+        migratingFromV1 = true;
+        const candidate = typeof password === 'string' && password
+          ? password
+          : (this.legacyPasswordSaved ? this.credentials.read() : null);
+        if (!candidate) {
+          this.appendLog('Хранилище в старом формате v1 — нужен однократный пароль для миграции.');
+          this.setState(
+            'needsPassword',
+            'Хранилище создано в старом формате. Введите пароль хранилища один раз — после миграции он больше не понадобится.',
+          );
+          return;
+        }
+        legacyPassword = candidate;
+      }
+    }
+    let launch;
+    try {
+      launch = auto
+        ? buildServeLaunch({ port, lan, masterKey, legacyPassword })
+        : buildServeLaunch({ port, lan, password });
+    } catch (err) {
+      this.setState('error', err && err.message ? err.message : 'Не удалось подготовить запуск сервера.');
+      return;
+    }
     const launchId = ++this.launchId;
     this.cleanupProcess();
     this.setState('starting');
@@ -233,7 +399,7 @@ export class ServerController {
 
     let child;
     try {
-      child = this.spawnImpl(this.nodeExe, [this.scriptPath, ...serveArguments(port, lan)], {
+      child = this.spawnImpl(this.nodeExe, [this.scriptPath, ...launch.args], {
         cwd: this.appDir,
         env: cleanEnv(this.baseEnv),
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -291,15 +457,18 @@ export class ServerController {
       }
     });
 
-    // Пароль уходит только в stdin; после перевода строки pipe закрывается.
+    // Секреты уходят только в stdin (по строке на секрет), не в argv/env;
+    // после перевода строки pipe закрывается.
     try {
-      if (password) child.stdin.write(`${password}\n`);
+      if (launch.stdinLines.length > 0) child.stdin.write(`${launch.stdinLines.join('\n')}\n`);
       child.stdin.end();
     } catch {
       if (launchId === this.launchId) {
         try { child.kill(); } catch { /* ignore */ }
         this.cleanupProcess();
-        this.setState('error', 'Не удалось передать пароль серверу через stdin.');
+        this.setState('error', auto
+          ? 'Не удалось передать мастер-ключ серверу через stdin.'
+          : 'Не удалось передать пароль серверу через stdin.');
       }
       return;
     }
@@ -317,9 +486,22 @@ export class ServerController {
     if (launchId !== this.launchId) return;
 
     if (ready && child.exitCode === null) {
-      this.unlockedPassword = password;
       this.activePort = port;
       this.activeLan = lan;
+      if (auto) {
+        this.unlockedPassword = null;
+        const hadLegacy = migratingFromV1 || this.legacyPasswordSaved;
+        if (hadLegacy) {
+          try { this.credentials.clear(); } catch { /* ignore */ }
+        }
+        if (migratingFromV1) {
+          this.appendLog('Хранилище v1 мигрировано в формат v2 без пароля; старый пароль удалён из системного хранилища, резервная копия — в каталоге данных.');
+        }
+        this.setState('running');
+        this.appendLog(`Сервер готов: http://127.0.0.1:${port}/`);
+        return;
+      }
+      this.unlockedPassword = password;
       if (save) {
         const saved = this.credentials.save(password);
         this.appendLog(saved
@@ -348,6 +530,32 @@ export class ServerController {
 
     if (looksLikeSetupError(detail)) {
       this.setState('error', 'Хранилище ещё не создано. Один раз выполните в терминале в папке проекта: byokdock init, затем нажмите «Запустить».');
+      return;
+    }
+    if (auto) {
+      if (looksLikeMigrationError(detail)) {
+        this.setState('needsPassword', 'Хранилище создано в старом формате. Введите пароль хранилища один раз — после миграции он больше не понадобится.');
+        return;
+      }
+      if (migratingFromV1 && looksLikePasswordError(detail)) {
+        if (fromSaved) {
+          try { this.credentials.clear(); } catch { /* ignore */ }
+          this.appendLog('Сохранённый старый пароль не подошёл — запись удалена из системного хранилища.');
+          this.setState('needsPassword', 'Сохранённый пароль не подошёл. Введите пароль хранилища для однократной миграции.');
+        } else {
+          this.setState('needsPassword', 'Неверный пароль хранилища. Попробуйте снова.');
+        }
+        return;
+      }
+      if (looksLikeMasterKeyError(detail) || looksLikePasswordError(detail)) {
+        this.setState('error', `Не удалось открыть хранилище: ${summarizeError(detail)}`);
+        return;
+      }
+      if (looksLikePortBusy(detail)) {
+        this.setState('error', `Порт ${port} уже занят. Закройте программу, которая его использует, или измените порт в настройках.`);
+        return;
+      }
+      this.setState('error', summarizeError(detail));
       return;
     }
     if (looksLikePasswordError(detail)) {
@@ -406,6 +614,12 @@ export class ServerController {
 
   async restart() {
     if (['starting', 'stopping', 'needsPassword'].includes(this.state)) return;
+    if (this.autoVault) {
+      const legacy = this._peekVaultVersion() === 1 && this.legacyPasswordSaved ? this.credentials.read() : null;
+      await this.stop();
+      await this.start(legacy, { save: false, fromSaved: Boolean(legacy) });
+      return;
+    }
     const password = this.unlockedPassword || (this.passwordSaved ? this.credentials.read() : null);
     if (!password) {
       this.setState('needsPassword');
@@ -434,6 +648,10 @@ export class ServerController {
       hasUnlockedPassword: this.hasUnlockedPassword,
       restartOnSettingsChange: this.willRestartOnSettingsChange(),
     };
+    if (this.autoVault) {
+      server.vaultAuto = true;
+      server.masterKeySaved = this.masterKeySaved;
+    }
     if (this.message) server.message = this.message;
     if (this.activePort) server.activePort = this.activePort;
     return server;

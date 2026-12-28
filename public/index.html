@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" data-theme="dark" data-accent="neutral">
+<html lang="ru" data-theme="dark" data-accent="neutral" data-cloud-gate="loading">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -45,6 +45,10 @@
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16M4 12h16M4 17.5h10"/><circle cx="18.5" cy="17.5" r="1.8"/></svg>
           <span>Модели</span>
         </button>
+        <button class="nav-item" type="button" data-action="nav" data-view="api-keys" title="API-ключи (⌘8 / Ctrl+8)" aria-keyshortcuts="Meta+8 Control+8">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2"/><path d="M11.2 12H21v3h-2.5v2.6h-2.6V15h-4.7"/></svg>
+          <span>API-ключи</span>
+        </button>
         <button class="nav-item" type="button" data-action="nav" data-view="integrations" title="Интеграции (⌘4 / Ctrl+4)" aria-keyshortcuts="Meta+4 Control+4">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>
           <span>Интеграции</span>
@@ -63,13 +67,7 @@
         </button>
       </nav>
 
-      <div class="nav-groups" aria-label="Связки и команды">
-        <div class="nav-group" id="navGroupLinks">
-          <button class="nav-group-head" type="button" data-action="toggle-nav-group" data-group="links" aria-expanded="true">
-            <span>Связки</span><span class="nav-chev" aria-hidden="true">⌄</span>
-          </button>
-          <div class="nav-group-items" id="navLinksItems"></div>
-        </div>
+      <div class="nav-groups" aria-label="Команды">
         <div class="nav-group" id="navGroupTeams">
           <button class="nav-group-head" type="button" data-action="toggle-nav-group" data-group="teams" aria-expanded="true">
             <span>Команды</span><span class="nav-chev" aria-hidden="true">⌄</span>
@@ -83,7 +81,7 @@
           <span class="status-dot" id="sidebarDot"></span>
           <div class="gateway-text">
             <strong id="sidebarStatus">Проверяем шлюз</strong>
-            <span id="sidebarVersion">v0.21.1 · 127.0.0.1</span>
+            <span id="sidebarVersion">v0.22.0 · 127.0.0.1</span>
           </div>
         </div>
         <div class="sidebar-key" id="sidebarKeyState">
@@ -118,7 +116,7 @@
 
       <div id="globalHint" class="hint-bar" hidden></div>
 
-      <section class="view" id="view-overview" data-view="overview" aria-labelledby="pageTitle">
+      <section class="view" id="view-overview" data-view="overview" hidden aria-labelledby="pageTitle">
         <div id="overviewContent"></div>
       </section>
       <section class="view" id="view-providers" data-view="providers" hidden>
@@ -133,17 +131,20 @@
       <section class="view" id="view-analytics" data-view="analytics" hidden>
         <div id="analyticsContent"></div>
       </section>
-      <section class="view" id="view-account" data-view="account" hidden>
-        <div id="accountContent"></div>
+      <section class="view" id="view-api-keys" data-view="api-keys" hidden>
+        <div id="apiKeysContent"></div>
+      </section>
+      <section class="view" id="view-account" data-view="account">
+        <div id="accountContent">
+          <div class="card card-pad cloud-gate-loading-card">
+            <p class="eyebrow">Профиль</p>
+            <h2>Загружаем облачный аккаунт…</h2>
+            <p class="card-text">Проверяем вход в облачный аккаунт. Без входа доступны только вход/регистрация и настройки подключения к серверу.</p>
+          </div>
+        </div>
       </section>
       <section class="view" id="view-settings" data-view="settings" hidden>
         <div id="settingsContent"></div>
-      </section>
-      <section class="view" id="view-link-create" data-view="link-create" hidden>
-        <div id="linkCreateContent"></div>
-      </section>
-      <section class="view" id="view-link" data-view="link" hidden>
-        <div id="linkContent"></div>
       </section>
       <section class="view" id="view-team-create" data-view="team-create" hidden>
         <div id="teamCreateContent"></div>

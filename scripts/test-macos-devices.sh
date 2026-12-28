@@ -58,6 +58,7 @@ echo "Swift self-test моста устройств (парсер, QR, марш�
 if xcrun swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos14.0 \
   "$SRC_DIR/ServerConfig.swift" \
   "$SRC_DIR/KeychainStore.swift" \
+  "$SRC_DIR/VaultAuto.swift" \
   "$SRC_DIR/RemoteProfile.swift" \
   "$SRC_DIR/SSHCommandBuilder.swift" \
   "$SRC_DIR/RemoteServerController.swift" \

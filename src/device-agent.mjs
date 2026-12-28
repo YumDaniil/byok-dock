@@ -28,6 +28,7 @@ import { PairingManager, PairingError } from './device-pairing.mjs';
 import { TeamStore, TEAM_SCHEMA_VERSION, TeamError } from './team.mjs';
 import { TeamKeyStore } from './team-keys.mjs';
 import { PersonalKeyStore } from './personal-keys.mjs';
+import { migrateLegacyHubKey, migrateLegacyLinks } from './v022-migration.mjs';
 import { VoteStore } from './vote-store.mjs';
 import { SyncEngine } from './sync-engine.mjs';
 import { isAllowedProxyMethod, isAllowedProxyPath } from './device-http-path.mjs';
@@ -283,6 +284,9 @@ export class DeviceAgent extends EventEmitter {
     this.pairing.on('paired', (info) => this.emit('paired', info));
     this.keys = keys || new TeamKeyStore({ home, teamStore: this.store, now });
     this.personalKeys = personalKeys || new PersonalKeyStore({ home, teamStore: this.store, now });
+    // v0.22: перенос старого ключа хаба и ключей связок в личные — до первого
+    // чтения статуса/ключей. Идемпотентно и безопасно при отсутствии файлов.
+    this.startupMigration = this._migrateLegacyKeys();
     this.votes = votes || new VoteStore({ home, teamStore: this.store, now, logger });
     this.sync = sync || new SyncEngine({
       home,
@@ -298,6 +302,56 @@ export class DeviceAgent extends EventEmitter {
     this.discovery = null;
     this._allowed = false;
     this.connections = new Set();
+  }
+
+  /**
+   * v0.22: однократный перенос старого ключа хаба (config.json → личный
+   * «Основной») и активных ключей связок (team-keys.json → личные). Старые
+   * файлы не изменяются. Ошибки/битые файлы не роняют старт; сводка содержит
+   * только counts/ids/коды причин — без секретов и хешей.
+   */
+  _migrateLegacyKeys() {
+    const errorCode = (err) => {
+      const code = err && err.code;
+      return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'startup-migration-error';
+    };
+    const summary = {
+      hubKey: { migrated: false },
+      links: { links: 0, migrated: 0, migratedIds: [], skipped: 0 },
+    };
+    try {
+      const hub = migrateLegacyHubKey({ home: this.home, teamStore: this.store, now: this.now });
+      summary.hubKey = {
+        migrated: Boolean(hub && hub.migrated),
+        ...(hub && typeof hub.keyId === 'string' ? { keyId: hub.keyId } : {}),
+        ...(hub && typeof hub.existingId === 'string' ? { existingId: hub.existingId } : {}),
+        ...(hub && typeof hub.skippedReason === 'string' ? { skippedReason: hub.skippedReason } : {}),
+      };
+    } catch (err) {
+      summary.hubKey = { migrated: false, skippedReason: errorCode(err) };
+    }
+    try {
+      const links = migrateLegacyLinks({
+        home: this.home,
+        teamStore: this.store,
+        personalKeyStore: this.personalKeys,
+        now: this.now,
+      });
+      const migratedKeys = Array.isArray(links && links.migratedKeys) ? links.migratedKeys : [];
+      summary.links = {
+        links: Array.isArray(links && links.linkIds) ? links.linkIds.length : 0,
+        migrated: migratedKeys.length,
+        migratedIds: migratedKeys.map((item) => item.toKeyId).filter((id) => typeof id === 'string'),
+        skipped: Array.isArray(links && links.skipped) ? links.skipped.length : 0,
+        ...(links && typeof links.skippedReason === 'string' ? { skippedReason: links.skippedReason } : {}),
+      };
+    } catch (err) {
+      summary.links = { links: 0, migrated: 0, migratedIds: [], skipped: 0, skippedReason: errorCode(err) };
+    }
+    if (summary.hubKey.migrated || summary.links.migrated > 0) {
+      this.logger(`v0.22 миграция ключей: хаб ${summary.hubKey.migrated ? 'перенесён' : 'не изменён'}, ключей связок перенесено: ${summary.links.migrated}`);
+    }
+    return summary;
   }
 
   get allowed() {
@@ -599,19 +653,6 @@ export class DeviceAgent extends EventEmitter {
     return snapshot;
   }
 
-  /** После спаривания/синка создать личный BYOK-ключ, если он обязателен. */
-  ensureLocalPersonalKey() {
-    const team = this.store.getTeam();
-    if (!team) return null;
-    try {
-      const result = this.keys.ensurePersonalKey(this._localDeviceId());
-      if (result && result.created) this.emit('keysChanged', { keyId: result.record ? result.record.id : null });
-      return result;
-    } catch {
-      return null;
-    }
-  }
-
   queueKeyDelivery(targetDeviceId, item) {
     if (!targetDeviceId || !item || typeof item.keyId !== 'string' || typeof item.key !== 'string') return 0;
     const list = this.pendingKeyDeliveries.get(targetDeviceId) || [];
@@ -640,7 +681,6 @@ export class DeviceAgent extends EventEmitter {
     if (params.votes) {
       votesSummary = this.votes.applySync(params.votes, { actorId });
     }
-    this.ensureLocalPersonalKey();
     return { keysSummary, votesSummary };
   }
 
@@ -879,11 +919,37 @@ export class DeviceAgent extends EventEmitter {
     const localId = this._localDeviceId();
     if (publicTeam.team) {
       this.sweep();
-      this.ensureLocalPersonalKey();
     }
     const keysState = publicTeam.team
       ? this.keys.publicState({ deviceId: localId, teamId: publicTeam.team.id })
-      : { records: [], settings: { personalRequired: true, personalOptionalFor: [] }, personal: { record: null, required: false, exempt: false, active: false, revealAvailable: false, revealKeyId: null }, capabilities: { canViewKeys: false, canEditKeys: false, canManageKeys: false, canManageSettings: false, canCreateForOthers: false, canCreateSelf: false } };
+      : {
+        records: [],
+        personalRecords: [],
+        settings: { personalRequired: true, personalOptionalFor: [] },
+        personal: {
+          record: null,
+          records: [],
+          required: false,
+          exempt: false,
+          active: false,
+          revealAvailable: false,
+          revealKeyId: null,
+        },
+        capabilities: { canViewKeys: false, canEditKeys: false, canManageKeys: false, canManageSettings: false, canCreateForOthers: false, canCreateSelf: false },
+      };
+    if (publicTeam.team) {
+      // v0.22: у устройства может быть несколько личных-командных ключей.
+      // records — публичные метаданные всех активных personal-записей команды,
+      // personal.records — активные personal-записи этого устройства.
+      // personal.record остаётся самым свежим для совместимости.
+      const activePersonal = this.keys.publicRecords({ teamId: publicTeam.team.id })
+        .filter((record) => record.type === 'personal' && !record.revoked);
+      keysState.personalRecords = activePersonal;
+      keysState.personal = {
+        ...keysState.personal,
+        records: activePersonal.filter((record) => record.deviceId === localId),
+      };
+    }
     const votesState = publicTeam.team
       ? this.votes.publicState({ deviceId: localId })
       : { settings: { membersAllowed: false, defaultDurationHours: 24 }, pending: [], open: [], history: [] };
@@ -904,7 +970,9 @@ export class DeviceAgent extends EventEmitter {
       activeKind: publicTeam.activeKind || null,
       capabilities: publicTeam.capabilities,
       keys: keysState,
+      teamKeys: keysState,
       personalKey: this.personalKeys.publicState({ deviceId: localId }),
+      personalKeys: this.personalKeys.publicRecords(),
       votes: votesState,
       sync: {
         enabled: this._syncEnabledLocal(),

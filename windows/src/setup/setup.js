@@ -112,26 +112,13 @@
     event.preventDefault();
     if (busy) return;
     showError('');
-    const password = $('setupPassword').value;
-    const confirm = $('setupPasswordConfirm').value;
-    if (password.length < 8) {
-      showError('Пароль хранилища должен быть не короче 8 символов.');
-      $('setupPassword').focus();
-      return;
-    }
-    if (password !== confirm) {
-      showError('Пароли не совпадают.');
-      $('setupPasswordConfirm').focus();
-      return;
-    }
     busy = true;
     const btn = $('setupSubmit');
     btn.disabled = true;
     btn.textContent = 'Создаём хранилище…';
     try {
-      const reply = await bridgeCall('setup.create', { password, passwordConfirm: confirm });
-      $('setupPassword').value = '';
-      $('setupPasswordConfirm').value = '';
+      // Пароль не нужен: мастер-ключ хранится в защищённом хранилище Windows.
+      const reply = await bridgeCall('setup.create', {});
       await showResult(reply);
     } catch (err) {
       showError(err && err.message ? err.message : 'Не удалось создать хранилище.');

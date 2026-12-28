@@ -83,8 +83,9 @@ struct DeviceSelfTest {
             "team.create", "team.activate", "team.rename", "team.role.set", "team.permission.set",
             "team.owner.transfer", "team.group.create", "team.group.update", "team.group.delete", "device.revoke",
             "remote.status", "remote.start", "remote.stop", "remote.restart", "remote.open",
-            "keys.create", "keys.personal.set", "keys.reveal", "keys.receive", "keys.settings.set",
-            "keys.outside.create", "keys.outside.set", "keys.outside.reveal",
+            "keys.create", "keys.personal.set", "keys.personal.revoke", "keys.reveal", "keys.list",
+            "keys.receive", "keys.settings.set",
+            "keys.outside.create", "keys.outside.set", "keys.outside.reveal", "keys.outside.list", "keys.outside.revoke",
             "vote.start", "vote.cast", "vote.settings.set", "sync.now", "sync.resolve",
         ]
         for command in required {
@@ -133,14 +134,22 @@ struct DeviceSelfTest {
             ["command": "keys.create", "type": "personal", "deviceId": deviceId],
             ["command": "keys.create", "type": "personal"],
             ["command": "keys.personal.set", "value": "byokdock_my_own_key_0123456789abcdef", "label": "Свой"],
+            ["command": "keys.personal.revoke", "keyId": "key_0123456789abcdef"],
+            ["command": "keys.personal.revoke", "keyId": "key_0123456789abcdef", "teamId": "team_0123456789abcdef"],
             ["command": "keys.reveal"],
             ["command": "keys.reveal", "keyId": "key_0123456789abcdef"],
+            ["command": "keys.list"],
+            ["command": "keys.list", "teamId": "team_0123456789abcdef"],
             ["command": "keys.receive"],
             ["command": "keys.settings.set", "personalRequired": false],
             ["command": "keys.settings.set", "deviceId": deviceId, "exempt": true],
             ["command": "keys.outside.create", "label": "Мой личный"],
             ["command": "keys.outside.set", "value": "byokdock_my_own_key_0123456789abcdef", "label": "Свой"],
             ["command": "keys.outside.reveal", "keyId": "key_0123456789abcdef"],
+            ["command": "keys.outside.list"],
+            ["command": "keys.outside.list", "includeRevoked": true],
+            ["command": "keys.outside.revoke", "keyId": "key_0123456789abcdef"],
+            ["command": "keys.outside.revoke", "keyId": "key_0123456789abcdef", "reason": "compromised"],
             ["command": "vote.start", "keyKind": "provider", "keyId": "openai", "keyLabel": "OpenAI"],
             ["command": "vote.start", "keyKind": "byok", "keyId": "key_0123456789abcdef", "durationHours": 2],
             ["command": "vote.start", "keyKind": "provider", "keyId": "openai", "deadlineKind": "datetime", "deadlineAt": "2027-01-01T12:00:00.000Z"],
@@ -218,7 +227,22 @@ struct DeviceSelfTest {
             ["command": "keys.create", "type": "team", "value": "byokdock_x"],
             ["command": "keys.personal.set", "value": "not-a-key"],
             ["command": "keys.personal.set", "value": "byokdock_short"],
+            ["command": "keys.personal.revoke"],
+            ["command": "keys.personal.revoke", "keyId": "bad"],
+            ["command": "keys.personal.revoke", "keyId": 42],
+            ["command": "keys.personal.revoke", "keyId": "key_0123456789abcdef", "teamId": "bad"],
+            ["command": "keys.personal.revoke", "keyId": "key_0123456789abcdef", "value": "byokdock_secret_0123456789abcdef"],
             ["command": "keys.reveal", "keyId": "bad"],
+            ["command": "keys.list", "teamId": "bad"],
+            ["command": "keys.list", "value": "byokdock_secret_0123456789abcdef"],
+            ["command": "keys.list", "secretKey": "secret"],
+            ["command": "keys.outside.list", "includeRevoked": "yes"],
+            ["command": "keys.outside.list", "value": "byokdock_secret_0123456789abcdef"],
+            ["command": "keys.outside.revoke"],
+            ["command": "keys.outside.revoke", "keyId": "bad"],
+            ["command": "keys.outside.revoke", "keyId": 42],
+            ["command": "keys.outside.revoke", "keyId": "key_0123456789abcdef", "secretKey": "secret"],
+            ["command": "keys.outside.revoke", "keyId": "key_0123456789abcdef", "value": "byokdock_secret_0123456789abcdef"],
             ["command": "keys.settings.set"],
             ["command": "keys.settings.set", "deviceId": deviceId],
             ["command": "vote.start", "keyKind": "root", "keyId": "x"],
@@ -297,6 +321,35 @@ struct DeviceSelfTest {
 
         let remoteOpen = await bridge.handle(payload: ["command": "remote.open"])
         check(remoteOpen["ok"] as? Bool == true && recorder.calls.last == "remote.open", "remote.open дошёл до backend")
+
+        let personalRevoke = await bridge.handle(payload: [
+            "command": "keys.personal.revoke",
+            "keyId": "key_0123456789abcdef",
+            "teamId": "team_0123456789abcdef",
+        ])
+        check(personalRevoke["ok"] as? Bool == true, "keys.personal.revoke: ok")
+        check(recorder.requests.last?.params["keyId"] as? String == "key_0123456789abcdef", "keys.personal.revoke: keyId передан")
+        check(recorder.requests.last?.params["teamId"] as? String == "team_0123456789abcdef", "keys.personal.revoke: teamId передан")
+
+        let outsideList = await bridge.handle(payload: ["command": "keys.outside.list", "includeRevoked": true])
+        check(outsideList["ok"] as? Bool == true, "keys.outside.list: ok")
+        check(recorder.requests.last?.params["includeRevoked"] as? Bool == true, "keys.outside.list: includeRevoked передан")
+
+        let outsideRevoke = await bridge.handle(payload: ["command": "keys.outside.revoke", "keyId": "key_0123456789abcdef"])
+        check(outsideRevoke["ok"] as? Bool == true, "keys.outside.revoke: ok")
+        check(recorder.requests.last?.params["keyId"] as? String == "key_0123456789abcdef", "keys.outside.revoke: keyId передан")
+
+        let keysList = await bridge.handle(payload: ["command": "keys.list"])
+        check(keysList["ok"] as? Bool == true, "keys.list: ok")
+
+        let badRevoke = await bridge.handle(payload: ["command": "keys.outside.revoke"])
+        check(badRevoke["ok"] as? Bool == false, "keys.outside.revoke: без keyId отклонён")
+        let badSecret = await bridge.handle(payload: [
+            "command": "keys.personal.revoke",
+            "keyId": "key_0123456789abcdef",
+            "value": "byokdock_secret_0123456789abcdef",
+        ])
+        check(badSecret["ok"] as? Bool == false, "keys.personal.revoke: лишнее поле отклонено")
 
         // Пароль/ключи не подмешиваются в ответ моста устройств.
         let secret = "vault-secret-device-test"

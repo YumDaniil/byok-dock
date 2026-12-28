@@ -31,7 +31,7 @@ async function initHome(home, password) {
   fs.mkdirSync(home, { recursive: true });
   const hubKey = authMod.generateHubKey();
   const config = {
-    version: '0.21.1',
+    version: '0.22.0',
     createdAt: new Date().toISOString(),
     ...authMod.createHubKeyRecord(hubKey),
     modelDisplayMode: 'plain',
@@ -76,18 +76,18 @@ test('windows bridge: запуск встроенного Node-сервера, A
     // Верный пароль → сервер работает, пароль сохранён в (тестовом) хранилище.
     const started = await bridge.handle({ command: 'password.submit', kind: 'local', password });
     assert.equal(started.server.state, 'running', JSON.stringify(started));
-    assert.equal(started.app.version, '0.21.1');
-    assert.equal(started.app.build, '25');
+    assert.equal(started.app.version, '0.22.0');
+    assert.equal(started.app.build, '26');
     assert.equal(started.server.activePort, port);
     assert.equal(credentials.read(), password);
 
     const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
-    assert.deepEqual(health, { ok: true, version: '0.21.1' });
+    assert.deepEqual(health, { ok: true, version: '0.22.0' });
 
     const settings = await bridge.handle({ command: 'settings.get' });
     assert.equal(settings.ok, true);
-    assert.equal(settings.settings.version, '0.21.1');
-    assert.equal(settings.settings.bundleVersion, '25');
+    assert.equal(settings.settings.version, '0.22.0');
+    assert.equal(settings.settings.bundleVersion, '26');
     assert.equal(settings.settings.mode, 'local');
     assert.equal(settings.settings.keychainSaved, true);
 
@@ -96,7 +96,7 @@ test('windows bridge: запуск встроенного Node-сервера, A
     });
     assert.equal(summary.ok, true);
     assert.equal(summary.status, 200);
-    assert.match(summary.body, /"version":"0.21.1"/);
+    assert.match(summary.body, /"version":"0.22.0"/);
     const denied = await bridge.handle({ command: 'api.request', path: '/api/../secret', method: 'GET' });
     assert.equal(denied.ok, false);
 
@@ -126,6 +126,30 @@ test('windows bridge: запуск встроенного Node-сервера, A
     assert.equal(outside.ok, true, JSON.stringify(outside));
     assert.equal(outside.key.type, 'personal-outside');
     assert.match(outside.secretKey, /^byokdock_/);
+    const outsideList = await bridge.handle({ command: 'keys.outside.list' });
+    assert.equal(outsideList.ok, true, JSON.stringify(outsideList));
+    assert.ok(outsideList.keys.some((key) => key.id === outside.key.id));
+    assert.equal(JSON.stringify(outsideList).includes(outside.secretKey), false);
+    const keysList = await bridge.handle({ command: 'keys.list' });
+    assert.equal(keysList.ok, true, JSON.stringify(keysList));
+    assert.ok(keysList.personal.some((key) => key.id === outside.key.id));
+    assert.equal(JSON.stringify(keysList).includes(outside.secretKey), false);
+    const revokedOutside = await bridge.handle({ command: 'keys.outside.revoke', keyId: outside.key.id });
+    assert.equal(revokedOutside.ok, true, JSON.stringify(revokedOutside));
+    assert.equal(revokedOutside.key.revoked, true);
+    const createdPersonal = await bridge.handle({ command: 'keys.create', type: 'personal', label: 'Личный командный' });
+    assert.equal(createdPersonal.ok, true, JSON.stringify(createdPersonal));
+    const revokedPersonal = await bridge.handle({ command: 'keys.personal.revoke', keyId: createdPersonal.key.id });
+    assert.equal(revokedPersonal.ok, true, JSON.stringify(revokedPersonal));
+    assert.equal(revokedPersonal.key.revoked, true);
+    const badRevoke = await bridge.handle({ command: 'keys.outside.revoke', keyId: 'bad' });
+    assert.equal(badRevoke.ok, false);
+    const extraSecret = await bridge.handle({
+      command: 'keys.personal.revoke',
+      keyId: createdPersonal.key.id,
+      value: 'byokdock_secret_0123456789abcdef',
+    });
+    assert.equal(extraSecret.ok, false);
     const group = await bridge.handle({ command: 'team.group.create', name: 'Группа', devices: [deviceStatus.device.deviceId] });
     assert.equal(group.ok, true, JSON.stringify(group));
     assert.match(group.group.id, /^grp_/);

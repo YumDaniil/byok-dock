@@ -131,12 +131,16 @@ export const DEVICE_ALLOWED_COMMANDS = Object.freeze([
   'remote.open',
   'keys.create',
   'keys.personal.set',
+  'keys.personal.revoke',
   'keys.reveal',
+  'keys.list',
   'keys.receive',
   'keys.settings.set',
   'keys.outside.create',
   'keys.outside.set',
   'keys.outside.reveal',
+  'keys.outside.list',
+  'keys.outside.revoke',
   'vote.start',
   'vote.cast',
   'vote.settings.set',
@@ -177,11 +181,73 @@ function cleanScalar(value, key) {
   throw new BridgeError(`Поле ${key} имеет недопустимый тип.`);
 }
 
+const KEY_ID_PATTERN = /^key_[0-9a-f]{8,32}$/;
+const TEAM_ID_PATTERN = /^team_[0-9a-f]{8,32}$/;
+
+const KEY_MANAGEMENT_COMMAND_FIELDS = Object.freeze({
+  'keys.list': ['teamId'],
+  'keys.outside.list': ['includeRevoked'],
+  'keys.outside.revoke': ['keyId', 'reason'],
+  'keys.personal.revoke': ['keyId', 'teamId'],
+});
+
+function parseKeyManagementPayload(command, payload) {
+  const allowedFields = KEY_MANAGEMENT_COMMAND_FIELDS[command];
+  for (const key of Object.keys(payload)) {
+    if (key === 'command') continue;
+    if (!allowedFields.includes(key)) {
+      throw new BridgeError(`Лишнее поле запроса устройств: ${key.slice(0, 32)}.`);
+    }
+  }
+  const params = {};
+  if (command === 'keys.list') {
+    if (payload.teamId !== undefined && payload.teamId !== null) {
+      if (typeof payload.teamId !== 'string' || !TEAM_ID_PATTERN.test(payload.teamId)) {
+        throw new BridgeError('Некорректный идентификатор команды.');
+      }
+      params.teamId = payload.teamId;
+    }
+    return { command, params };
+  }
+  if (command === 'keys.outside.list') {
+    if (payload.includeRevoked !== undefined && payload.includeRevoked !== null) {
+      if (typeof payload.includeRevoked !== 'boolean') {
+        throw new BridgeError('Поле includeRevoked должно быть true или false.');
+      }
+      params.includeRevoked = payload.includeRevoked;
+    }
+    return { command, params };
+  }
+  if (typeof payload.keyId !== 'string' || !KEY_ID_PATTERN.test(payload.keyId)) {
+    throw new BridgeError('Некорректный идентификатор BYOK-ключа.');
+  }
+  params.keyId = payload.keyId;
+  if (command === 'keys.outside.revoke') {
+    if (payload.reason !== undefined && payload.reason !== null) {
+      if (typeof payload.reason !== 'string' || !payload.reason.trim() || payload.reason.length > 128) {
+        throw new BridgeError('Поле reason должно быть строкой.');
+      }
+      params.reason = payload.reason.trim();
+    }
+    return { command, params };
+  }
+  if (payload.teamId !== undefined && payload.teamId !== null) {
+    if (typeof payload.teamId !== 'string' || !TEAM_ID_PATTERN.test(payload.teamId)) {
+      throw new BridgeError('Некорректный идентификатор команды.');
+    }
+    params.teamId = payload.teamId;
+  }
+  return { command, params };
+}
+
 /** Проверка команды устройств: allowlist и только простые значения (без вложенных объектов). */
 export function parseDevicePayload(payload) {
   const command = payload && payload.command;
   if (typeof command !== 'string' || !DEVICE_COMMANDS.has(command)) {
     throw new BridgeError('Неизвестная команда устройств.');
+  }
+  if (KEY_MANAGEMENT_COMMAND_FIELDS[command]) {
+    return parseKeyManagementPayload(command, payload);
   }
   const params = {};
   for (const [key, value] of Object.entries(payload)) {

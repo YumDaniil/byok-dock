@@ -14,8 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NativeBridge } from './bridge.mjs';
-import { SafeStorageCredentials, MemoryCredentials } from './credentials.mjs';
-import { APP_BUILD, APP_VERSION, SettingsStore, defaultSettings } from './settings-store.mjs';
+import { SafeStorageCredentials, MemoryCredentials, SafeStorageMasterKeyStore } from './credentials.mjs';
+import { APP_BUILD, APP_VERSION, SettingsStore, defaultSettings, dataDirectory } from './settings-store.mjs';
 import { findIconPath } from './app-icon.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -131,6 +131,30 @@ function createBridge(userDataDir, smokePassword = null) {
   const credentials = isSmoke
     ? new MemoryCredentials(smokePassword)
     : new SafeStorageCredentials({ safeStorage, filePath: path.join(userDataDir, 'vault-password.bin') });
+  let masterKeyStore = null;
+  if (!isSmoke) {
+    masterKeyStore = new SafeStorageMasterKeyStore({
+      safeStorage,
+      filePath: path.join(userDataDir, 'vault-master-key.bin'),
+    });
+    try {
+      // Мастер-ключ v2 (32 байта base64url) генерируется здесь, в main-процессе,
+      // и хранится только зашифрованным через safeStorage (DPAPI). Для уже
+      // существующего vault v2 без ключа новый ключ не создаём: иначе ошибка
+      // «ключ не найден» превратилась бы в несовпадение ключа.
+      let vaultVersion = null;
+      try {
+        const vaultFile = path.join(dataDirectory(process.env), 'vault.enc');
+        if (fs.existsSync(vaultFile)) {
+          const parsed = JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
+          if (parsed && typeof parsed === 'object') vaultVersion = parsed.version;
+        }
+      } catch { /* повреждённый файл разберёт Node-сервер */ }
+      if (vaultVersion !== 2) masterKeyStore.ensureKey();
+    } catch (err) {
+      console.warn(`Мастер-ключ хранилища недоступен: ${err && err.message ? err.message : err}`);
+    }
+  }
   return new NativeBridge({
     nodeExe,
     appDir,
@@ -138,6 +162,7 @@ function createBridge(userDataDir, smokePassword = null) {
     publicDir,
     settingsStore,
     credentials,
+    masterKeyStore,
     openExternal: (url) => shell.openExternal(url),
   });
 }

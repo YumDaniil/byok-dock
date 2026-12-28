@@ -13,6 +13,10 @@ import { TeamError } from './team.mjs';
  * отдельно от командных ключей — в $BYOKDOCK_HOME/personal-keys.json (0600),
  * только хеш (scrypt) и метаданные; открытое значение показывается один раз.
  * На этот ключ нельзя поставить лимит (см. usage-access/usage-limits).
+ *
+ * v0.22.0: активных личных ключей может быть сколько угодно одновременно;
+ * createKey больше не отзывает прежние. Старый ключ хаба мигрирует сюда
+ * через importLegacyHubKey с сохранением хеша (без открытого секрета).
  */
 
 export const PERSONAL_KEYS_SCHEMA_VERSION = 1;
@@ -56,9 +60,70 @@ function validHashRecord(hash) {
   const kdf = hash.keyKdf;
   if (!kdf || typeof kdf !== 'object' || kdf.name !== 'scrypt') return false;
   return Number.isInteger(kdf.N) && kdf.N >= 1024 && kdf.N <= 262144
+    && (kdf.N & (kdf.N - 1)) === 0
     && Number.isInteger(kdf.r) && kdf.r >= 1 && kdf.r <= 16
     && Number.isInteger(kdf.p) && kdf.p >= 1 && kdf.p <= 8
     && kdf.keyLen === 64;
+}
+
+const SECRET_FIELDS = ['secretKey', 'secret', 'value', 'hubKey', 'rawSecret', 'key'];
+
+function assertNoSecretFields(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  for (const field of SECRET_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(value, field)) continue;
+    const fieldValue = value[field];
+    if (fieldValue !== undefined && fieldValue !== null && fieldValue !== '') {
+      throw new PersonalKeyError('Импорт ключа хаба не принимает открытый секрет', 'KEY_SECRET_NOT_ALLOWED');
+    }
+  }
+}
+
+/** Достать и проверить готовый hash-объект старого ключа хаба (без секрета). */
+function extractLegacyHubHash(hubRecord) {
+  if (!hubRecord || typeof hubRecord !== 'object' || Array.isArray(hubRecord)) {
+    throw new PersonalKeyError('Некорректная запись ключа хаба', 'KEY_BAD_HUB_RECORD');
+  }
+  assertNoSecretFields(hubRecord);
+  const source = hubRecord.hash !== undefined ? hubRecord.hash : hubRecord;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    throw new PersonalKeyError('Некорректная запись ключа хаба', 'KEY_BAD_HUB_RECORD');
+  }
+  assertNoSecretFields(source);
+  if (!validHashRecord(source)) {
+    throw new PersonalKeyError('Некорректная запись ключа хаба', 'KEY_BAD_HUB_RECORD');
+  }
+  return {
+    keyHash: source.keyHash,
+    keySalt: source.keySalt,
+    keyKdf: { ...source.keyKdf },
+  };
+}
+
+function cleanRevokeReason(value) {
+  if (value === undefined || value === null) return 'revoked';
+  const reason = String(value).trim();
+  if (!reason) return 'revoked';
+  if (reason.length > 48 || /[\u0000-\u001f\u007f]/.test(reason)) {
+    throw new PersonalKeyError('Причина отзыва: 1–48 печатных символов', 'KEY_BAD_REASON');
+  }
+  return reason;
+}
+
+function storedRevokeReason(value) {
+  if (typeof value !== 'string') return null;
+  const reason = value.trim();
+  if (!reason || reason.length > 48 || /[\u0000-\u001f\u007f]/.test(reason)) return null;
+  return reason;
+}
+
+function cleanCreatedAt(value, now) {
+  if (value === null || value === undefined) return isoNow(now);
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new PersonalKeyError('Некорректная дата создания ключа', 'KEY_BAD_CREATED_AT');
+  }
+  return date.toISOString();
 }
 
 function validateRecord(record) {
@@ -85,7 +150,7 @@ function normalizeRecord(raw) {
     createdAt: raw.createdAt,
     version: raw.version,
     revokedAt: typeof raw.revokedAt === 'string' ? raw.revokedAt : null,
-    revokedReason: raw.revokedReason === 'replaced' ? 'replaced' : null,
+    revokedReason: storedRevokeReason(raw.revokedReason),
     replacedBy: typeof raw.replacedBy === 'string' ? raw.replacedBy : null,
     hash: {
       keyHash: raw.hash.keyHash,
@@ -205,13 +270,41 @@ export class PersonalKeyStore {
 
   activeKey(deviceId = null) {
     const target = deviceId || this._localId();
-    return Object.values(this._read().keys)
-      .filter((record) => record.type === PERSONAL_OUTSIDE_TYPE && record.deviceId === target && !record.revokedAt)
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0] || null;
+    const active = Object.values(this._read().keys)
+      .map((record, index) => ({ record, index }))
+      .filter(({ record }) => record.type === PERSONAL_OUTSIDE_TYPE
+        && record.deviceId === target && !record.revokedAt);
+    active.sort((a, b) => {
+      const byDate = String(b.record.createdAt).localeCompare(String(a.record.createdAt));
+      return byDate !== 0 ? byDate : b.index - a.index;
+    });
+    return active.length ? active[0].record : null;
   }
 
   activeRecords() {
     return Object.values(this._read().keys).filter((record) => !record.revokedAt);
+  }
+
+  /** Активные личные ключи (публичные записи), по умолчанию все устройства. */
+  listActive({ deviceId = null } = {}) {
+    const target = deviceId || null;
+    return Object.values(this._read().keys)
+      .map((record, index) => ({ record, index }))
+      .filter(({ record }) => !record.revokedAt && (!target || record.deviceId === target))
+      .sort((a, b) => {
+        const byDate = String(b.record.createdAt).localeCompare(String(a.record.createdAt));
+        return byDate !== 0 ? byDate : b.index - a.index;
+      })
+      .map(({ record }) => this._publicRecord(record));
+  }
+
+  /** Публичные записи ключей (без хешей и секретов). */
+  publicRecords({ deviceId = null, includeRevoked = false } = {}) {
+    const target = deviceId || null;
+    return Object.values(this._read().keys)
+      .filter((record) => (includeRevoked || !record.revokedAt) && (!target || record.deviceId === target))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      .map((record) => this._publicRecord(record));
   }
 
   _publicRecord(record) {
@@ -250,14 +343,6 @@ export class PersonalKeyStore {
     const clean = cleanLabel(label, 'Личный ключ вне команды');
     const now = isoNow(this.now);
     const id = `key_${crypto.randomBytes(8).toString('hex')}`;
-    for (const old of Object.values(data.keys)) {
-      if (old.deviceId === localId && !old.revokedAt) {
-        old.revokedAt = now;
-        old.revokedReason = 'replaced';
-        old.replacedBy = id;
-        old.version += 1;
-      }
-    }
     const record = {
       id,
       type: PERSONAL_OUTSIDE_TYPE,
@@ -275,6 +360,90 @@ export class PersonalKeyStore {
     this._write();
     this._rememberReveal(record, secret);
     return { record: this._publicRecord(record), secretKey: secret };
+  }
+
+  /** Отозвать личный ключ (только локальное устройство/владелец). */
+  revokeKey({ keyId, actorId = null, reason = 'revoked' } = {}) {
+    const localId = this._localId();
+    if (actorId !== null && actorId !== undefined && actorId !== localId) {
+      throw new PersonalKeyError('Личный ключ вне команды отзывает только это устройство', 'KEY_FORBIDDEN');
+    }
+    if (typeof keyId !== 'string' || !keyId) {
+      throw new PersonalKeyError('Не указан ключ для отзыва', 'KEY_BAD_ID');
+    }
+    const data = this._read();
+    const record = Object.prototype.hasOwnProperty.call(data.keys, keyId) ? data.keys[keyId] : null;
+    if (!record) {
+      throw new PersonalKeyError('Ключ не найден', 'KEY_NOT_FOUND');
+    }
+    if (record.deviceId !== localId) {
+      throw new PersonalKeyError('Нельзя отозвать чужой ключ', 'KEY_FORBIDDEN');
+    }
+    if (record.revokedAt) {
+      throw new PersonalKeyError('Ключ уже отозван', 'KEY_ALREADY_REVOKED');
+    }
+    const cleanReason = cleanRevokeReason(reason);
+    record.revokedAt = isoNow(this.now);
+    record.revokedReason = cleanReason;
+    record.version += 1;
+    this._write();
+    this._reveals = this._reveals.filter((item) => item.keyId !== record.id);
+    return this._publicRecord(record);
+  }
+
+  /**
+   * Импортировать старый ключ хаба как личный ключ «Основной» без открытого
+   * секрета — переносится только готовый хеш (keyHash/keySalt/keyKdf).
+   * Идемпотентно: запись с таким keyHash уже есть — возвращается она же.
+   */
+  importLegacyHubKey({ hubRecord, label = 'Основной', deviceId = null, keyId = null, createdAt = null } = {}) {
+    const hash = extractLegacyHubHash(hubRecord);
+    const data = this._read();
+    for (const existing of Object.values(data.keys)) {
+      if (existing.hash.keyHash.toLowerCase() === hash.keyHash.toLowerCase()) {
+        return this._publicRecord(existing);
+      }
+    }
+    const localId = this._localId();
+    let targetDevice = localId;
+    if (deviceId !== null && deviceId !== undefined) {
+      if (!isValidDeviceId(deviceId)) {
+        throw new PersonalKeyError('Некорректный id устройства', 'KEY_BAD_DEVICE');
+      }
+      targetDevice = deviceId;
+    }
+    let id = null;
+    if (keyId !== null && keyId !== undefined) {
+      if (typeof keyId !== 'string' || !/^key_[0-9a-f]{8,32}$/.test(keyId)) {
+        throw new PersonalKeyError('Некорректный id ключа', 'KEY_BAD_ID');
+      }
+      if (Object.prototype.hasOwnProperty.call(data.keys, keyId)) {
+        throw new PersonalKeyError('Ключ с таким id уже есть', 'KEY_ID_CONFLICT');
+      }
+      id = keyId;
+    } else {
+      do {
+        id = `key_${crypto.randomBytes(8).toString('hex')}`;
+      } while (Object.prototype.hasOwnProperty.call(data.keys, id));
+    }
+    const clean = cleanLabel(label, 'Основной');
+    const created = cleanCreatedAt(createdAt, this.now);
+    const record = {
+      id,
+      type: PERSONAL_OUTSIDE_TYPE,
+      label: clean,
+      deviceId: targetDevice,
+      createdBy: localId,
+      createdAt: created,
+      version: 1,
+      revokedAt: null,
+      revokedReason: null,
+      replacedBy: null,
+      hash,
+    };
+    data.keys[id] = record;
+    this._write();
+    return this._publicRecord(record);
   }
 
   setKey({ value, label = null, actorId = null } = {}) {
@@ -297,7 +466,11 @@ export class PersonalKeyStore {
   publicState({ deviceId = null } = {}) {
     const localId = deviceId || this._localId();
     const record = this.activeKey(localId);
-    const reveal = this._reveals.find((item) => item.keyId && record && item.keyId === record.id) || null;
+    const activeLocalIds = new Set(Object.values(this._read().keys)
+      .filter((item) => item.deviceId === localId && !item.revokedAt)
+      .map((item) => item.id));
+    const reveal = [...this._reveals].reverse()
+      .find((item) => item.keyId && activeLocalIds.has(item.keyId)) || null;
     return {
       records: Object.values(this._read().keys)
         .filter((r) => r.deviceId === localId)

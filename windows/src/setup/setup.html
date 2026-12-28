@@ -25,17 +25,17 @@
 
     <section class="card" id="createPanel">
       <h1>Создайте хранилище</h1>
-      <p class="lead">BYOK Dock хранит API-ключи провайдеров в зашифрованном файле на этом компьютере. Придумайте пароль хранилища — он понадобится при каждом запуске приложения для расшифровки.</p>
+      <p class="lead">BYOK Dock хранит API-ключи провайдеров в зашифрованном файле на этом компьютере. Пароль не нужен: мастер-ключ создаётся автоматически и хранится в защищённом хранилище Windows (DPAPI).</p>
       <ul class="notes">
-        <li>Пароль хранилища — не ключ хаба и не ключ провайдера.</li>
-        <li>Не короче 8 символов; восстановить забытый пароль нельзя.</li>
-        <li>После запуска пароль сохраняется в защищённом хранилище Windows (DPAPI) и вводить его каждый раз не придётся.</li>
+        <li>Файл хранилища остаётся зашифрованным (AES-256-GCM).</li>
+        <li>Мастер-ключ не покидает этот компьютер и защищён средствами Windows.</li>
+        <li>Перенести хранилище на другой компьютер можно только вместе с ключами доступа Windows.</li>
       </ul>
       <form id="setupForm" novalidate>
-        <label for="setupPassword">Пароль хранилища</label>
-        <input id="setupPassword" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов" required>
-        <label for="setupPasswordConfirm">Повторите пароль</label>
-        <input id="setupPasswordConfirm" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз" required>
+        <div hidden aria-hidden="true">
+          <input id="setupPassword" type="hidden" autocomplete="off">
+          <input id="setupPasswordConfirm" type="hidden" autocomplete="off">
+        </div>
         <p class="error" id="setupError" role="alert" hidden></p>
         <p class="muted" id="setupStorageInfo"></p>
         <button type="submit" class="btn" id="setupSubmit">Создать хранилище</button>

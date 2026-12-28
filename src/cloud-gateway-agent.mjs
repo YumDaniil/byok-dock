@@ -35,7 +35,6 @@ const CLOUD_FILE = 'cloud.json';
 const GATEWAY_WS_PATH = '/v1/gateway/ws';
 const HUB_KEY_ID = 'hub';
 const HUB_KEY_LABEL = 'Ключ хаба';
-const DEFAULT_GATEWAY_KEY_IDS = [HUB_KEY_ID];
 const MAX_PENDING_APPROVALS = 20;
 const MAX_AUDIT_ENTRIES = 50;
 const DEFAULT_APPROVAL_REMEMBER_DAYS = 30;
@@ -100,22 +99,21 @@ function readCloudGatewayKeyIds(home) {
       return normalizeKeyIdList(parsed.gatewayKeyIds) || [];
     }
   } catch {
-    // нет или повреждён cloud.json — безопасный дефолт
+    // нет или повреждён cloud.json — allowlist не задан (разрешены все активные ключи)
   }
   return null;
 }
 
 /**
  * Разрешённые для облачного шлюза keyId.
- * Явный массив важнее cloud.json; без него читаем gatewayKeyIds из cloud.json,
- * а при отсутствии поля разрешаем только ключ хаба (безопасный дефолт).
+ * Явный массив важнее cloud.json; без него читаем gatewayKeyIds из cloud.json.
+ * null — allowlist не задан (поле отсутствует, null или не массив): разрешены
+ * все активные ключи (hub/team/personal/personal-outside).
  * Пустой массив означает «ни одного ключа».
  */
 function resolveAllowedKeyIds(home, allowedKeyIds) {
   if (Array.isArray(allowedKeyIds)) return normalizeKeyIdList(allowedKeyIds) || [];
-  const stored = readCloudGatewayKeyIds(home);
-  if (stored !== null) return stored;
-  return [...DEFAULT_GATEWAY_KEY_IDS];
+  return readCloudGatewayKeyIds(home);
 }
 
 /** Все доступные verifier-хеши с диска, без учёта allowlist. */
@@ -196,12 +194,15 @@ function collectAllGatewayKeyVerifiers(home) {
  * Отсутствующий, битый или частично повреждённый файл просто пропускается.
  *
  * allowedKeyIds — явный allowlist; без него берётся gatewayKeyIds из
- * cloud.json, а если поля нет — только ['hub'] (безопасный дефолт).
+ * cloud.json. Если allowlist не задан (поля нет, null или не массив),
+ * возвращаются все активные ключи. Пустой массив — ни одного ключа.
  */
 export function collectGatewayKeyVerifiers({ home, teamStore = null, now = () => Date.now(), allowedKeyIds } = {}) {
   void teamStore;
   void now;
-  const allowed = new Set(resolveAllowedKeyIds(home, allowedKeyIds));
+  const resolved = resolveAllowedKeyIds(home, allowedKeyIds);
+  if (resolved === null) return collectAllGatewayKeyVerifiers(home);
+  const allowed = new Set(resolved);
   if (allowed.size === 0) return [];
   return collectAllGatewayKeyVerifiers(home).filter((item) => allowed.has(item.keyId));
 }
@@ -481,15 +482,19 @@ export class CloudGatewayAgent {
     return this._audit.map((entry) => (entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : entry));
   }
 
-  /** Все доступные ключи с флагом allowed по allowlist из cloud.json. Без хешей. */
+  /**
+   * Все доступные ключи с флагом allowed по allowlist из cloud.json. Без хешей.
+   * Если allowlist не задан (null), разрешены все активные ключи.
+   */
   availableKeys() {
-    const allowed = new Set(resolveAllowedKeyIds(this.home));
+    const resolved = resolveAllowedKeyIds(this.home);
+    const allowed = resolved === null ? null : new Set(resolved);
     return collectAllGatewayKeyVerifiers(this.home).map((item) => ({
       keyId: item.keyId,
       label: item.label,
       kind: item.kind,
       teamId: item.teamId,
-      allowed: allowed.has(item.keyId),
+      allowed: allowed === null ? true : allowed.has(item.keyId),
     }));
   }
 
