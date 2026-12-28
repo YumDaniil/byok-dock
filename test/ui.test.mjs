@@ -166,7 +166,7 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.17.0');
+  assert.equal(summary.json.version, '0.18.0');
 });
 
 test('ui: HTML содержит основные экраны и элементы управления (v0.10.0, 18 интеграций + устройства + аналитика)', () => {
@@ -341,86 +341,71 @@ test('ui: HTML содержит основные экраны и элемент�
   assert.ok(!/Claude Code|Codex CLI/.test(files.html), 'Claude Code/Codex CLI не упомянуты в HTML');
 });
 
-test('ui: аккаунт v0.11.0 — профиль, устройства и восстановление, подтверждение ключа, публичная аналитика, relay', () => {
+test('ui v0.18.0: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
   const html = files.html;
   const js = files.js;
-  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.17.0']) {
+  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.18.0']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
   assert.ok(html.includes('id="view-account" data-view="account"'));
   for (const text of [
-    'function loadAccount',
+    'function loadCloud',
     'function renderAccount',
-    'function accountApi',
     'function handleAccountLogin',
     'function handleAccountRegister',
     'function handleAccountRecover',
-    'function handleAccountConfirmCode',
-    'function handleAccountPublic',
-    'function handleAccountRelay',
-    'ACCOUNT_SESSION_KEY',
-    '/api/account/register',
-    '/api/account/login',
-    '/api/account/recover',
-    '/api/account/devices/bind',
-    '/api/account/byok/requests',
-    '/api/account/byok/confirm',
-    '/api/account/public-analytics',
-    '/api/account/relay',
-    '/api/account/sessions',
-    '/api/account/password',
-    '/api/account/profile',
+    'function handleAccountPassword',
+    'function handleCloudServer',
+    'function cloudSyncNow',
+    'function cloudBindDevice',
+    '/api/cloud/register',
+    '/api/cloud/login',
+    '/api/cloud/recover',
+    '/api/cloud/status',
+    '/api/cloud/refresh',
+    '/api/cloud/devices/bind',
+    '/api/cloud/sessions',
+    '/api/cloud/password',
+    '/api/cloud/sync',
+    '/api/cloud/preferences',
     'data-action="account-logout"',
     'data-action="account-bind"',
     'data-action="account-device-revoke"',
     'data-action="account-session-revoke"',
-    'data-action="account-request-code"',
-    'data-action="account-request-approve"',
-    'data-action="account-request-cancel"',
-    'data-action="account-public-rotate"',
     'accountLoginForm',
     'accountRegisterForm',
-    'accountProfileForm',
     'accountPasswordForm',
     'accountRecoverForm',
-    'accountConfirmCodeForm',
-    'accountPublicForm',
-    'accountRelayForm',
-    'Профиль',
+    'cloudServerForm',
+    'Создать облачный аккаунт',
+    'Символ <code>@</code> запрещён',
+    'Коды восстановления',
+    'cloud-recovery-codes',
     'Устройства аккаунта',
     'Привязать это устройство',
-    'Восстановить потерянное устройство',
-    'Подтверждение подключения BYOK-ключа',
-    'Создать код',
-    'Подтвердить в профиле',
-    'Одноразовый код подтверждения',
-    'Показывается один раз',
-    'Публичная аналитика профиля',
-    'По желанию (opt-in). По умолчанию выключена.',
-    'Промпты, ответы, ключи, логин и устройства не публикуются.',
-    'Интернет-режим (relay)',
-    'relay не хранит изначальные API-ключи',
-    'relay видит незашифрованный трафик',
-    'Потоковый SSE через туннель v0.11.0 не передаётся',
-    'sessionGet(ACCOUNT_SESSION_KEY)',
+    'Восстановить аккаунт',
+    'Синхронизировать сейчас',
+    'Что синхронизируется',
+    'function validateCloudNickUi',
   ]) {
     assert.ok(js.includes(text), `в ui.js нет: ${text}`);
   }
-  // Токен сессии аккаунта — только в sessionStorage этой вкладки, не в localStorage и не в DOM.
-  assert.ok(!/localStorage[\s\S]{0,80}ACCOUNT_SESSION_KEY/.test(js), 'токен аккаунта не в localStorage');
-  assert.ok(!/innerHTML\s*=\s*[^;]*accountToken/.test(js), 'токен сессии не выводится в DOM');
-  // Пароль не выводится в шаблоны/тосты и не хранится в состоянии.
+  // Локальные аккаунты убраны из интерфейса.
+  assert.ok(!js.includes('/api/account/'), 'в UI не должно быть локальных account-маршрутов');
+  assert.ok(!js.includes('accounts.json'), 'UI не должен упоминать accounts.json');
+  assert.ok(!js.includes('ACCOUNT_SESSION_KEY'), 'старая сессия локального аккаунта убрана');
+  assert.ok(!/localStorage[\s\S]{0,80}SESSION_KEY/.test(js));
+  assert.ok(!/innerHTML\s*=\s*[^;]*password/.test(js), 'пароль не выводится в DOM');
   assert.ok(!/esc\(password\)/.test(js), 'пароль не выводится через esc()');
   assert.ok(!/state\.accountPassword\b/.test(js), 'пароль не хранится в состоянии');
-  assert.ok(/id="accountLogin"\s+class="input" type="text"/.test(js) && /type="password" autocomplete="current-password"/.test(js));
-  assert.ok(/type="password" autocomplete="new-password"/.test(js));
-  // Формы аккаунта обрабатываются в submit-цепочке.
-  for (const formId of ['accountLoginForm', 'accountRegisterForm', 'accountProfileForm', 'accountPasswordForm', 'accountRecoverForm', 'accountConfirmCodeForm', 'accountPublicForm', 'accountRelayForm']) {
+  // Формы облачного аккаунта обрабатываются в submit-цепочке.
+  for (const formId of ['accountLoginForm', 'accountRegisterForm', 'accountPasswordForm', 'accountRecoverForm', 'cloudServerForm']) {
     assert.ok(js.includes(`form.id === '${formId}'`), `нет обработчика submit: ${formId}`);
   }
+  assert.ok(files.css.includes('.cloud-recovery-codes'));
 });
 
-test('ui v0.17.0: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
+test('ui v0.18.0: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -500,7 +485,7 @@ test('ui v0.17.0: открытый визуал A+B, 12 колонок, свор
   assert.ok(css.includes('.group-sections'));
 });
 
-test('ui v0.17.0: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
+test('ui v0.18.0: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
   const html = files.html;
   const js = files.js;
   for (const text of [
@@ -545,12 +530,12 @@ test('ui v0.17.0: три типа BYOK-ключей, группы команды
     assert.ok(js.includes(text), `в ui.js нет v0.13-строки: ${text}`);
   }
   assert.ok(!/innerHTML\s*=\s*[^;]*personalKey\.secret/.test(js), 'личный ключ не выводится без esc()');
-  assert.ok(html.includes('v0.17.0'));
+  assert.ok(html.includes('v0.18.0'));
 });
 
 
 
-test('ui v0.17.0: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
+test('ui v0.18.0: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
   const html = files.html;
   const css = files.css;
   assert.ok(html.includes('private key dock'));
@@ -574,7 +559,7 @@ test('ui v0.17.0: стиль Quiet Dock — спокойные панели, т�
 });
 
 
-test('ui v0.17.0: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
+test('ui v0.18.0: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;

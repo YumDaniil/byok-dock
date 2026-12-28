@@ -1,4 +1,4 @@
-# BYOK Dock для Windows и Linux (v0.17.0)
+# BYOK Dock для Windows и Linux (v0.18.0)
 
 Electron-оболочка для Windows и Linux: то же локальное веб-приложение и
 встроенный Node.js-сервер, что на macOS.
@@ -49,9 +49,9 @@ Workflow `.github/workflows/release.yml`:
 2. `ubuntu-latest` (Linux): готовит runtime, скачивает Node 26.13.0 linux-x64,
    собирает `npm run dist:linux` (`byok-dock`), пакует ZIP со
    `start-linux.sh` и делает smoke-тест под Xvfb.
-3. `ubuntu-latest` (Web): `npm run build:web` → `BYOK Dock-0.17.0-web.zip`.
-4. `macos-15`: Swift/структурные тесты, сборка macOS 0.17.0 (build 18) и ZIP.
-5. Release job прикрепляет четыре ZIP-архива к релизу **BYOK Dock v0.17.0**:
+3. `ubuntu-latest` (Web): `npm run build:web` → `BYOK Dock-0.18.0-web.zip`.
+4. `macos-15`: Swift/структурные тесты, сборка macOS 0.18.0 (build 18) и ZIP.
+5. Release job прикрепляет четыре ZIP-архива к релизу **BYOK Dock v0.18.0**:
    macOS, Windows, Linux, веб-версия.
 
 ## Локальные тесты оболочки

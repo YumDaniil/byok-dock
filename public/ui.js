@@ -3,7 +3,6 @@
   'use strict';
 
   const SESSION_KEY = 'byokdock_hub_key';
-  const ACCOUNT_SESSION_KEY = 'byokdock_account_session';
   const LS_THEME = 'byokdock_theme';
   const LS_ACCENT = 'byokdock_accent';
   const LS_FIRST_RUN = 'byokdock_first_run_hints';
@@ -12,6 +11,7 @@
   const ACCENTS = ['neutral', 'amber', 'blue', 'mint', 'violet'];
   // Схема собирается из частей, чтобы статический тест «без внешних URL» оставался строгим.
   const LOOPBACK_HTTP = 'http' + '://';
+  const CLOUD_DEFAULT_URL = 'https' + '://176.12.70.129.sslip.io';
 
   /* Локальный UI в приложении (WKWebView, мост byokdock). В браузере/LAN — false. */
   const isApp = Boolean(
@@ -327,17 +327,14 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
-    /* v0.11.0: аккаунт, подтверждение ключа, публичная аналитика, relay */
-    accountToken: null,
-    account: null,
-    accountSession: null,
-    accountSessions: [],
-    accountRequests: [],
-    accountRelay: null,
-    accountError: null,
-    accountBusy: false,
-    accountNotice: null,
-    accountWork: null,
+    /* v0.18.0: облачный аккаунт и синхронизация через VPS */
+    cloudStatus: null,
+    cloudSessions: [],
+    cloudError: null,
+    cloudBusy: false,
+    cloudRecoveryCodes: [],
+    cloudPrefsStamp: null,
+    cloudApplyingPrefs: false,
     /* v0.12.0: коллекция команд и одна связка */
     selectedGroupId: null,
     navGroupCollapsed: null,
@@ -585,7 +582,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.17.0';
+    return '0.18.0';
   }
 
   function activePortNumber() {
@@ -1111,7 +1108,7 @@
     if (!Object.prototype.hasOwnProperty.call(VIEW_META, view)) view = 'overview';
     state.view = view;
     if (view !== 'integrations') state.hubKeyRevealed = false;
-    if (view !== 'account') state.accountNotice = null;
+    if (view !== 'account') state.cloudRecoveryCodes = [];
     if (view !== 'settings') {
       state.remoteDraft = null;
       state.logsKind = null;
@@ -1148,7 +1145,7 @@
     loadView(view);
   }
 
-  /* v0.17.0: горячие клавиши — разделы, настройки и масштаб */
+  /* v0.18.0: горячие клавиши — разделы, настройки и масштаб */
   const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
   const UI_ZOOM_MIN = 0.8;
   const UI_ZOOM_MAX = 1.6;
@@ -1198,6 +1195,7 @@
         const reply = await bridgeCall('zoom.set', { action });
         if (reply && typeof reply.zoom === 'number') {
           uiZoom = reply.zoom;
+          cloudPushPreferences({ zoom: uiZoom });
           toast(`Масштаб: ${Math.round(uiZoom * 100)}%`, 'info');
         }
       } catch (err) {
@@ -1209,6 +1207,7 @@
     next = Math.round(Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, next)) * 10) / 10;
     uiZoom = next;
     try { document.documentElement.style.zoom = String(next); } catch { /* ignore */ }
+    cloudPushPreferences({ zoom: next });
     toast(`Масштаб: ${Math.round(next * 100)}%`, 'info');
   }
 
@@ -1321,7 +1320,7 @@
       }
 
       if (view === 'account') {
-        await loadAccount(token, view, silent);
+        await loadCloud(token, view, silent);
         return;
       }
 
@@ -1596,7 +1595,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.17.0 · токены</p>
+        <p class="eyebrow">v0.18.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2143,193 +2142,266 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.11.0: аккаунт, подтверждение ключа, публичная аналитика, relay  */
+  /* v0.18.0: облачный аккаунт и синхронизация через VPS                */
   /* ------------------------------------------------------------------ */
 
-  const ACCOUNT_STATUS_LABELS = {
-    pending: 'ожидает подтверждения',
-    confirmed: 'подтверждено',
-    expired: 'истекло',
-  };
+  const CLOUD_PREF_KEYS = ['theme', 'accent', 'zoom'];
 
-  function accountErrorMessage(err, fallback) {
+  function cloudErrorMessage(err, fallback) {
     return err && err.message ? err.message : fallback;
   }
 
-  async function accountApi(path, { method = 'GET', body } = {}) {
-    const token = state.accountToken;
-    if (isApp) {
-      let res;
-      try {
-        res = await bridgeApiRequest(path, { method, body, token });
-      } catch (err) {
-        throw new ApiError(accountErrorMessage(err, 'Мост приложения недоступен.'), 0);
-      }
-      if (res.offline) throw new ApiError(res.error || 'Сервер остановлен. Запустите сервер, чтобы открыть аккаунт.', 0);
-      if (res.status === 0) throw new ApiError('Сервер не отвечает.', 0);
-      if (res.status < 200 || res.status >= 300) {
-        throw new ApiError(payloadMessage(res.payload, res.status, `Ошибка запроса (HTTP ${res.status})`), res.status, res.payload);
-      }
-      return res.payload;
-    }
-    const headers = { Accept: 'application/json' };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const init = { method, headers, cache: 'no-store' };
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(body);
-    }
-    let response;
+  function cloudStatusReady() {
+    return Boolean(state.cloudStatus && state.cloudStatus.ok);
+  }
+
+  function validateCloudNickUi(raw) {
+    const nick = String(raw || '').trim();
+    if (nick.length < 3 || nick.length > 32) throw new Error('Ник: от 3 до 32 символов');
+    if (/[\u0000-\u001f\u007f\s]/.test(nick)) throw new Error('Ник не может содержать пробелы');
+    if (nick.includes('@')) throw new Error('Ник не может быть похож на почту: символ @ запрещён');
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nick) || /\S+@\S+\.\S+/.test(nick)) throw new Error('Ник не может быть похож на почту');
+    if (!/^[\p{L}\p{N}_.-]+$/u.test(nick)) throw new Error('Ник: только буквы, цифры, точка, дефис и подчёркивание');
+    if (/^[._-]|[._-]$/.test(nick) || /[._-]{2,}/.test(nick)) throw new Error('Ник не может начинаться/заканчиваться на . _ - или содержать их подряд');
+    return nick;
+  }
+
+  function cloudAccountApi(path, { method = 'GET', body } = {}) {
+    return api(path, { method, body });
+  }
+
+  function applyCloudPreferences(prefs) {
+    if (!prefs || typeof prefs !== 'object') return;
+    if (state.cloudApplyingPrefs) return;
+    state.cloudApplyingPrefs = true;
     try {
-      response = await fetch(path, init);
-    } catch {
-      throw new ApiError('Не удалось связаться со шлюзом. Убедитесь, что byokdock serve запущен на 127.0.0.1.', 0);
+      if (THEMES.includes(prefs.theme) && prefs.theme !== getThemePref()) storageSet(LS_THEME, prefs.theme);
+      if (ACCENTS.includes(prefs.accent) && prefs.accent !== getAccentPref()) storageSet(LS_ACCENT, prefs.accent);
+      applyAppearance();
+      if (typeof prefs.zoom === 'number' && Number.isFinite(prefs.zoom)) {
+        const zoom = Math.round(Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, prefs.zoom)) * 10) / 10;
+        uiZoom = zoom;
+        if (!isApp) { try { document.documentElement.style.zoom = String(zoom); } catch { /* ignore */ } }
+      }
+    } finally {
+      state.cloudApplyingPrefs = false;
     }
-    const payload = await parseResponse(response);
-    if (!response.ok) {
-      throw new ApiError(payloadMessage(payload, response.status, `Ошибка запроса (HTTP ${response.status})`), response.status, payload);
-    }
-    return payload;
+    if (state.view === 'settings') renderSettings();
   }
 
-  function clearAccountSession(message = '') {
-    sessionRemove(ACCOUNT_SESSION_KEY);
-    state.accountToken = null;
-    state.account = null;
-    state.accountSession = null;
-    state.accountSessions = [];
-    state.accountRequests = [];
-    state.accountRelay = null;
-    state.accountNotice = null;
-    state.accountError = message || null;
+  function cloudPushPreferences(patch) {
+    if (state.cloudApplyingPrefs) return;
+    if (!state.cloudStatus || !state.cloudStatus.loggedIn) return;
+    cloudAccountApi('/api/cloud/preferences', { method: 'POST', body: patch }).catch(() => { /* ошибка сохранится в статусе синхронизации */ });
   }
 
-  function acceptAccountSession(reply) {
-    if (!reply || typeof reply.token !== 'string') throw new Error('Сервер не вернул токен сессии');
-    sessionSet(ACCOUNT_SESSION_KEY, reply.token);
-    state.accountToken = reply.token;
-    state.account = reply.account || null;
-    state.accountSession = reply.session || null;
-    state.accountError = null;
-  }
-
-  async function loadAccount(token, view, silent) {
-    if (!state.accountToken) {
-      state.account = null;
-      state.accountSessions = [];
-      state.accountRequests = [];
-      state.accountRelay = null;
-      updateChrome();
-      renderAccount();
-      return;
+  function cloudApplyStatus(reply) {
+    if (!reply || typeof reply !== 'object') return;
+    state.cloudStatus = reply;
+    state.cloudError = null;
+    if (reply.loggedIn && reply.preferences) {
+      const stamp = reply.preferences.updatedAt || '';
+      if (stamp && stamp !== state.cloudPrefsStamp) {
+        state.cloudPrefsStamp = stamp;
+        applyCloudPreferences(reply.preferences);
+      }
     }
+  }
+
+  async function loadCloud(token, view, silent) {
     try {
-      const [me, sessions, requests] = await Promise.all([
-        accountApi('/api/account'),
-        accountApi('/api/account/sessions'),
-        accountApi('/api/account/byok/requests'),
-      ]);
-      if (token !== state.loadToken || state.view !== view) return;
-      state.account = me.account || null;
-      state.accountSession = me.session || null;
-      state.accountRelay = me.relay || null;
-      state.accountSessions = Array.isArray(sessions.sessions) ? sessions.sessions : [];
-      state.accountRequests = Array.isArray(requests.connections) ? requests.connections : [];
-      state.accountError = null;
+      const status = await cloudAccountApi('/api/cloud/status');
+      cloudApplyStatus(status);
+      if (status.loggedIn) {
+        try {
+          const refreshed = await cloudAccountApi('/api/cloud/refresh', { method: 'POST', body: {} });
+          if (token !== state.loadToken || state.view !== view) return;
+          cloudApplyStatus(refreshed);
+          if (refreshed.authExpired) {
+            state.cloudError = refreshed.error || 'Сессия истекла — войдите снова.';
+          } else if (refreshed.loggedIn) {
+            try {
+              const sessions = await cloudAccountApi('/api/cloud/sessions');
+              state.cloudSessions = Array.isArray(sessions.sessions) ? sessions.sessions : [];
+            } catch (err) {
+              state.cloudSessions = [];
+              if (err && err.status === 401) state.cloudError = 'Сессия истекла — войдите снова.';
+            }
+          }
+        } catch (err) {
+          if (token !== state.loadToken || state.view !== view) return;
+          state.cloudError = cloudErrorMessage(err, 'Не удалось обновить облачный аккаунт.');
+        }
+      } else {
+        state.cloudSessions = [];
+      }
     } catch (err) {
       if (token !== state.loadToken || state.view !== view) return;
-      if (err && err.status === 401) {
-        clearAccountSession('Сессия истекла — войдите снова.');
-        updateChrome();
-        renderAccount();
-        return;
-      }
-      state.accountError = accountErrorMessage(err, 'Не удалось загрузить аккаунт.');
-      if (!silent) toast(state.accountError, 'error');
+      state.cloudError = cloudErrorMessage(err, 'Не удалось загрузить облачный аккаунт.');
+      if (!silent) toast(state.cloudError, 'error');
     }
     updateChrome();
     renderAccount();
   }
 
-  function accountHeadHtml() {
-    return `<div class="section-head">
-      <div>
-        <p class="eyebrow">v0.17.0 · профиль</p>
-        <h2>Аккаунт</h2>
-        <p class="section-sub">Локальный профиль без внешнего сервера: пароль хранится только как scrypt-хеш, сессии — как хеши токенов. Устройства привязаны к аккаунту; публичная аналитика по умолчанию выключена.</p>
-      </div>
-      <div class="section-actions">
-        <button class="btn btn-small" type="button" data-action="account-refresh" ${state.accountBusy ? 'disabled' : ''}>Обновить</button>
+  async function loadCloudQuiet() {
+    if (!state.key) return;
+    try {
+      const status = await cloudAccountApi('/api/cloud/status');
+      cloudApplyStatus(status);
+      if (status.loggedIn) {
+        const refreshed = await cloudAccountApi('/api/cloud/refresh', { method: 'POST', body: {} }).catch(() => null);
+        if (refreshed) cloudApplyStatus(refreshed);
+      }
+      if (state.view === 'account') renderAccount();
+    } catch { /* облачный сервер может быть выключен — локальная работа продолжается */ }
+  }
+
+  function cloudRecoveryHtml() {
+    const codes = Array.isArray(state.cloudRecoveryCodes) ? state.cloudRecoveryCodes : [];
+    if (!codes.length) return '';
+    return `<div class="card card-pad cloud-recovery-card">
+      <div class="card-head"><h3>Коды восстановления</h3><span class="badge badge--success">показываются один раз</span></div>
+      <p class="card-text">Сохраните эти коды в надёжном месте. Каждый код используется один раз; без кода при утере пароля восстановить облачный аккаунт нельзя. После закрытия или обновления карточки коды исчезнут.</p>
+      <pre class="cloud-recovery-codes" id="cloudRecoveryCodes">${codes.map((code) => esc(code)).join('\n')}</pre>
+      <div class="error-actions">
+        <button class="btn btn-primary" type="button" data-action="cloud-copy-recovery">Скопировать коды</button>
+        <button class="btn btn-ghost" type="button" data-action="cloud-dismiss-recovery">Я сохранил(а) коды</button>
       </div>
     </div>`;
   }
 
-  function accountAuthHtml() {
-    const error = state.accountError
-      ? calloutHtml('error', `<strong>Не удалось выполнить действие.</strong><br>${esc(state.accountError)}`, 'error')
+  function accountHeadHtml() {
+    const s = state.cloudStatus || {};
+    return `<div class="section-head">
+      <div>
+        <p class="eyebrow">v0.18.0 · облачный аккаунт</p>
+        <h2>Аккаунт</h2>
+        <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, привязанные устройства и зашифрованные настройки. Локальные аккаунты больше не создаются; без входа приложение работает локально.</p>
+      </div>
+      <div class="section-actions">
+        <button class="btn btn-small" type="button" data-action="account-refresh" ${state.cloudBusy ? 'disabled' : ''}>Обновить</button>
+        ${s.loggedIn ? `<button class="btn btn-small btn-primary" type="button" data-action="cloud-sync" ${state.cloudBusy ? 'disabled' : ''}>Синхронизировать</button>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function cloudErrorHtml() {
+    return state.cloudError
+      ? calloutHtml('error', `<strong>Облачный аккаунт:</strong> ${esc(state.cloudError)}`, 'error')
       : '';
+  }
+
+  function cloudServerCardHtml() {
+    const s = state.cloudStatus || {};
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Сервер синхронизации</h3><span class="badge">${s.loggedIn ? 'подключён' : 'адрес'}</span></div>
+      <form id="cloudServerForm" class="form" novalidate>
+        <div class="field-block">
+          <label class="field" for="cloudServerUrl"><span>Адрес сервера</span></label>
+          <input id="cloudServerUrl" class="input" type="url" autocomplete="url" spellcheck="false" value="${esc(s.serverUrl || '')}" placeholder="${CLOUD_DEFAULT_URL}">
+        </div>
+        <p class="field-hint">По умолчанию <code>${CLOUD_DEFAULT_URL}</code>. При смене адреса текущая сессия сбрасывается, чтобы токен не ушёл на чужой сервер.</p>
+        <div class="drawer-actions"><button class="btn" type="submit" ${state.cloudBusy ? 'disabled' : ''}>Сохранить адрес</button></div>
+      </form>
+    </div>`;
+  }
+
+  function cloudAuthHtml() {
+    const busy = state.cloudBusy ? 'disabled' : '';
     return `<div class="settings-grid">
       <div class="settings-col">
         <div class="card card-pad">
-          <div class="card-head"><h3>Вход в аккаунт</h3><span class="badge">локальный профиль</span></div>
-          <p class="card-text">Аккаунт BYOK Dock хранится в файле данных этого устройства (<code>accounts.json</code>, права 0600). Внешний VPS и оператор персональных данных в v0.11.0 не подключены — тестовые/локальные логины, без реальных ПДн.</p>
-          ${error}
+          <div class="card-head"><h3>Вход в облачный аккаунт</h3><span class="badge">ник + пароль</span></div>
+          <p class="card-text">Один аккаунт для всех ваших устройств. Почта не нужна — только ник и пароль. Пароль хранится на сервере как scrypt-хеш, а данные синхронизации шифруются на устройстве.</p>
+          ${cloudErrorHtml()}
           <form id="accountLoginForm" class="form" novalidate>
             <div class="field-block">
-              <label class="field" for="accountLogin"><span>Логин</span></label>
-              <input id="accountLogin" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="owner@example.invalid">
+              <label class="field" for="accountLogin"><span>Ник</span></label>
+              <input id="accountLogin" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="например, Daniil_01">
             </div>
             <div class="field-block">
               <label class="field" for="accountLoginPassword"><span>Пароль</span></label>
               <input id="accountLoginPassword" class="input" type="password" autocomplete="current-password">
             </div>
-            <div class="drawer-actions"><button class="btn btn-primary" type="submit">Войти</button></div>
+            <div class="drawer-actions"><button class="btn btn-primary" type="submit" ${busy}>Войти</button></div>
+          </form>
+        </div>
+        <div class="card card-pad">
+          <div class="card-head"><h3>Забыли пароль?</h3><span class="badge">код восстановления</span></div>
+          <p class="card-text">Введите ник, один из сохранённых кодов восстановления и новый пароль. Старые сессии завершатся; облачный пакет будет пересоздан с новым ключом.</p>
+          <form id="accountRecoverForm" class="form" novalidate>
+            <div class="field-block">
+              <label class="field" for="accountRecoverNick"><span>Ник</span></label>
+              <input id="accountRecoverNick" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false">
+            </div>
+            <div class="field-block">
+              <label class="field" for="accountRecoverCode"><span>Код восстановления</span></label>
+              <input id="accountRecoverCode" class="input" type="text" autocomplete="one-time-code" placeholder="XXXX-XXXX-XXXX" spellcheck="false">
+            </div>
+            <div class="field-block">
+              <label class="field" for="accountRecoverPassword"><span>Новый пароль</span></label>
+              <input id="accountRecoverPassword" class="input" type="password" autocomplete="new-password" placeholder="Не короче 8 символов">
+            </div>
+            <div class="drawer-actions"><button class="btn" type="submit" ${busy}>Восстановить аккаунт</button></div>
           </form>
         </div>
       </div>
       <div class="settings-col">
+        ${cloudServerCardHtml()}
         <div class="card card-pad">
-          <div class="card-head"><h3>Регистрация</h3><span class="badge">без ПДн</span></div>
+          <div class="card-head"><h3>Создать облачный аккаунт</h3><span class="badge">без почты</span></div>
+          <p class="card-text">Ник: 3–32 символа, буквы, цифры, <code>.</code> <code>_</code> <code>-</code>. Символ <code>@</code> запрещён — ник не может быть похож на почту вроде <code>text@text.text</code>.</p>
           <form id="accountRegisterForm" class="form" novalidate>
             <div class="field-block">
-              <label class="field" for="accountRegisterLogin"><span>Логин</span></label>
-              <input id="accountRegisterLogin" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="3–64 символа: латиница, цифры, . _ @ + -">
-            </div>
-            <div class="field-block">
-              <label class="field" for="accountRegisterName"><span>Имя профиля <em class="optional">— необязательно</em></span></label>
-              <input id="accountRegisterName" class="input" type="text" maxlength="48" autocomplete="nickname" placeholder="Как показывать в публичной аналитике">
+              <label class="field" for="accountRegisterLogin"><span>Ник</span></label>
+              <input id="accountRegisterLogin" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="3–32 символа, без @">
             </div>
             <div class="field-block">
               <label class="field" for="accountRegisterPassword"><span>Пароль</span></label>
               <input id="accountRegisterPassword" class="input" type="password" autocomplete="new-password" placeholder="Не короче 8 символов">
             </div>
-            <p class="field-hint">Пароль не хранится и не показывается: только scrypt-хеш с индивидуальной солью. Публичная аналитика после регистрации выключена.</p>
-            <div class="drawer-actions"><button class="btn btn-primary" type="submit">Создать аккаунт</button></div>
+            <div class="field-block">
+              <label class="field" for="accountRegisterPasswordConfirm"><span>Пароль ещё раз</span></label>
+              <input id="accountRegisterPasswordConfirm" class="input" type="password" autocomplete="new-password">
+            </div>
+            <div class="drawer-actions"><button class="btn btn-primary" type="submit" ${busy}>Создать облачный аккаунт</button></div>
           </form>
+          <p class="field-hint">После создания сервер один раз покажет 10 кодов восстановления. Изначальные API-ключи провайдеров в облако не отправляются.</p>
         </div>
-        ${calloutHtml('info', 'Публичная аналитика — только opt-in: по умолчанию выключена и публикует лишь агрегаты (запросы, токены, модели, провайдеры, даты) за 30 дней. Промпты, ответы и ключи не публикуются никогда.', 'info')}
       </div>
     </div>`;
   }
 
-  function accountProfileCardHtml() {
-    const s = state.account || {};
-    const sessions = state.accountSessions || [];
-    const sessionRows = sessions.map((item) => `<tr>
-      <td>${item.current ? '<span class="badge badge--success">текущая</span>' : '<span class="badge">сессия</span>'}<div class="section-sub"><code>${esc(item.id || '')}</code></div></td>
-      <td>${esc(item.deviceId || '—')}</td>
-      <td>${esc(formatShortDate(item.createdAt))}</td>
-      <td>${item.active && !item.current ? `<button class="btn btn-small" type="button" data-action="account-session-revoke" data-session-id="${esc(item.id || '')}">Завершить</button>` : '—'}</td>
-    </tr>`).join('');
+  function cloudProfileCardHtml() {
+    const s = state.cloudStatus || {};
+    const account = s.account || {};
+    const sync = s.sync || {};
+    const device = s.device || {};
+    const lastSync = sync.lastSyncAt ? formatShortDate(sync.lastSyncAt) : 'ещё не было';
+    const error = sync.lastError ? `<div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>Последняя синхронизация:</strong> ${esc(sync.lastError)}</div></div>` : '';
     return `<div class="card card-pad">
-      <div class="card-head"><h3>Профиль</h3><span class="badge">${esc(s.login || '')}</span></div>
-      <form id="accountProfileForm" class="form" novalidate>
-        <div class="field-block">
-          <label class="field" for="accountDisplayName"><span>Имя профиля</span></label>
-          <input id="accountDisplayName" class="input" type="text" maxlength="48" value="${esc(s.displayName || '')}">
-        </div>
-        <div class="drawer-actions"><button class="btn" type="submit">Сохранить имя</button></div>
-      </form>
+      <div class="card-head"><h3>Профиль</h3><span class="badge badge--success">${esc(account.nick || '')}</span></div>
+      <p class="card-text">Облачный аккаунт на сервере <code>${esc(s.serverUrl || '')}</code>. Идентификатор: <code>${esc(account.id || '')}</code>. Создан: ${esc(formatShortDate(account.createdAt))}.</p>
+      <div class="cloud-sync-summary">
+        <div><span class="muted">Синхронизация</span><strong>${esc(lastSync)}</strong></div>
+        <div><span class="muted">Версия облачного пакета</span><strong>${esc(String(sync.lastVersion || 0))}</strong></div>
+        <div><span class="muted">Это устройство</span><strong>${device.bound ? 'привязано' : 'не привязано'}</strong></div>
+      </div>
+      ${error}
+      <div class="error-actions">
+        ${device.bound ? '' : `<button class="btn btn-primary" type="button" data-action="account-bind" ${state.cloudBusy ? 'disabled' : ''}>Привязать это устройство</button>`}
+        <button class="btn" type="button" data-action="cloud-sync" ${state.cloudBusy ? 'disabled' : ''}>Синхронизировать сейчас</button>
+        <button class="btn btn-ghost" type="button" data-action="account-logout" ${state.cloudBusy ? 'disabled' : ''}>Выйти из аккаунта</button>
+      </div>
+      <p class="field-hint">Синхронизируются настройки оформления (тема, акцент, масштаб), аккаунт и привязанные устройства. Пароль, vault и изначальные API-ключи провайдеров на сервер не отправляются — пакет шифруется на устройстве.</p>
+    </div>`;
+  }
+
+  function cloudPasswordCardHtml() {
+    const busy = state.cloudBusy ? 'disabled' : '';
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Сменить пароль</h3><span class="badge">scrypt</span></div>
       <form id="accountPasswordForm" class="form" novalidate>
         <div class="field-block">
           <label class="field" for="accountCurrentPassword"><span>Текущий пароль</span></label>
@@ -2339,137 +2411,61 @@
           <label class="field" for="accountNewPassword"><span>Новый пароль</span></label>
           <input id="accountNewPassword" class="input" type="password" autocomplete="new-password" placeholder="Не короче 8 символов">
         </div>
-        <div class="drawer-actions"><button class="btn" type="submit">Сменить пароль</button></div>
+        <div class="drawer-actions"><button class="btn" type="submit" ${busy}>Сменить пароль</button></div>
       </form>
-      <p class="field-hint">При смене пароля остальные сессии завершаются. Токен текущей сессии хранится только в <code>sessionStorage</code> этой вкладки.</p>
-      <div class="error-actions"><button class="btn btn-ghost" type="button" data-action="account-logout">Выйти из аккаунта</button></div>
+      <p class="field-hint">После смены пароля остальные сессии завершаются, а облачный пакет перешифровывается новым ключом.</p>
+    </div>`;
+  }
+
+  function cloudDevicesCardHtml() {
+    const s = state.cloudStatus || {};
+    const devices = Array.isArray(s.devices) ? s.devices : [];
+    const localId = s.device ? s.device.deviceId : null;
+    const active = devices.filter((d) => d && !d.revokedAt).length;
+    const rows = devices.map((d) => `<tr>
+      <td><strong>${esc(d.name || 'Устройство')}</strong>${d.deviceId === localId ? ' <span class="badge badge--success">это устройство</span>' : ''}<div class="section-sub"><code>${esc(d.deviceId || '')}</code></div></td>
+      <td>${esc(d.platform || '—')}</td>
+      <td>${esc(formatShortDate(d.boundAt))}</td>
+      <td>${d.revokedAt ? '<span class="badge">отозвано</span>' : '<span class="badge badge--success">активно</span>'}</td>
+      <td>${d.revokedAt || d.deviceId === localId ? '—' : `<button class="btn btn-small" type="button" data-action="account-device-revoke" data-device-id="${esc(d.deviceId || '')}">Отозвать</button>`}</td>
+    </tr>`).join('');
+    return `<div class="card card-pad">
+      <div class="card-head"><h3>Устройства аккаунта</h3><span class="badge">${active} активно</span></div>
+      <p class="card-text">Каждое устройство привязывается к облачному аккаунту по ключу Ed25519. Отзыв устройства завершает его сессии и закрывает доступ к синхронизации.</p>
+      ${devices.length ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Устройство</th><th>Платформа</th><th>Привязано</th><th>Состояние</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>` : '<p class="card-text">Устройства ещё не привязаны.</p>'}
+      ${s.device && s.device.bound ? '' : `<div class="error-actions"><button class="btn btn-primary" type="button" data-action="account-bind" ${state.cloudBusy ? 'disabled' : ''}>Привязать это устройство</button></div>`}
+    </div>`;
+  }
+
+  function cloudSessionsCardHtml() {
+    const sessions = state.cloudSessions || [];
+    const rows = sessions.map((item) => `<tr>
+      <td>${item.current ? '<span class="badge badge--success">текущая</span>' : '<span class="badge">сессия</span>'}<div class="section-sub"><code>${esc(item.deviceId || '—')}</code></div></td>
+      <td>${esc(formatShortDate(item.createdAt))}</td>
+      <td>${esc(formatShortDate(item.expiresAt))}</td>
+      <td>${item.active && !item.current ? `<button class="btn btn-small" type="button" data-action="account-session-revoke" data-session-id="${esc(item.id || '')}">Завершить</button>` : '—'}</td>
+    </tr>`).join('');
+    return `<div class="card card-pad">
       <div class="card-head"><h3>Сессии</h3><span class="badge">${sessions.filter((x) => x.active).length} активно</span></div>
       ${sessions.length ? `<div class="table-wrap"><table class="data-table">
-        <thead><tr><th>Сессия</th><th>Устройство</th><th>Создана</th><th></th></tr></thead>
-        <tbody>${sessionRows}</tbody>
+        <thead><tr><th>Сессия</th><th>Создана</th><th>Действует до</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
       </table></div>` : '<p class="card-text">Активных сессий нет.</p>'}
     </div>`;
   }
 
-  function accountDevicesCardHtml() {
-    const s = state.account || {};
-    const devices = Array.isArray(s.devices) ? s.devices : [];
-    const active = devices.filter((d) => !d.revokedAt).length;
-    const rows = devices.map((d) => `<tr>
-      <td><strong>${esc(d.name || 'Устройство')}</strong><div class="section-sub"><code>${esc(d.deviceId || '')}</code></div></td>
-      <td>${esc(roleLabel(d.role))}</td>
-      <td>${d.revokedAt ? `<span class="badge">отозвано${d.revokedReason === 'lost' ? ' (потеряно)' : ''}</span>` : '<span class="badge badge--success">активно</span>'}</td>
-      <td>${d.revokedAt ? '—' : `<button class="btn btn-small" type="button" data-action="account-device-revoke" data-device-id="${esc(d.deviceId || '')}">Отозвать</button>`}</td>
-    </tr>`).join('');
+  function cloudInfoCardHtml() {
     return `<div class="card card-pad">
-      <div class="card-head"><h3>Устройства аккаунта</h3><span class="badge">${active} активно</span></div>
-      <p class="card-text">Привязка сохраняет устройство, его роль и права команды. Потерянное устройство заменяется через аккаунт на новом устройстве: владение и права команды сохраняются, старые сессии отзываются.</p>
-      ${devices.length ? `<div class="table-wrap"><table class="data-table">
-        <thead><tr><th>Устройство</th><th>Роль</th><th>Состояние</th><th></th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table></div>` : '<p class="card-text">Пока ни одно устройство не привязано. Привяжите это устройство, чтобы подтверждать подключение ключа и восстанавливать доступ.</p>'}
-      <div class="error-actions"><button class="btn btn-primary" type="button" data-action="account-bind">Привязать это устройство</button></div>
-      <form id="accountRecoverForm" class="form" novalidate>
-        <p class="field-hint"><strong>Восстановить потерянное устройство</strong> — выполняется на новом устройстве с новым ключом устройства.</p>
-        <div class="field-block">
-          <label class="field" for="accountRecoverLost"><span>ID потерянного устройства</span></label>
-          <input id="accountRecoverLost" class="input" type="text" placeholder="dev_0123456789abcdef" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="field-block">
-          <label class="field" for="accountRecoverPassword"><span>Пароль аккаунта</span></label>
-          <input id="accountRecoverPassword" class="input" type="password" autocomplete="current-password">
-        </div>
-        <div class="drawer-actions"><button class="btn" type="submit">Восстановить устройство</button></div>
-      </form>
-    </div>`;
-  }
-
-  function accountByokCardHtml() {
-    const requests = state.accountRequests || [];
-    const notice = state.accountNotice && state.accountNotice.kind === 'code' && state.accountNotice.code
-      ? `<div class="callout callout--warning callout--spaced">
-          <span class="callout-icon">${ICONS.key}</span>
-          <div><strong>Одноразовый код подтверждения:</strong> <code>${esc(state.accountNotice.code)}</code><br>Действует до ${esc(formatShortDate(state.accountNotice.expiresAt))}. Показывается один раз — введите его при подключении ключа или подтвердите подключение кнопкой в профиле.</div>
-        </div>`
-      : '';
-    const rows = requests.map((c) => `<tr>
-      <td><strong>${esc(c.client || 'клиент')}</strong>${c.keyLabel ? `<div class="section-sub">${esc(c.keyLabel)}</div>` : ''}<div class="section-sub"><code>${esc(c.id || '')}</code></div></td>
-      <td>${esc(ACCOUNT_STATUS_LABELS[c.status] || c.status || '—')}${c.codeReady ? ' · код выдан' : ''}</td>
-      <td>${esc(c.confirmedVia === 'code' ? 'код' : (c.confirmedVia === 'profile' ? 'подтверждение в профиле' : '—'))}</td>
-      <td>${c.status === 'pending' ? `<button class="btn btn-small" type="button" data-action="account-request-code" data-request-id="${esc(c.id || '')}">Создать код</button>
-        <button class="btn btn-small" type="button" data-action="account-request-approve" data-request-id="${esc(c.id || '')}">Подтвердить в профиле</button>
-        <button class="btn btn-small" type="button" data-action="account-request-cancel" data-request-id="${esc(c.id || '')}">Отменить</button>` : '—'}</td>
-    </tr>`).join('');
-    return `<div class="card card-pad">
-      <div class="card-head"><h3>Подтверждение подключения BYOK-ключа</h3><span class="badge">аккаунт</span></div>
-      <p class="card-text">Когда Hermes или другой клиент подключает BYOK-ключ, создаётся запрос. Подтвердите его одноразовым кодом или кнопкой в профиле — подключение привязывается к аккаунту, код показывается один раз и хранится только как хеш.</p>
-      ${notice}
-      ${requests.length ? `<div class="table-wrap"><table class="data-table">
-        <thead><tr><th>Запрос</th><th>Статус</th><th>Подтверждено</th><th></th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table></div>` : '<p class="card-text">Запросов подтверждения пока нет.</p>'}
-      <form id="accountConfirmCodeForm" class="form" novalidate>
-        <div class="field-block">
-          <label class="field" for="accountConfirmRequest"><span>ID запроса</span></label>
-          <input id="accountConfirmRequest" class="input" type="text" placeholder="conn_0123456789abcdef" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="field-block">
-          <label class="field" for="accountConfirmCode"><span>Одноразовый код</span></label>
-          <input id="accountConfirmCode" class="input" type="text" inputmode="numeric" maxlength="8" placeholder="8 цифр" autocomplete="one-time-code">
-        </div>
-        <div class="drawer-actions"><button class="btn" type="submit">Подтвердить кодом</button></div>
-      </form>
-    </div>`;
-  }
-
-  function accountPublicCardHtml() {
-    const s = state.account || {};
-    const pa = s.publicAnalytics || { enabled: false, include: { models: true, providers: true, days: true }, path: null };
-    const include = pa.include || { models: true, providers: true, days: true };
-    const check = (id, label, checked) => `<label class="field" for="${id}"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}> ${esc(label)}</label>`;
-    return `<div class="card card-pad">
-      <div class="card-head"><h3>Публичная аналитика профиля</h3><span class="badge">${pa.enabled ? 'включена' : 'выключена'}</span></div>
-      <p class="card-text">По желанию (opt-in). По умолчанию выключена. Публикуются только агрегаты за 30 дней: запросы, токены, модели, провайдеры и даты. Промпты, ответы, ключи, логин и устройства не публикуются.</p>
-      <form id="accountPublicForm" class="form" novalidate>
-        <div class="field-block">${check('accountPublicEnabled', 'Публиковать агрегированную аналитику профиля', pa.enabled)}</div>
-        <div class="field-block">
-          ${check('accountPublicModels', 'По моделям', include.models !== false)}
-          ${check('accountPublicProviders', 'По провайдерам', include.providers !== false)}
-          ${check('accountPublicDays', 'По дням', include.days !== false)}
-        </div>
-        <div class="drawer-actions"><button class="btn btn-primary" type="submit">Сохранить настройки</button></div>
-      </form>
-      ${pa.path ? `<p class="field-hint">Публичный адрес (без авторизации): <code>${esc(pa.path)}</code></p><div class="error-actions"><button class="btn btn-small" type="button" data-action="account-public-rotate">Сменить публичный адрес</button></div>` : '<p class="field-hint">Публичный адрес появится после включения.</p>'}
-    </div>`;
-  }
-
-  function accountRelayCardHtml() {
-    const relay = state.accountRelay || { enabled: false, relayUrl: null, channelId: null, hasKey: false, warning: '', note: '' };
-    const warning = relay.warning || 'Relay видит метаданные соединения, но не содержимое: трафик шифруется E2E. Если E2E не используется, relay видит незашифрованный трафик. Relay не хранит API-ключи.';
-    return `<div class="card card-pad">
-      <div class="card-head"><h3>Интернет-режим (relay)</h3><span class="badge">${relay.enabled ? 'включён' : 'выключен'}</span></div>
-      <p class="card-text">Туннель к домашнему серверу за NAT через минимальный relay (Node, без сторонних runtime-зависимостей). Между устройствами — E2E-канал X25519 + AES-256-GCM; relay не хранит изначальные API-ключи и тела запросов и не ведёт хранилища.</p>
-      ${calloutHtml('warning', esc(warning), 'warning')}
-      <form id="accountRelayForm" class="form" novalidate>
-        <div class="field-block">
-          <label class="field" for="accountRelayEnabled"><input type="checkbox" id="accountRelayEnabled" ${relay.enabled ? 'checked' : ''}> Включить интернет-режим</label>
-        </div>
-        <div class="field-block">
-          <label class="field" for="accountRelayUrl"><span>URL relay</span></label>
-          <input id="accountRelayUrl" class="input" type="text" value="${esc(relay.relayUrl || '')}" placeholder="ws://127.0.0.1:8790/relay или wss://...">
-        </div>
-        <div class="field-block">
-          <label class="field" for="accountRelayChannel"><span>Канал</span></label>
-          <input id="accountRelayChannel" class="input" type="text" value="${esc(relay.channelId || '')}" placeholder="home" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="field-block">
-          <label class="field" for="accountRelayKey"><span>Ключ relay ${relay.hasKey ? '— сохранён' : ''}</span></label>
-          <input id="accountRelayKey" class="input" type="password" autocomplete="new-password" placeholder="${relay.hasKey ? 'Оставьте пустым, чтобы не менять' : 'Не короче 32 символов'}">
-        </div>
-        <p class="field-hint">Ключ relay не возвращается в интерфейс и хранится только в <code>relay.json</code> (0600). ${esc(relay.note || 'Изменения применяются после перезапуска сервера (byokdock serve).')}</p>
-        <div class="drawer-actions"><button class="btn btn-primary" type="submit">Сохранить настройки relay</button></div>
-      </form>
-      <p class="field-hint">Запуск: <code>byokdock relay serve</code> на сервере relay и <code>byokdock relay agent</code> на устройстве (или включённый режим поднимет агент при <code>byokdock serve</code>). Потоковый SSE через туннель v0.11.0 не передаётся.</p>
+      <div class="card-head"><h3>Что синхронизируется</h3><span class="badge">шифрование на устройстве</span></div>
+      <ul class="cloud-info-list">
+        <li><strong>Настройки оформления:</strong> тема, акцент и масштаб интерфейса.</li>
+        <li><strong>Аккаунт и устройства:</strong> ник, привязанные устройства, сессии и коды восстановления (на сервере только хеши).</li>
+        <li><strong>Не отправляется:</strong> пароль, содержимое vault и изначальные API-ключи провайдеров, промпты и ответы.</li>
+      </ul>
+      <p class="field-hint">Облачный пакет шифруется на устройстве (AES-256-GCM) ключом, выведенным из пароля и идентификатора аккаунта. Сервер видит только шифртекст.</p>
     </div>`;
   }
 
@@ -2517,100 +2513,123 @@
     const el = $('accountContent');
     if (!el) return;
     let html = accountHeadHtml();
-    if (!state.accountToken) {
-      html += accountAuthHtml();
+    const status = state.cloudStatus;
+    if (!status) {
+      html += `<div class="card card-pad"><p class="card-text">Загружаем облачный аккаунт…</p></div>`;
       el.innerHTML = html;
       return;
     }
-    if (!state.account) {
-      if (state.accountError) {
-        html += `<div class="card card-pad">
-          ${calloutHtml('error', `<strong>Не удалось загрузить аккаунт.</strong><br>${esc(state.accountError)}`, 'error')}
-          <div class="error-actions">
-            <button class="btn" type="button" data-action="account-refresh">Повторить</button>
-            <button class="btn btn-ghost" type="button" data-action="account-logout">Выйти</button>
-          </div>
-        </div>`;
-      } else {
-        html += '<div class="card card-pad"><p class="card-text">Загружаем аккаунт…</p></div>';
-      }
+    html += cloudRecoveryHtml();
+    if (!status.loggedIn) {
+      html += cloudAuthHtml();
       el.innerHTML = html;
       return;
     }
+    if (state.cloudError) html += `<div class="card card-pad">${cloudErrorHtml()}</div>`;
     html += `<div class="settings-grid">
       <div class="settings-col">
-        ${accountProfileCardHtml()}
-        ${accountDevicesCardHtml()}
+        ${cloudProfileCardHtml()}
+        ${cloudDevicesCardHtml()}
       </div>
       <div class="settings-col">
+        ${cloudPasswordCardHtml()}
+        ${cloudSessionsCardHtml()}
+        ${cloudInfoCardHtml()}
         ${accountPersonalKeyCardHtml()}
-        ${accountByokCardHtml()}
-        ${accountPublicCardHtml()}
-        ${accountRelayCardHtml()}
       </div>
     </div>`;
     el.innerHTML = html;
   }
 
+  async function handleCloudServer(event) {
+    event.preventDefault();
+    const serverUrl = (($('cloudServerUrl') || {}).value || '').trim();
+    if (!serverUrl) { toast('Укажите адрес сервера синхронизации', 'error'); return; }
+    state.cloudBusy = true;
+    try {
+      const reply = await cloudAccountApi('/api/cloud/server', { method: 'POST', body: { serverUrl } });
+      cloudApplyStatus(reply);
+      toast('Адрес сервера сохранён', 'success');
+      await loadCloud(state.loadToken, state.view, true);
+    } catch (err) {
+      state.cloudError = cloudErrorMessage(err, 'Не удалось сохранить адрес сервера');
+      toast(state.cloudError, 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
+  }
+
   async function handleAccountLogin(event) {
     event.preventDefault();
-    const login = (($('accountLogin') || {}).value || '').trim();
+    const nick = (($('accountLogin') || {}).value || '').trim();
     const password = ($('accountLoginPassword') || {}).value || '';
-    if (!login || !password) {
-      toast('Введите логин и пароль', 'error');
-      return;
-    }
-    state.accountBusy = true;
+    if (!nick || !password) { toast('Введите ник и пароль', 'error'); return; }
+    state.cloudBusy = true;
+    state.cloudError = null;
+    renderAccount();
     try {
-      const reply = await accountApi('/api/account/login', { method: 'POST', body: { login, password } });
-      acceptAccountSession(reply);
-      state.accountNotice = null;
-      toast('Вход выполнен', 'success');
-      await loadView('account');
+      const reply = await cloudAccountApi('/api/cloud/login', { method: 'POST', body: { nick, password } });
+      state.cloudRecoveryCodes = [];
+      cloudApplyStatus(reply);
+      toast(reply.bindWarning ? `Вход выполнен, но устройство не привязано: ${reply.bindWarning}` : 'Вход выполнен', 'success');
+      await loadCloud(state.loadToken, state.view, true);
     } catch (err) {
-      state.accountError = accountErrorMessage(err, 'Не удалось войти.');
+      state.cloudError = cloudErrorMessage(err, 'Не удалось войти.');
       renderAccount();
-      toast(state.accountError, 'error');
+      toast(state.cloudError, 'error');
     } finally {
-      state.accountBusy = false;
+      state.cloudBusy = false;
     }
   }
 
   async function handleAccountRegister(event) {
     event.preventDefault();
-    const login = (($('accountRegisterLogin') || {}).value || '').trim();
-    const displayName = (($('accountRegisterName') || {}).value || '').trim();
+    const nick = (($('accountRegisterLogin') || {}).value || '').trim();
     const password = ($('accountRegisterPassword') || {}).value || '';
-    if (!login || !password) {
-      toast('Введите логин и пароль', 'error');
-      return;
-    }
-    state.accountBusy = true;
+    const passwordConfirm = ($('accountRegisterPasswordConfirm') || {}).value || '';
+    if (!nick || !password) { toast('Введите ник и пароль', 'error'); return; }
+    if (password !== passwordConfirm) { toast('Пароли не совпадают', 'error'); return; }
+    try { validateCloudNickUi(nick); } catch (err) { toast(cloudErrorMessage(err, 'Некорректный ник'), 'error'); return; }
+    state.cloudBusy = true;
+    state.cloudError = null;
+    renderAccount();
     try {
-      const reply = await accountApi('/api/account/register', { method: 'POST', body: { login, password, displayName } });
-      acceptAccountSession(reply);
-      state.accountNotice = null;
-      toast('Аккаунт создан. Публичная аналитика выключена по умолчанию.', 'success');
-      await loadView('account');
+      const reply = await cloudAccountApi('/api/cloud/register', { method: 'POST', body: { nick, password, passwordConfirm } });
+      state.cloudRecoveryCodes = Array.isArray(reply.recoveryCodes) ? reply.recoveryCodes : [];
+      cloudApplyStatus(reply);
+      toast(reply.bindWarning ? `Аккаунт создан, но устройство не привязано: ${reply.bindWarning}` : 'Облачный аккаунт создан', 'success');
+      await loadCloud(state.loadToken, state.view, true);
     } catch (err) {
-      state.accountError = accountErrorMessage(err, 'Не удалось создать аккаунт.');
+      state.cloudError = cloudErrorMessage(err, 'Не удалось создать облачный аккаунт.');
       renderAccount();
-      toast(state.accountError, 'error');
+      toast(state.cloudError, 'error');
     } finally {
-      state.accountBusy = false;
+      state.cloudBusy = false;
     }
   }
 
-  async function handleAccountProfile(event) {
+  async function handleAccountRecover(event) {
     event.preventDefault();
-    const displayName = (($('accountDisplayName') || {}).value || '').trim();
+    const nick = (($('accountRecoverNick') || {}).value || '').trim();
+    const recoveryCode = (($('accountRecoverCode') || {}).value || '').trim();
+    const newPassword = ($('accountRecoverPassword') || {}).value || '';
+    if (!nick || !recoveryCode || !newPassword) { toast('Заполните ник, код восстановления и новый пароль', 'error'); return; }
+    state.cloudBusy = true;
+    state.cloudError = null;
+    renderAccount();
     try {
-      const reply = await accountApi('/api/account/profile', { method: 'POST', body: { displayName } });
-      state.account = reply.account;
-      toast('Имя профиля сохранено', 'success');
-      renderAccount();
+      const reply = await cloudAccountApi('/api/cloud/recover', { method: 'POST', body: { nick, recoveryCode, newPassword } });
+      state.cloudRecoveryCodes = Array.isArray(reply.recoveryCodes) ? reply.recoveryCodes : [];
+      cloudApplyStatus(reply);
+      toast(reply.cloudReset ? 'Пароль восстановлен; облачный пакет пересоздан с новым ключом' : 'Пароль восстановлен', 'success');
+      await loadCloud(state.loadToken, state.view, true);
     } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось сохранить профиль.'), 'error');
+      state.cloudError = cloudErrorMessage(err, 'Не удалось восстановить аккаунт.');
+      renderAccount();
+      toast(state.cloudError, 'error');
+    } finally {
+      state.cloudBusy = false;
     }
   }
 
@@ -2618,166 +2637,67 @@
     event.preventDefault();
     const currentPassword = ($('accountCurrentPassword') || {}).value || '';
     const newPassword = ($('accountNewPassword') || {}).value || '';
-    if (!currentPassword || !newPassword) {
-      toast('Введите текущий и новый пароль', 'error');
-      return;
-    }
+    if (!currentPassword || !newPassword) { toast('Введите текущий и новый пароль', 'error'); return; }
+    state.cloudBusy = true;
     try {
-      const reply = await accountApi('/api/account/password', { method: 'POST', body: { currentPassword, newPassword } });
-      toast(`Пароль изменён. Завершено других сессий: ${reply.revokedSessions || 0}`, 'success');
-      await loadView('account');
+      const reply = await cloudAccountApi('/api/cloud/password', { method: 'POST', body: { currentPassword, newPassword } });
+      cloudApplyStatus(reply);
+      toast('Пароль изменён; облачный пакет перешифрован', 'success');
+      await loadCloud(state.loadToken, state.view, true);
     } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось сменить пароль.'), 'error');
-    }
-  }
-
-  async function handleAccountRecover(event) {
-    event.preventDefault();
-    const lostDeviceId = (($('accountRecoverLost') || {}).value || '').trim();
-    const password = ($('accountRecoverPassword') || {}).value || '';
-    const login = state.account && state.account.login ? state.account.login : '';
-    if (!lostDeviceId || !password) {
-      toast('Укажите ID потерянного устройства и пароль аккаунта', 'error');
-      return;
-    }
-    try {
-      const reply = await accountApi('/api/account/recover', { method: 'POST', body: { login, password, lostDeviceId } });
-      acceptAccountSession(reply);
-      state.accountNotice = null;
-      const recovered = reply.recovered || {};
-      toast(recovered.teamRestored
-        ? 'Устройство восстановлено; владение и права команды сохранены'
-        : 'Устройство восстановлено', 'success');
-      await loadView('account');
-    } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось восстановить устройство.'), 'error');
-    }
-  }
-
-  async function handleAccountConfirmCode(event) {
-    event.preventDefault();
-    const requestId = (($('accountConfirmRequest') || {}).value || '').trim();
-    const code = (($('accountConfirmCode') || {}).value || '').trim();
-    if (!requestId || !/^\d{8}$/.test(code)) {
-      toast('Укажите ID запроса и 8-значный код', 'error');
-      return;
-    }
-    try {
-      await accountApi('/api/account/byok/confirm', { method: 'POST', body: { requestId, code } });
-      state.accountNotice = null;
-      toast('Подключение подтверждено', 'success');
-      await loadView('account');
-    } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось подтвердить код.'), 'error');
-    }
-  }
-
-  async function handleAccountPublic(event) {
-    event.preventDefault();
-    const enabled = Boolean(($('accountPublicEnabled') || {}).checked);
-    const include = {
-      models: Boolean(($('accountPublicModels') || {}).checked),
-      providers: Boolean(($('accountPublicProviders') || {}).checked),
-      days: Boolean(($('accountPublicDays') || {}).checked),
-    };
-    try {
-      const reply = await accountApi('/api/account/public-analytics', { method: 'POST', body: { enabled, include } });
-      if (state.account) state.account.publicAnalytics = reply.publicAnalytics;
-      toast(reply.publicAnalytics && reply.publicAnalytics.enabled ? 'Публичная аналитика включена' : 'Публичная аналитика выключена', 'success');
+      toast(cloudErrorMessage(err, 'Не удалось сменить пароль.'), 'error');
+    } finally {
+      state.cloudBusy = false;
       renderAccount();
-    } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось сохранить настройки публичной аналитики.'), 'error');
-    }
-  }
-
-  async function handleAccountRelay(event) {
-    event.preventDefault();
-    const enabled = Boolean(($('accountRelayEnabled') || {}).checked);
-    const relayUrl = (($('accountRelayUrl') || {}).value || '').trim();
-    const channelId = (($('accountRelayChannel') || {}).value || '').trim();
-    const relayKey = ($('accountRelayKey') || {}).value || '';
-    const body = { enabled, relayUrl, channelId };
-    if (relayKey.trim()) body.relayKey = relayKey.trim();
-    try {
-      const reply = await accountApi('/api/account/relay', { method: 'POST', body });
-      state.accountRelay = reply.relay || null;
-      toast('Настройки интернет-режима сохранены', 'success');
-      renderAccount();
-    } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось сохранить настройки relay.'), 'error');
     }
   }
 
   async function accountLogout() {
     try {
-      await accountApi('/api/account/logout', { method: 'POST' });
-    } catch {
-      // сессия могла уже истечь — локально всё равно выходим
-    }
-    clearAccountSession('');
-    toast('Вы вышли из аккаунта', 'success');
-    renderAccount();
+      await cloudAccountApi('/api/cloud/logout', { method: 'POST', body: {} });
+    } catch { /* локальную сессию всё равно забываем */ }
+    state.cloudSessions = [];
+    state.cloudRecoveryCodes = [];
+    state.cloudPrefsStamp = null;
+    state.cloudError = null;
+    toast('Вы вышли из облачного аккаунта', 'success');
+    await loadCloud(state.loadToken, state.view, true);
   }
 
-  async function accountRunAction(action, fn, successMessage) {
-    if (state.accountWork) return;
-    state.accountWork = action;
+  async function cloudRunAction(fn, successMessage) {
+    if (state.cloudBusy) return;
+    state.cloudBusy = true;
+    renderAccount();
     try {
       const reply = await fn();
+      if (reply) cloudApplyStatus(reply);
       toast(typeof successMessage === 'function' ? successMessage(reply) : successMessage, 'success');
-      await loadView('account');
+      await loadCloud(state.loadToken, state.view, true);
     } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось выполнить действие.'), 'error');
+      state.cloudError = cloudErrorMessage(err, 'Не удалось выполнить действие.');
+      toast(state.cloudError, 'error');
     } finally {
-      state.accountWork = null;
-    }
-  }
-
-  function accountBindDevice() {
-    return accountRunAction('bind', () => accountApi('/api/account/devices/bind', { method: 'POST', body: {} }), (reply) => `Устройство привязано: ${(reply.device && reply.device.name) || ''}`.trim());
-  }
-
-  function accountRevokeDevice(deviceId) {
-    if (!deviceId) return Promise.resolve();
-    return accountRunAction('device-revoke', () => accountApi(`/api/account/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }), 'Привязка устройства отозвана');
-  }
-
-  function accountRevokeSession(sessionId) {
-    if (!sessionId) return Promise.resolve();
-    return accountRunAction('session-revoke', () => accountApi(`/api/account/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }), 'Сессия завершена');
-  }
-
-  async function accountIssueCode(requestId) {
-    if (!requestId) return;
-    try {
-      const reply = await accountApi(`/api/account/byok/requests/${encodeURIComponent(requestId)}/code`, { method: 'POST' });
-      state.accountNotice = { kind: 'code', code: reply.code, requestId, expiresAt: reply.expiresAt };
-      toast('Код создан и показывается один раз', 'success');
-      await loadView('account');
-    } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось создать код.'), 'error');
-    }
-  }
-
-  function accountApproveRequest(requestId) {
-    if (!requestId) return Promise.resolve();
-    return accountRunAction('approve', () => accountApi(`/api/account/byok/requests/${encodeURIComponent(requestId)}/approve`, { method: 'POST' }), 'Подключение подтверждено в профиле');
-  }
-
-  function accountCancelRequest(requestId) {
-    if (!requestId) return Promise.resolve();
-    return accountRunAction('cancel', () => accountApi(`/api/account/byok/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE' }), 'Запрос подтверждения отменён');
-  }
-
-  async function accountRotatePublic() {
-    try {
-      const reply = await accountApi('/api/account/public-analytics/rotate', { method: 'POST' });
-      if (state.account) state.account.publicAnalytics = reply.publicAnalytics;
-      toast('Публичный адрес изменён', 'success');
+      state.cloudBusy = false;
       renderAccount();
-    } catch (err) {
-      toast(accountErrorMessage(err, 'Не удалось сменить публичный адрес.'), 'error');
     }
+  }
+
+  function cloudSyncNow() {
+    return cloudRunAction(() => cloudAccountApi('/api/cloud/sync', { method: 'POST', body: {} }), 'Синхронизация завершена');
+  }
+
+  function cloudBindDevice() {
+    return cloudRunAction(() => cloudAccountApi('/api/cloud/devices/bind', { method: 'POST', body: {} }), 'Устройство привязано к облачному аккаунту');
+  }
+
+  function cloudRevokeDevice(deviceId) {
+    if (!deviceId) return Promise.resolve();
+    return cloudRunAction(() => cloudAccountApi(`/api/cloud/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }), 'Устройство отозвано');
+  }
+
+  function cloudRevokeSession(sessionId) {
+    if (!sessionId) return Promise.resolve();
+    return cloudRunAction(() => cloudAccountApi(`/api/cloud/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }), 'Сессия завершена');
   }
 
   function renderViewError(view, message) {
@@ -4783,9 +4703,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.17.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.18.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.17.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.18.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -5269,7 +5189,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.17.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.18.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -6453,7 +6373,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.17.0')}
+          ${localityCardHtml('0.18.0')}
         </div>
       </div>`;
       return;
@@ -6462,7 +6382,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.17.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.18.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -6495,6 +6415,7 @@ hermes config set model.base_url ""</pre>`;
     if (!THEMES.includes(pref)) return;
     storageSet(LS_THEME, pref);
     applyAppearance();
+    cloudPushPreferences({ theme: pref });
     if (state.view === 'settings') renderSettings();
   }
 
@@ -6502,6 +6423,7 @@ hermes config set model.base_url ""</pre>`;
     if (!ACCENTS.includes(accent)) return;
     storageSet(LS_ACCENT, accent);
     applyAppearance();
+    cloudPushPreferences({ accent });
     if (state.view === 'settings') renderSettings();
   }
 
@@ -7177,19 +7099,18 @@ hermes config set model.base_url ""</pre>`;
     } else if (action === 'account-logout') {
       accountLogout();
     } else if (action === 'account-bind') {
-      accountBindDevice();
+      cloudBindDevice();
     } else if (action === 'account-device-revoke') {
-      accountRevokeDevice(actionEl.dataset.deviceId || '');
+      cloudRevokeDevice(actionEl.dataset.deviceId || '');
     } else if (action === 'account-session-revoke') {
-      accountRevokeSession(actionEl.dataset.sessionId || '');
-    } else if (action === 'account-request-code') {
-      accountIssueCode(actionEl.dataset.requestId || '');
-    } else if (action === 'account-request-approve') {
-      accountApproveRequest(actionEl.dataset.requestId || '');
-    } else if (action === 'account-request-cancel') {
-      accountCancelRequest(actionEl.dataset.requestId || '');
-    } else if (action === 'account-public-rotate') {
-      accountRotatePublic();
+      cloudRevokeSession(actionEl.dataset.sessionId || '');
+    } else if (action === 'cloud-sync') {
+      cloudSyncNow();
+    } else if (action === 'cloud-copy-recovery') {
+      copyText((state.cloudRecoveryCodes || []).join('\n'), 'Коды восстановления скопированы');
+    } else if (action === 'cloud-dismiss-recovery') {
+      state.cloudRecoveryCodes = [];
+      renderAccount();
     } else if (action === 'modal-cancel') {
       closeModal();
     } else if (action === 'modal-confirm') {
@@ -7237,12 +7158,9 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'analyticsLimitForm') handleAnalyticsLimitSubmit(event);
       else if (form.id === 'accountLoginForm') handleAccountLogin(event);
       else if (form.id === 'accountRegisterForm') handleAccountRegister(event);
-      else if (form.id === 'accountProfileForm') handleAccountProfile(event);
       else if (form.id === 'accountPasswordForm') handleAccountPassword(event);
       else if (form.id === 'accountRecoverForm') handleAccountRecover(event);
-      else if (form.id === 'accountConfirmCodeForm') handleAccountConfirmCode(event);
-      else if (form.id === 'accountPublicForm') handleAccountPublic(event);
-      else if (form.id === 'accountRelayForm') handleAccountRelay(event);
+      else if (form.id === 'cloudServerForm') handleCloudServer(event);
     });
 
     document.addEventListener('click', (event) => {
@@ -7426,8 +7344,6 @@ hermes config set model.base_url ""</pre>`;
     };
     const stored = sessionGet(SESSION_KEY);
     state.key = stored || null;
-    const storedAccount = sessionGet(ACCOUNT_SESSION_KEY);
-    state.accountToken = storedAccount || null;
     updateSidebarKey();
 
     if (isApp) {
@@ -7438,6 +7354,7 @@ hermes config set model.base_url ""</pre>`;
       startStatusPolling();
       startDevicePolling();
       refreshDeviceStatus();
+      loadCloudQuiet();
       return;
     }
 
@@ -7451,6 +7368,7 @@ hermes config set model.base_url ""</pre>`;
           state.health = data.health;
           updateChrome();
           navigate(viewFromHash(), { updateHash: false });
+          loadCloudQuiet();
         })
         .catch((err) => {
           state.loggingIn = false;

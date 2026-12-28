@@ -31,6 +31,7 @@ import {
   syncHermes,
 } from './hermes-sync.mjs';
 import { AccountError, AccountStore, SESSION_PREFIX } from './accounts.mjs';
+import { CloudClient, CloudClientError } from './cloud-client.mjs';
 import { buildPublicAnalytics } from './public-analytics.mjs';
 import { TeamStore } from './team.mjs';
 import {
@@ -159,6 +160,13 @@ export function createDockServer({
   // account-маршруты отвечают 503 not_configured.
   const accounts = accountStore || (usageHome ? new AccountStore({ home: usageHome, now }) : null);
   const teamStoreFor = () => (usageHome ? new TeamStore({ home: usageHome, now }) : null);
+  // v0.18.0: облачный аккаунт и синхронизация через VPS. Без usageHome — 503.
+  let cloudClient = null;
+  const getCloudClient = () => {
+    if (!usageHome) throw new HttpError(503, 'Облачный аккаунт недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
+    if (!cloudClient) cloudClient = new CloudClient({ home: usageHome, now });
+    return cloudClient;
+  };
   const proxy = createProxy({
     runtime: rt,
     fetchImpl,
@@ -627,7 +635,124 @@ export function createDockServer({
       sendError(res, 404, 'Не найдено', 'not_found_error');
     };
 
+    const handleCloudApi = async () => {
+      const method = req.method || 'GET';
+      const client = getCloudClient();
+      const mapCloudError = (err) => {
+        if (err instanceof CloudClientError) {
+          let status = err.status && err.status >= 400 && err.status < 600 ? err.status : 502;
+          // 401 от облака (неверный пароль/сессия) не должен разлогинивать локальный ключ хаба.
+          if (status === 401) status = 400;
+          throw new HttpError(status, err.message, (err.code || 'cloud_error').toLowerCase());
+        }
+        throw err;
+      };
+      try {
+        if (pathname === '/api/cloud/status') {
+          if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          sendJson(res, 200, client.status());
+          return;
+        }
+        if (pathname === '/api/cloud/server') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          sendJson(res, 200, client.setServerUrl(body.serverUrl));
+          return;
+        }
+        if (pathname === '/api/cloud/register') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          sendJson(res, 201, await client.register({ nick: body.nick, password: body.password, passwordConfirm: body.passwordConfirm }));
+          return;
+        }
+        if (pathname === '/api/cloud/login') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          sendJson(res, 200, await client.login({ nick: body.nick, password: body.password }));
+          return;
+        }
+        if (pathname === '/api/cloud/recover') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          sendJson(res, 200, await client.recover({ nick: body.nick, recoveryCode: body.recoveryCode, newPassword: body.newPassword }));
+          return;
+        }
+        if (pathname === '/api/cloud/logout') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          sendJson(res, 200, await client.logout());
+          return;
+        }
+        if (pathname === '/api/cloud/refresh') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          sendJson(res, 200, await client.refresh());
+          return;
+        }
+        if (pathname === '/api/cloud/preferences') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          sendJson(res, 200, client.updatePreferences(body));
+          return;
+        }
+        if (pathname === '/api/cloud/sync') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          sendJson(res, 200, await client.syncNow());
+          return;
+        }
+        if (pathname === '/api/cloud/password') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          sendJson(res, 200, await client.changePassword({ currentPassword: body.currentPassword, newPassword: body.newPassword }));
+          return;
+        }
+        if (pathname === '/api/cloud/sessions') {
+          if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          sendJson(res, 200, await client.listSessions());
+          return;
+        }
+        let m = /^\/api\/cloud\/sessions\/([^/]+)$/.exec(pathname);
+        if (m) {
+          if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE');
+          sendJson(res, 200, await client.revokeSession(decodeURIComponent(m[1])));
+          return;
+        }
+        if (pathname === '/api/cloud/devices') {
+          if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          sendJson(res, 200, await client.listDevices());
+          return;
+        }
+        if (pathname === '/api/cloud/devices/bind') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          sendJson(res, 200, await client.bindDevice());
+          return;
+        }
+        m = /^\/api\/cloud\/devices\/([^/]+)$/.exec(pathname);
+        if (m) {
+          if (method === 'DELETE') {
+            sendJson(res, 200, await client.revokeDevice(decodeURIComponent(m[1])));
+            return;
+          }
+          if (method === 'PATCH') {
+            const body = await readBodyObject();
+            sendJson(res, 200, await client.renameDevice(decodeURIComponent(m[1]), body.name));
+            return;
+          }
+          return methodNotAllowed(res, 'DELETE, PATCH');
+        }
+        sendError(res, 404, 'Облачный маршрут не найден', 'not_found_error');
+      } catch (err) {
+        mapCloudError(err);
+      }
+    };
+
     const handleApi = async (auth) => {
+      /* ---------------- v0.18.0: облачный аккаунт и синхронизация ---------------- */
+      if (pathname === '/api/cloud' || pathname.startsWith('/api/cloud/')) {
+        if (!auth || auth.keyType !== 'hub') {
+          throw new HttpError(403, 'Облачный аккаунт доступен только с ключом хаба этого устройства.', 'forbidden');
+        }
+        await handleCloudApi();
+        return;
+      }
       /* ---------------- v0.10.0: аналитика и лимиты ---------------- */
       const forbidden = (manage) => {
         sendError(

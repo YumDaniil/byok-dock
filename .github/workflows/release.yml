@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например, v0.17.0)'
+        description: 'Тег релиза (например, v0.18.0)'
         required: true
-        default: 'v0.17.0'
+        default: 'v0.18.0'
 
 permissions:
   contents: write
@@ -31,7 +31,7 @@ jobs:
       - run: npm test
 
   windows:
-    name: Windows 0.17.0
+    name: Windows 0.18.0
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,13 +65,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Get-ChildItem windows/dist | Format-Table Name, Length
-          $zip = 'windows/dist/BYOK Dock-0.17.0-win-x64.zip'
+          $zip = 'windows/dist/BYOK Dock-0.18.0-win-x64.zip'
           $unpacked = 'windows/dist/win-unpacked/BYOK Dock.exe'
           foreach ($p in @($zip, $unpacked)) {
             if (!(Test-Path $p)) { throw "Не найден артефакт: $p" }
           }
           if ((Get-Item $zip).Length -lt 20MB) { throw 'ZIP подозрительно маленький' }
-          if (Test-Path 'windows/dist/BYOK Dock Setup 0.17.0.exe') { throw 'Установщик .exe не должен собираться: только ZIP' }
+          if (Test-Path 'windows/dist/BYOK Dock Setup 0.18.0.exe') { throw 'Установщик .exe не должен собираться: только ZIP' }
           $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $unpacked))[0..1]
           if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw 'У BYOK Dock.exe нет сигнатуры PE (MZ)' }
           Get-FileHash $zip -Algorithm SHA256 | Format-List
@@ -103,13 +103,13 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: windows-0.17.0
+          name: windows-0.18.0
           path: |
-            windows/dist/BYOK Dock-0.17.0-win-x64.zip
+            windows/dist/BYOK Dock-0.18.0-win-x64.zip
             windows/dist/win-unpacked/resources/app/package.json
 
   linux:
-    name: Linux 0.17.0
+    name: Linux 0.18.0
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -152,9 +152,9 @@ jobs:
             echo 'exec ./byok-dock --no-sandbox "$@"'
           } > "dist/linux/BYOK Dock/start-linux.sh"
           chmod +x "dist/linux/BYOK Dock/start-linux.sh"
-          (cd dist/linux && zip -r -y "../BYOK Dock-0.17.0-linux-x64.zip" "BYOK Dock")
-          ls -lh "dist/BYOK Dock-0.17.0-linux-x64.zip"
-          unzip -l "dist/BYOK Dock-0.17.0-linux-x64.zip" | grep -E "byok-dock$|start-linux.sh" | head
+          (cd dist/linux && zip -r -y "../BYOK Dock-0.18.0-linux-x64.zip" "BYOK Dock")
+          ls -lh "dist/BYOK Dock-0.18.0-linux-x64.zip"
+          unzip -l "dist/BYOK Dock-0.18.0-linux-x64.zip" | grep -E "byok-dock$|start-linux.sh" | head
       - name: Smoke test packaged Linux app
         run: |
           set -euo pipefail
@@ -177,11 +177,11 @@ jobs:
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: linux-0.17.0
-          path: dist/BYOK Dock-0.17.0-linux-x64.zip
+          name: linux-0.18.0
+          path: dist/BYOK Dock-0.18.0-linux-x64.zip
 
   web:
-    name: Web 0.17.0
+    name: Web 0.18.0
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -194,19 +194,19 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh dist
-          unzip -l "dist/BYOK Dock-0.17.0-web.zip" | head -30
-          unzip -l "dist/BYOK Dock-0.17.0-web.zip" | grep -q "BYOK Dock Web/bin/byokdock.mjs"
-          unzip -l "dist/BYOK Dock-0.17.0-web.zip" | grep -q "BYOK Dock Web/start.sh"
-          unzip -l "dist/BYOK Dock-0.17.0-web.zip" | grep -q "BYOK Dock Web/public/index.html"
-          test -s "dist/BYOK Dock-0.17.0-web.zip"
+          unzip -l "dist/BYOK Dock-0.18.0-web.zip" | head -30
+          unzip -l "dist/BYOK Dock-0.18.0-web.zip" | grep -q "BYOK Dock Web/bin/byokdock.mjs"
+          unzip -l "dist/BYOK Dock-0.18.0-web.zip" | grep -q "BYOK Dock Web/start.sh"
+          unzip -l "dist/BYOK Dock-0.18.0-web.zip" | grep -q "BYOK Dock Web/public/index.html"
+          test -s "dist/BYOK Dock-0.18.0-web.zip"
       - name: Upload web artifact
         uses: actions/upload-artifact@v4
         with:
-          name: web-0.17.0
-          path: dist/BYOK Dock-0.17.0-web.zip
+          name: web-0.18.0
+          path: dist/BYOK Dock-0.18.0-web.zip
 
   macos:
-    name: macOS 0.17.0
+    name: macOS 0.18.0
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -220,7 +220,7 @@ jobs:
         run: |
           bash scripts/test-macos-ui.sh
           bash scripts/test-macos-devices.sh
-      - name: Build macOS 0.17.0 app
+      - name: Build macOS 0.18.0 app
         env:
           BYOKDOCK_SKIP_INSTALL: '1'
           BYOKDOCK_MIN_FREE_GB: '5'
@@ -228,14 +228,14 @@ jobs:
       - name: Package macOS app
         run: |
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "macos/build/BYOK Dock.app" "dist/BYOK Dock-0.17.0-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "macos/build/BYOK Dock.app" "dist/BYOK Dock-0.18.0-macos-arm64.zip"
           bash scripts/verify-macos-bundle.sh "macos/build/BYOK Dock.app"
-          shasum -a 256 "dist/BYOK Dock-0.17.0-macos-arm64.zip"
+          shasum -a 256 "dist/BYOK Dock-0.18.0-macos-arm64.zip"
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: macos-0.17.0
-          path: dist/BYOK Dock-0.17.0-macos-arm64.zip
+          name: macos-0.18.0
+          path: dist/BYOK Dock-0.18.0-macos-arm64.zip
 
   release:
     name: GitHub Release
@@ -245,7 +245,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: '*-0.17.0'
+          pattern: '*-0.18.0'
           path: artifacts
           merge-multiple: true
       - name: Prepare release files
@@ -253,10 +253,10 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh artifacts
-          cp "artifacts/BYOK Dock-0.17.0-win-x64.zip" .
-          cp "artifacts/BYOK Dock-0.17.0-linux-x64.zip" .
-          cp "artifacts/BYOK Dock-0.17.0-web.zip" .
-          cp "artifacts/BYOK Dock-0.17.0-macos-arm64.zip" .
+          cp "artifacts/BYOK Dock-0.18.0-win-x64.zip" .
+          cp "artifacts/BYOK Dock-0.18.0-linux-x64.zip" .
+          cp "artifacts/BYOK Dock-0.18.0-web.zip" .
+          cp "artifacts/BYOK Dock-0.18.0-macos-arm64.zip" .
       - name: Create or update release
         shell: bash
         env:
@@ -264,20 +264,20 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag || github.ref_name }}"
-          if [ "$TAG" != "v0.17.0" ]; then
-            echo "Этот workflow публикует только v0.17.0 (получен $TAG)" >&2
+          if [ "$TAG" != "v0.18.0" ]; then
+            echo "Этот workflow публикует только v0.18.0 (получен $TAG)" >&2
             exit 1
           fi
-          NOTES="docs/release-notes-v0.17.0.md"
+          NOTES="docs/release-notes-v0.18.0.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "BYOK Dock $TAG" --notes-file "$NOTES"
           else
             gh release create "$TAG" --title "BYOK Dock $TAG" --notes-file "$NOTES" --verify-tag
           fi
           gh release upload "$TAG" \
-            "BYOK Dock-0.17.0-win-x64.zip" \
-            "BYOK Dock-0.17.0-linux-x64.zip" \
-            "BYOK Dock-0.17.0-web.zip" \
-            "BYOK Dock-0.17.0-macos-arm64.zip" \
+            "BYOK Dock-0.18.0-win-x64.zip" \
+            "BYOK Dock-0.18.0-linux-x64.zip" \
+            "BYOK Dock-0.18.0-web.zip" \
+            "BYOK Dock-0.18.0-macos-arm64.zip" \
             --clobber
           gh release view "$TAG" --json name,tagName,assets,url

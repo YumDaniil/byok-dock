@@ -4708,3 +4708,24 @@ label, .field > span, .field-block label {
   line-height: 1.7;
 }
 .hotkey-hint code { font-size: 10.5px; }
+
+
+/* v0.18.0: облачный аккаунт и синхронизация */
+.cloud-recovery-card { border-color: rgba(215, 255, 115, .35); margin-bottom: 16px; }
+.cloud-recovery-codes {
+  margin: 12px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel-2); color: var(--text); font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px; line-height: 1.9; letter-spacing: .04em; white-space: pre-wrap; user-select: all;
+}
+.cloud-sync-summary {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0;
+}
+.cloud-sync-summary > div {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2);
+}
+.cloud-sync-summary .muted { font-size: 11px; }
+.cloud-sync-summary strong { font-size: 13px; }
+.cloud-info-list { margin: 10px 0 12px; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.cloud-info-list strong { color: var(--text); }
+@media (max-width: 760px) { .cloud-sync-summary { grid-template-columns: minmax(0, 1fr); } }
