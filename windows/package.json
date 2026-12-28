@@ -54,13 +54,22 @@
           ]
         }
       ],
-      "icon": "assets/icon.png",
+      "icon": "assets/icon.ico",
       "artifactName": "BYOK Dock-${version}-win-${arch}.${ext}"
     },
     "linux": {
       "icon": "assets/icon.png",
       "category": "Utility",
-      "executableName": "byok-dock"
+      "executableName": "byok-dock",
+      "desktop": {
+        "entry": {
+          "Name": "BYOK Dock",
+          "Comment": "Локальный пульт API-ключей",
+          "Categories": "Utility;",
+          "Terminal": "false",
+          "Type": "Application"
+        }
+      }
     }
   }
 }

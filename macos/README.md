@@ -55,7 +55,8 @@ macos/
 scripts/
   stage-runtime.sh          # официальный Node tar + app files → macos/Resources
   build-macos.sh            # staging → xcodegen → xcodebuild → codesign → проверки → /Applications
-  verify-macos-bundle.sh    # 68 проверок бандла (plutil/codesign/otool/ресурсы)
+  verify-macos-bundle.sh    # проверки бандла (plutil/codesign/otool/ресурсы, sha256 AppIcon.icns)
+  refresh-macos-icon-cache.sh # сброс кэша иконки macOS (touch + lsregister -f, --restart-dock)
   test-macos-ui.sh          # структурные проверки + NativeThemeSelfTest + AppBridgeSelfTest
   test-macos-integrations.sh # структурные проверки + IntegrationSelfTest (временный HOME)
   test-macos-remote.sh      # структурные проверки SSH-режима + RemoteSelfTest (фейковый ssh)
@@ -129,7 +130,9 @@ bash scripts/build-macos.sh
 6. **Установка** в `/Applications/BYOK Dock.app`: новая копия копируется через
    `ditto --rsrc --extattr`; если старая копия уже есть, она сначала сохраняется
    в `macos/build/backups/BYOK Dock-<дата>.app` (не удаляется), затем заменяется.
-   После установки проверяется и установленная копия.
+   После установки проверяется и установленная копия, затем
+   `scripts/refresh-macos-icon-cache.sh` сбрасывает кэш иконки macOS (без
+   перезапуска Dock; см. «Иконка и кэш macOS»).
 
 Пропустить установку (только собрать и проверить): `BYOKDOCK_SKIP_INSTALL=1 bash
 scripts/build-macos.sh`.
@@ -158,9 +161,12 @@ bash scripts/test-macos-ui.sh
 запускается только для безопасных проверок (`--version`, `--check`), а в ручном
 smoke-тесте — на эфемерном порту с временным `BYOKDOCK_HOME`.
 
-### Иконка
+### Иконка и кэш macOS
 
-`macos/Resources/AppIcon.icns` уже в репозитории. Пересоздать (необязательно):
+`macos/Resources/AppIcon.icns` уже в репозитории. `scripts/verify-macos-bundle.sh`
+сверяет sha256 `Contents/Resources/AppIcon.icns` в бандле с
+`macos/Resources/AppIcon.icns`, поэтому старая иконка-ключ не попадёт в сборку.
+Пересоздать (необязательно):
 
 ```bash
 swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
@@ -168,6 +174,22 @@ swift scripts/make-macos-icon.swift /tmp/byokdock-icon/AppIcon-1024.png
 ```
 
 Рисуется тёмный скруглённый квадрат с лаймовым квадратом, тремя полосами и точкой — как логотип сайта (без внешних ассетов).
+
+**Кэш Finder/Dock/LaunchServices.** Даже если `AppIcon.icns` в бандле уже новый,
+macOS может показывать старую иконку из кэша. Поэтому `scripts/build-macos.sh`
+после установки в `/Applications` автоматически вызывает
+`scripts/refresh-macos-icon-cache.sh` (не при `BYOKDOCK_SKIP_INSTALL=1`). Вручную:
+
+```bash
+bash scripts/refresh-macos-icon-cache.sh                          # /Applications/BYOK Dock.app
+bash scripts/refresh-macos-icon-cache.sh --restart-dock           # + перезапуск Dock
+bash scripts/refresh-macos-icon-cache.sh "/Applications/BYOK Dock.app"
+```
+
+Скрипт обновляет mtime бандла (`touch`), перерегистрирует его через
+`lsregister -f`; с флагом `--restart-dock` дополнительно делает `killall Dock`.
+Права администратора (sudo) не нужны. Если иконка всё ещё старая — перезапустите
+Finder или выйдите и войдите в систему.
 
 ## Что делает приложение
 

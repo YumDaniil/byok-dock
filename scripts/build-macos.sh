@@ -6,6 +6,7 @@
 #   4) ad-hoc codesign с минимальными entitlements (без App Sandbox)
 #   5) проверки: plutil, codesign, otool, ресурсы, версия (scripts/verify-macos-bundle.sh)
 #   6) копирование в /Applications/BYOK Dock.app (старая копия — в бэкап, не удаляется)
+#   7) сброс кэша иконки macOS (scripts/refresh-macos-icon-cache.sh; не при BYOKDOCK_SKIP_INSTALL=1)
 # Приложение НЕ запускается: ни open, ни прямое исполнение .app.
 set -euo pipefail
 
@@ -109,6 +110,11 @@ mv "$TMP_INSTALL" "$INSTALL_PATH"
 
 echo "== проверка установленной копии =="
 bash "$ROOT/scripts/verify-macos-bundle.sh" "$INSTALL_PATH"
+
+# 7. Сброс кэша иконки после замены бандла в /Applications (Dock не перезапускаем:
+# при необходимости пользователь запускает скрипт с --restart-dock).
+echo "== сброс кэша иконки macOS =="
+bash "$ROOT/scripts/refresh-macos-icon-cache.sh" "$INSTALL_PATH"
 
 INSTALLED_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INSTALL_PATH/Contents/Info.plist")"
 echo "Готово: $INSTALL_PATH (версия $INSTALLED_VERSION)."

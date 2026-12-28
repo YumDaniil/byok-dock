@@ -54,6 +54,10 @@ plist_value() {
   && pass "CFBundleDisplayName = $EXPECTED_DISPLAY_NAME" \
   || fail "CFBundleDisplayName = $(plist_value CFBundleDisplayName) (ожидалось $EXPECTED_DISPLAY_NAME)"
 
+[ "$(plist_value CFBundleIconFile)" = "AppIcon" ] \
+  && pass "CFBundleIconFile = AppIcon" \
+  || fail "CFBundleIconFile = $(plist_value CFBundleIconFile) (ожидалось AppIcon)"
+
 EXECUTABLE="$(plist_value CFBundleExecutable)"
 BIN="$APP/Contents/MacOS/$EXECUTABLE"
 if [ -n "$EXECUTABLE" ] && [ -x "$BIN" ]; then
@@ -139,6 +143,24 @@ for rel in \
 done
 
 if [ -s "$RES/AppIcon.icns" ]; then pass "AppIcon.icns не пустой ($(stat -f%z "$RES/AppIcon.icns") байт)"; else fail "AppIcon.icns пустой или отсутствует"; fi
+
+# Иконка в бандле должна побайтно совпадать с эталоном из macos/Resources,
+# иначе в сборку мог просочиться старый ключ.
+ICON_BUNDLE="$RES/AppIcon.icns"
+ICON_SOURCE="$ROOT/macos/Resources/AppIcon.icns"
+if [ ! -f "$ICON_SOURCE" ]; then
+  fail "эталон иконки не найден: macos/Resources/AppIcon.icns"
+elif [ -f "$ICON_BUNDLE" ]; then
+  ICON_HASH="$(shasum -a 256 "$ICON_BUNDLE" 2>/dev/null | awk '{ print $1 }')"
+  ICON_SOURCE_HASH="$(shasum -a 256 "$ICON_SOURCE" 2>/dev/null | awk '{ print $1 }')"
+  if [ -n "$ICON_HASH" ] && [ "$ICON_HASH" = "$ICON_SOURCE_HASH" ]; then
+    pass "AppIcon.icns совпадает с macos/Resources/AppIcon.icns (sha256 ${ICON_HASH:0:12}…)"
+  else
+    fail "AppIcon.icns не совпадает с macos/Resources/AppIcon.icns (в бандле ${ICON_HASH:0:12}…, эталон ${ICON_SOURCE_HASH:0:12}…)"
+  fi
+else
+  fail "AppIcon.icns отсутствует в бандле: $ICON_BUNDLE"
+fi
 
 if [ -n "$(find "$RES/app" -name node_modules -print -quit 2>/dev/null)" ]; then fail "в бандле есть node_modules"; else pass "в Resources/app нет node_modules"; fi
 if [ -d "$RES/Resources" ]; then fail "лишняя вложенная папка Resources/Resources"; else pass "структура Resources плоская (без вложенной Resources)"; fi

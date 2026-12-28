@@ -479,6 +479,28 @@ contains "Node: usage-limits субъектные" "$ROOT/src/usage-limits.mjs" 
 contains "Node: usage-access personal-outside" "$ROOT/src/usage-access.mjs" 'limitTargetInfo'
 contains "Node: тест v0.13" "$ROOT/test/v013-keys-limits.test.mjs" 'v0.13 personal-outside'
 
+# --- Иконка и кэш macOS ---
+ICON_SWIFT="$ROOT/scripts/make-macos-icon.swift"
+ICON_REFRESH="$ROOT/scripts/refresh-macos-icon-cache.sh"
+contains "make-macos-icon: тёмный #07090a" "$ICON_SWIFT" 'calibratedRed: 7.0 / 255.0, green: 9.0 / 255.0, blue: 10.0 / 255.0'
+contains "make-macos-icon: лаймовый #d7ff73" "$ICON_SWIFT" 'calibratedRed: 215.0 / 255.0, green: 255.0 / 255.0, blue: 115.0 / 255.0'
+contains "make-macos-icon: чернила #0b0e08" "$ICON_SWIFT" 'calibratedRed: 11.0 / 255.0, green: 14.0 / 255.0, blue: 8.0 / 255.0'
+contains "make-macos-icon: три полосы и точка" "$ICON_SWIFT" 'Три вертикальные полосы разной высоты'
+not_contains_file "make-macos-icon: без градиента" "$ICON_SWIFT" 'NSGradient'
+not_contains_file "make-macos-icon: без янтарного градиента" "$ICON_SWIFT" 'amberGradient'
+not_contains_file "make-macos-icon: без янтарного цвета" "$ICON_SWIFT" '0.96, green: 0.62, blue: 0.07'
+not_contains_file "make-macos-icon: без старого ключа (tooth1)" "$ICON_SWIFT" 'tooth1'
+check "есть scripts/refresh-macos-icon-cache.sh" test -f "$ICON_REFRESH"
+check "scripts/refresh-macos-icon-cache.sh исполняемый" test -x "$ICON_REFRESH"
+contains "refresh-macos-icon-cache: путь по умолчанию" "$ICON_REFRESH" 'DEFAULT_APP="/Applications/BYOK Dock.app"'
+contains "refresh-macos-icon-cache: touch бандла" "$ICON_REFRESH" 'touch "$APP"'
+contains "refresh-macos-icon-cache: lsregister -f" "$ICON_REFRESH" '"$LSREGISTER" -f "$APP"'
+contains "refresh-macos-icon-cache: --restart-dock" "$ICON_REFRESH" '--restart-dock'
+contains "refresh-macos-icon-cache: killall Dock" "$ICON_REFRESH" 'killall Dock'
+not_contains_file "refresh-macos-icon-cache: без повышения прав" "$ICON_REFRESH" 'sudo'
+contains "build-macos: вызывает refresh-macos-icon-cache.sh" "$ROOT/scripts/build-macos.sh" 'refresh-macos-icon-cache.sh'
+contains "verify-macos-bundle: сверяет sha256 AppIcon.icns" "$ROOT/scripts/verify-macos-bundle.sh" 'shasum -a 256'
+
 # --- Версии ---
 check "Info.plist: версия 0.20.1" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.20.1'"
 check "Info.plist: build 22" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '22'"

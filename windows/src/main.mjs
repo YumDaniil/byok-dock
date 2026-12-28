@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { NativeBridge } from './bridge.mjs';
 import { SafeStorageCredentials, MemoryCredentials } from './credentials.mjs';
 import { APP_BUILD, APP_VERSION, SettingsStore, defaultSettings } from './settings-store.mjs';
+import { findIconPath } from './app-icon.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -194,19 +195,20 @@ async function runSmokeTest() {
   }
 }
 
+function appIconPath() {
+  return findIconPath({
+    resourcesPath: process.resourcesPath || '',
+    appPath: app.getAppPath(),
+    windowsDir,
+  }) || path.join(windowsDir, 'assets', 'icon.png');
+}
+
 function trayIcon() {
-  const candidates = [
-    path.join(process.resourcesPath || '', 'icon.png'),
-    path.join(app.getAppPath(), 'assets', 'icon.png'),
-    path.join(windowsDir, 'assets', 'icon.png'),
-  ];
-  for (const candidate of candidates) {
-    try {
-      const img = nativeImage.createFromPath(candidate);
-      if (!img.isEmpty()) return img.resize({ width: 32, height: 32 });
-    } catch {
-      // ignore
-    }
+  try {
+    const img = nativeImage.createFromPath(appIconPath());
+    if (!img.isEmpty()) return img.resize({ width: 32, height: 32 });
+  } catch {
+    // ignore
   }
   return nativeImage.createEmpty();
 }
@@ -280,7 +282,7 @@ function createWindow(publicDir, startUrl) {
     show: false,
     title: 'BYOK Dock',
     backgroundColor: '#0f1115',
-    icon: path.join(app.getAppPath(), 'assets', 'icon.png'),
+    icon: appIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
