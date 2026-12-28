@@ -446,7 +446,7 @@ final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
 
 enum BridgeSnapshots {
     static func appVersion() -> String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.20.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.21.0"
     }
 
     static func appBuild() -> String {

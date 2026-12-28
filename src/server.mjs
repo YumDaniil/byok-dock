@@ -34,6 +34,7 @@ import { AccountError, AccountStore, SESSION_PREFIX } from './accounts.mjs';
 import { CloudClient, CloudClientError } from './cloud-client.mjs';
 import { CloudTeamsError } from './cloud-teams.mjs';
 import { CloudPersonalError } from './cloud-personal.mjs';
+import { CloudGatewayAgent } from './cloud-gateway-agent.mjs';
 import { buildPublicAnalytics } from './public-analytics.mjs';
 import { TeamStore } from './team.mjs';
 import {
@@ -164,11 +165,47 @@ export function createDockServer({
   const teamStoreFor = () => (usageHome ? new TeamStore({ home: usageHome, now }) : null);
   // v0.18.0: облачный аккаунт и синхронизация через VPS. Без usageHome — 503.
   let cloudClient = null;
+  let cloudGatewayAgent = null;
   const getCloudClient = () => {
     if (!usageHome) throw new HttpError(503, 'Облачный аккаунт недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
     if (!cloudClient) cloudClient = new CloudClient({ home: usageHome, now });
     return cloudClient;
   };
+  const localAgentPort = () => {
+    try {
+      const addr = server.address();
+      if (addr && typeof addr === 'object' && Number.isInteger(addr.port) && addr.port > 0) return addr.port;
+    } catch { /* сервер ещё не слушает */ }
+    return gatewayPortFor();
+  };
+  const getGatewayAgent = () => {
+    if (!usageHome) throw new HttpError(503, 'Облачный шлюз недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
+    if (!cloudGatewayAgent) cloudGatewayAgent = new CloudGatewayAgent({ home: usageHome, port: localAgentPort(), now, log: null });
+    return cloudGatewayAgent;
+  };
+  function syncCloudGateway() {
+    if (!usageHome) return null;
+    let client = null;
+    try { client = getCloudClient(); } catch { return null; }
+    const enabled = Boolean(client && client.config && client.config.token && client.config.gatewayEnabled);
+    try {
+      if (!enabled) {
+        if (cloudGatewayAgent) cloudGatewayAgent.stop();
+        return cloudGatewayAgent ? cloudGatewayAgent.status() : null;
+      }
+      const port = localAgentPort();
+      if (cloudGatewayAgent && cloudGatewayAgent.port !== port) {
+        cloudGatewayAgent.stop();
+        cloudGatewayAgent = null;
+      }
+      const agent = getGatewayAgent();
+      agent.start();
+      try { agent.refreshKeys(); } catch { /* ключи обновятся при следующем статусе/синхронизации */ }
+      return agent.status();
+    } catch {
+      return cloudGatewayAgent ? cloudGatewayAgent.status() : null;
+    }
+  }
   const proxy = createProxy({
     runtime: rt,
     fetchImpl,
@@ -652,7 +689,40 @@ export function createDockServer({
       try {
         if (pathname === '/api/cloud/status') {
           if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          if (usageHome && client.config.gatewayEnabled) {
+            try { syncCloudGateway(); } catch { /* статус не должен падать из-за шлюза */ }
+          }
           sendJson(res, 200, client.status());
+          return;
+        }
+        if (pathname === '/api/cloud/gateway') {
+          if (!usageHome) throw new HttpError(503, 'Облачный шлюз недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
+          if (method === 'GET') {
+            const agent = getGatewayAgent();
+            sendJson(res, 200, { ...agent.status(), enabled: Boolean(client.config.gatewayEnabled) });
+            return;
+          }
+          if (method === 'POST') {
+            const body = await readBodyObject();
+            const enabled = Boolean(body.enabled);
+            if (enabled && !(client.config.token && client.config.account)) {
+              throw new CloudClientError('Сначала войдите в облачный аккаунт, чтобы включить облачный шлюз', 'AUTH_REQUIRED', 401);
+            }
+            client.setGatewayEnabled(enabled);
+            if (enabled) syncCloudGateway();
+            else if (cloudGatewayAgent) cloudGatewayAgent.stop();
+            const agent = getGatewayAgent();
+            sendJson(res, 200, { ...agent.status(), enabled: Boolean(client.config.gatewayEnabled) });
+            return;
+          }
+          return methodNotAllowed(res, 'GET, POST');
+        }
+        if (pathname === '/api/cloud/gateway/keys') {
+          if (!usageHome) throw new HttpError(503, 'Облачный шлюз недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const agent = getGatewayAgent();
+          const refreshed = agent.refreshKeys();
+          sendJson(res, 200, { ok: true, refreshed, ...agent.status(), enabled: Boolean(client.config.gatewayEnabled) });
           return;
         }
         if (pathname === '/api/cloud/teams') {
@@ -1363,6 +1433,13 @@ export function createDockServer({
     if (socket && socket.writable) {
       socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
     }
+  });
+
+  server.once('listening', () => {
+    try { syncCloudGateway(); } catch { /* шлюз не должен мешать запуску сервера */ }
+  });
+  server.on('close', () => {
+    try { if (cloudGatewayAgent) cloudGatewayAgent.stop(); } catch { /* ignore */ }
   });
 
   return server;

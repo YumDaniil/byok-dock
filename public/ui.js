@@ -53,7 +53,7 @@
     settings: {
       eyebrow: 'Конфигурация',
       title: 'Настройки',
-      subtitle: 'Оформление, сервер, SSH, устройства и локальная безопасность',
+      subtitle: 'Оформление, сервер, устройства и локальная безопасность',
     },
     'link-create': {
       eyebrow: 'Связки',
@@ -232,7 +232,6 @@
   const DEVICE_ROLE_LABELS = {
     owner: 'Устройство владельца',
     main: 'Основное устройство',
-    remote: 'Удалённое устройство',
     member: 'Устройство участника',
   };
   const DEVICE_PERMISSION_LABELS = {
@@ -280,7 +279,7 @@
     appSignature: '',
     appStatusError: null,
     statusTimer: null,
-    remoteDraft: null,
+    modeMigrationPending: false,
     logs: {},
     logsKind: null,
     /* v0.7.0: интеграции */
@@ -306,7 +305,6 @@
     deviceDiscover: null,
     deviceDiscoverError: null,
     deviceDiscoverBusy: false,
-    remoteDeviceStatus: null,
     deviceNameDraft: null,
     teamDraft: null,
     pairDraft: null,
@@ -327,7 +325,7 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
-    /* v0.20.2: облачный аккаунт и синхронизация через VPS */
+    /* v0.21.0: облачный аккаунт и синхронизация через VPS */
     cloudStatus: null,
     cloudSessions: [],
     cloudError: null,
@@ -338,10 +336,12 @@
     cloudAnalytics: null,
     cloudAnalyticsError: null,
     cloudAnalyticsLoading: false,
-    /* v0.20.2: облачные команды, приглашения и покрытие синхронизации */
+    /* v0.21.0: облачные команды, приглашения и покрытие синхронизации */
     cloudTeams: [],
     cloudTeamsError: null,
     cloudInvite: null,
+    /* v0.21.0: облачный шлюз VPS -> устройство */
+    cloudGateway: null,
     /* v0.12.0: коллекция команд и одна связка */
     selectedGroupId: null,
     navGroupCollapsed: null,
@@ -556,8 +556,8 @@
   }
 
   function appMode() {
-    const status = appStatusInfo();
-    return status && status.mode === 'remote' ? 'remote' : 'local';
+    // Удалённый режим убран из интерфейса; старые данные remote показываем как локальный сервер.
+    return 'local';
   }
 
   function appServerInfo() {
@@ -565,16 +565,7 @@
     return status && status.server ? status.server : null;
   }
 
-  function appRemoteInfo() {
-    const status = appStatusInfo();
-    return status && status.remote ? status.remote : null;
-  }
-
   function appActiveState() {
-    if (appMode() === 'remote') {
-      const remote = appRemoteInfo();
-      return remote ? remote.state : 'disconnected';
-    }
     const server = appServerInfo();
     return server ? server.state : 'stopped';
   }
@@ -582,22 +573,18 @@
   function appActiveReady() {
     if (!isApp) return true;
     if (!appStatusInfo()) return false;
-    return appMode() === 'remote' ? appActiveState() === 'connected' : appActiveState() === 'running';
+    return appActiveState() === 'running';
   }
 
   function appVersion() {
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.20.2';
+    return '0.21.0';
   }
 
   function activePortNumber() {
     if (isApp) {
-      if (appMode() === 'remote') {
-        const remote = appRemoteInfo() || {};
-        return remote.activeLocalPort || remote.localPort || remote.remotePort || '—';
-      }
       const server = appServerInfo() || {};
       return server.activePort || server.port || 8787;
     }
@@ -607,20 +594,29 @@
   function statusSignature(status) {
     if (!status || typeof status !== 'object') return '';
     const s = status.server || {};
-    const r = status.remote || {};
     return JSON.stringify([
-      status.mode || '',
       s.state || '', s.message || '', s.activePort || 0, s.activeLan || false, s.keychainSaved || false,
-      r.state || '', r.message || '', r.activeLocalPort || 0, r.canStopRemoteServer || false,
-      r.passwordSaved || false, r.checkOutcome || null, r.actionMessage || '',
-      r.savePasswordToKeychain !== false, status.app && status.app.version,
+      status.app && status.app.version,
     ]);
+  }
+
+  async function migrateRemoteModeToLocal(status) {
+    if (!isApp || !status || status.mode !== 'remote' || state.modeMigrationPending) return status;
+    state.modeMigrationPending = true;
+    try {
+      const next = await bridgeCall('mode.set', { mode: 'local' });
+      return next && typeof next === 'object' ? next : status;
+    } catch {
+      return status;
+    } finally {
+      state.modeMigrationPending = false;
+    }
   }
 
   async function refreshStatusSilent() {
     if (!isApp) return null;
     try {
-      const status = await bridgeCall('status');
+      const status = await migrateRemoteModeToLocal(await bridgeCall('status'));
       state.appStatus = status;
       state.appSignature = statusSignature(status);
       return status;
@@ -646,7 +642,7 @@
   async function refreshAppStatus({ force = false } = {}) {
     if (!isApp) return false;
     try {
-      const status = await bridgeCall('status');
+      const status = await migrateRemoteModeToLocal(await bridgeCall('status'));
       return applyAppStatus(status, { force });
     } catch (err) {
       state.appStatusError = err && err.message ? err.message : 'Мост приложения недоступен.';
@@ -808,14 +804,10 @@
         topText = state.appStatusError ? 'Мост недоступен' : 'Проверяем приложение…';
         sideText = topText;
       } else {
-        const mode = appMode();
         const server = appServerInfo() || {};
-        const remote = appRemoteInfo() || {};
-        const stateName = mode === 'remote' ? (remote.state || 'disconnected') : (server.state || 'stopped');
-        online = mode === 'remote' ? stateName === 'connected' : stateName === 'running';
-        portText = mode === 'remote'
-          ? `127.0.0.1:${remote.activeLocalPort || remote.localPort || remote.remotePort || '—'}`
-          : `127.0.0.1:${server.activePort || server.port || 8787}`;
+        const stateName = server.state || 'stopped';
+        online = stateName === 'running';
+        portText = `127.0.0.1:${server.activePort || server.port || 8787}`;
         const labels = {
           stopped: ['Сервер остановлен', 'Сервер остановлен'],
           needsPassword: ['Нужен пароль хранилища', 'Нужен пароль хранилища'],
@@ -823,16 +815,8 @@
           running: [`Сервер работает · v${version}`, 'Сервер работает'],
           stopping: ['Остановка сервера…', 'Остановка…'],
           error: ['Ошибка запуска сервера', 'Ошибка запуска'],
-          disconnected: ['Удалённый сервер отключён', 'Удалённый: отключён'],
-          needsPasswordRemote: ['Нужен пароль удалённого vault', 'Нужен пароль удалённого vault'],
-          connected: [`Удалённый сервер · v${version}`, 'Удалённый: подключён'],
-          checking: ['Проверка SSH…', 'Проверка SSH…'],
-          startingRemote: ['Запуск удалённого сервера…', 'Запуск удалённого…'],
-          tunneling: ['Поднимаем SSH-туннель…', 'Туннель…'],
         };
-        let keyName = stateName;
-        if (mode === 'remote' && stateName === 'needsPassword') keyName = 'needsPasswordRemote';
-        const pair = labels[keyName] || ['Проверяем…', 'Проверяем…'];
+        const pair = labels[stateName] || ['Проверяем…', 'Проверяем…'];
         topText = pair[0];
         sideText = pair[1];
       }
@@ -897,7 +881,6 @@
   function resetState() {
     state.key = null;
     state.view = 'overview';
-    state.remoteDraft = null;
     state.logs = {};
     state.logsKind = null;
     resetDataState();
@@ -1120,7 +1103,6 @@
       state.cloudInvite = null;
     }
     if (view !== 'settings') {
-      state.remoteDraft = null;
       state.logsKind = null;
     }
     document.querySelectorAll('.nav-item[data-view]').forEach((button) => {
@@ -1155,7 +1137,7 @@
     loadView(view);
   }
 
-  /* v0.20.2: горячие клавиши — разделы, настройки и масштаб */
+  /* v0.21.0: горячие клавиши — разделы, настройки и масштаб */
   const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
   const UI_ZOOM_MIN = 0.8;
   const UI_ZOOM_MAX = 1.6;
@@ -1260,11 +1242,10 @@
       if (token !== state.loadToken || state.view !== view) return;
       state.appSettings = reply.settings || null;
       if (reply.status) {
-        state.appStatus = reply.status;
-        state.appSignature = statusSignature(reply.status);
-      }
-      if (!state.remoteDraft && state.appSettings && state.appSettings.remote && state.appSettings.remote.profile) {
-        state.remoteDraft = Object.assign({}, state.appSettings.remote.profile);
+        const status = await migrateRemoteModeToLocal(reply.status);
+        if (token !== state.loadToken || state.view !== view) return;
+        state.appStatus = status;
+        state.appSignature = statusSignature(status);
       }
       state.lastError = null;
       updateChrome();
@@ -1611,7 +1592,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.20.2 · токены</p>
+        <p class="eyebrow">v0.21.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2234,7 +2215,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.20.2: облачный аккаунт и синхронизация через VPS                */
+  /* v0.21.0: облачный аккаунт и синхронизация через VPS                */
   /* ------------------------------------------------------------------ */
 
   const CLOUD_PREF_KEYS = ['theme', 'accent', 'zoom'];
@@ -2331,10 +2312,18 @@
               state.cloudTeams = [];
               state.cloudTeamsError = cloudErrorMessage(err, 'Не удалось загрузить облачные команды.');
             }
+            try {
+              const gateway = await cloudAccountApi('/api/cloud/gateway');
+              if (token !== state.loadToken || state.view !== view) return;
+              state.cloudGateway = gateway || null;
+            } catch {
+              state.cloudGateway = null;
+            }
           } else {
             state.cloudSessions = [];
             state.cloudTeams = [];
             state.cloudInvite = null;
+            state.cloudGateway = null;
           }
         } catch (err) {
           if (token !== state.loadToken || state.view !== view) return;
@@ -2344,6 +2333,7 @@
         state.cloudSessions = [];
         state.cloudTeams = [];
         state.cloudInvite = null;
+        state.cloudGateway = null;
       }
     } catch (err) {
       if (token !== state.loadToken || state.view !== view) return;
@@ -2385,7 +2375,7 @@
     const s = state.cloudStatus || {};
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.20.2 · облачный аккаунт</p>
+        <p class="eyebrow">v0.21.0 · облачный аккаунт</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, облачные команды, привязанные устройства и зашифрованные настройки. Локальные аккаунты больше не создаются; без входа приложение работает локально.</p>
       </div>
@@ -2673,6 +2663,10 @@
     </div>`;
   }
 
+  function cloudGatewayNoteHtml() {
+    return `<p class="settings-note cloud-gateway-note"><strong>Облачный шлюз.</strong> Устройство должно быть включено и подключено к интернету, чтобы облачный шлюз мог передать запрос вашему локальному BYOK Dock. Ключи провайдеров остаются на устройстве и используются только вашим шлюзом.</p>`;
+  }
+
   function cloudInfoCardHtml() {
     return `<div class="card card-pad cloud-sync-card">
       <div class="card-head"><h3>Что синхронизируется</h3><span class="badge">шифрование на устройстве</span></div>
@@ -2691,6 +2685,7 @@
       <div class="cloud-not-synced">
         ${calloutHtml('warning', '<strong>Не отправляется:</strong> исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы.', 'warning')}
       </div>
+      ${cloudGatewayNoteHtml()}
     </div>`;
   }
 
@@ -2734,6 +2729,34 @@
     </div>`;
   }
 
+  function cloudGatewayCardHtml() {
+    const g = state.cloudGateway || {};
+    const s = state.cloudStatus || {};
+    const enabled = Boolean(g.enabled !== undefined ? g.enabled : s.gatewayEnabled);
+    const connected = Boolean(g.connected);
+    const stateLabel = !enabled ? 'выключен' : connected ? 'подключён' : (g.state === 'logged-out' ? 'нет входа' : 'подключается');
+    const badgeClass = enabled && connected ? 'badge--success' : '';
+    const base = String(g.serverUrl || s.serverUrl || '').replace(/\/+$/, '');
+    const origin = base ? `${base}/v1` : '/v1';
+    const error = g.lastError ? `<div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>Облачный шлюз:</strong> ${esc(g.lastError)}</div></div>` : '';
+    return `<div class="card card-pad cloud-gateway-card">
+      <div class="card-head"><h3>Облачный шлюз</h3><span class="badge ${badgeClass}">${esc(stateLabel)}</span></div>
+      <p class="card-text">Принимает запросы на VPS по вашему byok-ключу и передаёт их на это устройство. Ключи провайдеров остаются в локальном vault и используются только вашим шлюзом.</p>
+      <p class="field-hint">Устройство должно быть включено и подключено к интернету, чтобы облачный шлюз мог передать запрос вашему локальному BYOK Dock. Тексты запросов и ответов проходят через VPS транзитом; на VPS не хранятся ключи провайдеров и vault.</p>
+      <div class="cloud-sync-summary">
+        <div><span class="muted">Ключей зарегистрировано</span><strong>${esc(String(g.keys ?? 0))}</strong></div>
+        <div><span class="muted">Запросов в работе</span><strong>${esc(String(g.pendingRequests ?? 0))}</strong></div>
+        <div><span class="muted">Вход</span><strong><code>${esc(origin)}</code></strong></div>
+      </div>
+      ${error}
+      <div class="error-actions">
+        <button class="btn btn-small ${enabled ? '' : 'btn-primary'}" type="button" data-action="cloud-gateway-toggle" data-enabled="${enabled ? 'false' : 'true'}" ${state.cloudBusy ? 'disabled' : ''}>${enabled ? 'Выключить облачный шлюз' : 'Включить облачный шлюз'}</button>
+        ${enabled ? `<button class="btn btn-small" type="button" data-action="cloud-gateway-refresh" ${state.cloudBusy ? 'disabled' : ''}>Обновить ключи</button>` : ''}
+      </div>
+      <p class="field-hint">Для Hermes и других клиентов укажите адрес <code>${esc(origin)}</code> и ключ <code>byokdock_...</code>. Запрос идёт только на это устройство; выбрать другое устройство нельзя.</p>
+    </div>`;
+  }
+
   function renderAccount() {
     const el = $('accountContent');
     if (!el) return;
@@ -2759,6 +2782,7 @@
         ${cloudDevicesCardHtml()}
       </div>
       <div class="settings-col">
+        ${cloudGatewayCardHtml()}
         ${cloudPasswordCardHtml()}
         ${cloudSessionsCardHtml()}
         ${cloudInfoCardHtml()}
@@ -2990,6 +3014,42 @@
     return cloudRunAction(() => cloudAccountApi('/api/cloud/sync', { method: 'POST', body: {} }), 'Синхронизация завершена');
   }
 
+  async function cloudSetGateway(enabled) {
+    if (state.cloudBusy) return;
+    state.cloudBusy = true;
+    renderAccount();
+    try {
+      const reply = await cloudAccountApi('/api/cloud/gateway', { method: 'POST', body: { enabled: Boolean(enabled) } });
+      state.cloudGateway = reply || null;
+      if (state.cloudStatus) state.cloudStatus = { ...state.cloudStatus, gatewayEnabled: Boolean(reply && reply.enabled) };
+      toast(enabled ? 'Облачный шлюз включён' : 'Облачный шлюз выключен', 'success');
+      await loadCloud(state.loadToken, state.view, true);
+    } catch (err) {
+      state.cloudError = cloudErrorMessage(err, 'Не удалось изменить облачный шлюз.');
+      toast(state.cloudError, 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
+  }
+
+  async function cloudRefreshGatewayKeys() {
+    if (state.cloudBusy) return;
+    state.cloudBusy = true;
+    renderAccount();
+    try {
+      const reply = await cloudAccountApi('/api/cloud/gateway/keys', { method: 'POST', body: {} });
+      state.cloudGateway = reply || null;
+      toast('Список ключей для облачного шлюза обновлён', 'success');
+    } catch (err) {
+      state.cloudError = cloudErrorMessage(err, 'Не удалось обновить ключи облачного шлюза.');
+      toast(state.cloudError, 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
+  }
+
   function cloudBindDevice() {
     return cloudRunAction(() => cloudAccountApi('/api/cloud/devices/bind', { method: 'POST', body: {} }), 'Устройство привязано к облачному аккаунту');
   }
@@ -3035,26 +3095,6 @@
       case 'error': return 'ошибка';
       default: return 'остановлен';
     }
-  }
-
-  function remoteStateSummary(remote) {
-    switch (remote && remote.state) {
-      case 'connected': return 'подключён';
-      case 'needsPassword': return 'нужен пароль';
-      case 'checking': return 'проверка SSH…';
-      case 'startingRemote': return 'запуск serve…';
-      case 'tunneling': return 'туннель…';
-      case 'error': return 'ошибка SSH';
-      default: return 'отключён';
-    }
-  }
-
-  function modeSwitchHtml() {
-    const mode = appMode();
-    return `<div class="mode-switch" role="group" aria-label="Активный сервер">
-      <button type="button" class="${mode === 'local' ? 'is-active' : ''}" data-action="mode-set" data-mode="local" aria-pressed="${mode === 'local'}">Локальный</button>
-      <button type="button" class="${mode === 'remote' ? 'is-active' : ''}" data-action="mode-set" data-mode="remote" aria-pressed="${mode === 'remote'}">Удалённый (SSH)</button>
-    </div>`;
   }
 
   function keyGateHtml(view) {
@@ -3134,37 +3174,6 @@
     </div>`;
   }
 
-  function remotePasswordBodyHtml({ nav = true } = {}) {
-    const remote = appRemoteInfo() || {};
-    const save = remote.savePasswordToKeychain !== false;
-    return `<p class="auth-text">Удалённый сервер на <code>${esc(remote.target || '')}</code> не отвечает. Пароль нужен, чтобы запустить там <code>serve --password-stdin</code>. Он передаётся только через stdin SSH и не пишется в argv, файлы и журнал.</p>
-    <form id="remotePasswordForm" class="form-stack" novalidate>
-      <div class="field-block">
-        <label class="field" for="remotePassword"><span>Пароль удалённого vault</span></label>
-        <input id="remotePassword" class="input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Пароль удалённого vault" required>
-      </div>
-      ${remote.message ? `<div class="callout callout--error"><span class="callout-icon">${ICONS.error}</span><div>${esc(remote.message)}</div></div>` : ''}
-      <p id="remotePasswordError" class="form-error" role="alert" hidden></p>
-      <label class="checkbox-row"><input type="checkbox" id="remoteSaveCheckbox" ${save ? 'checked' : ''}><span>Сохранить в Keychain macOS (по профилю)</span></label>
-      <div class="auth-actions">
-        <button class="btn btn-primary" type="submit" id="remotePasswordSubmit">Подключиться</button>
-      </div>
-    </form>
-    ${nav ? `<div class="auth-actions">
-      <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
-      <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Вернуться в локальный режим</button>
-    </div>` : ''}
-    <p class="auth-foot">Пароль SSH приложение не запрашивает и не хранит. «Забыть пароль» — в настройках.</p>`;
-  }
-
-  function remotePasswordCardHtml() {
-    return `<div class="card card-pad app-card app-card--wide">
-      <div class="auth-icon is-accent">${ICONS.key}</div>
-      <h3 class="auth-title">Пароль удалённого vault</h3>
-      ${remotePasswordBodyHtml()}
-    </div>`;
-  }
-
   function portFixFormHtml() {
     const server = appServerInfo() || {};
     const port = server.port || 8787;
@@ -3207,7 +3216,6 @@
           <p class="eyebrow">Сервер</p>
           <h3>Локальный сервер <span class="muted">· v${esc(version)}</span></h3>
         </div>
-        ${modeSwitchHtml()}
       </div>
       <div class="server-status-line">
         <span class="status-dot ${dotClass}"></span>
@@ -3244,86 +3252,13 @@
     return parts.join('');
   }
 
-  function remotePanelHtml() {
-    const remote = appRemoteInfo() || {};
-    const stateName = remote.state || 'disconnected';
-    const target = remote.target || 'профиль не настроен';
-    const port = remote.activeLocalPort || remote.localPort || remote.remotePort || '—';
-    let title = 'Удалённый сервер не подключён';
-    let dotClass = 'is-offline';
-    if (stateName === 'connected') { title = 'Удалённый сервер работает'; dotClass = 'is-online'; }
-    else if (stateName === 'needsPassword') { title = 'Нужен пароль удалённого vault'; dotClass = ''; }
-    else if (stateName === 'checking') { title = 'Проверка SSH-подключения…'; dotClass = ''; }
-    else if (stateName === 'startingRemote') { title = 'Запуск удалённого сервера…'; dotClass = ''; }
-    else if (stateName === 'tunneling') { title = 'Поднимаем SSH-туннель…'; dotClass = ''; }
-    else if (stateName === 'error') { title = 'Удалённое подключение не удалось'; }
-    const configured = target && target !== 'alias не задан' && target !== 'host не задан' && target !== 'профиль не настроен';
-    const parts = [`<div class="card card-pad server-panel app-card--wide">
-      <div class="card-head-row">
-        <div>
-          <p class="eyebrow">Удалённый сервер · SSH</p>
-          <h3>${esc(title)}</h3>
-        </div>
-        ${modeSwitchHtml()}
-      </div>
-      <div class="server-status-line">
-        <span class="status-dot ${dotClass}"></span>
-        <strong>${esc(stateName === 'connected' ? 'Туннель активен' : (stateName === 'disconnected' ? 'Отключён' : title.replace(/…$/, '')))}</strong>
-        <span class="badge">SSH · ${esc(target)}</span>
-      </div>
-      <div class="server-meta">
-        <span>127.0.0.1:${esc(port)} → 127.0.0.1:${esc(remote.remotePort || 8787)}</span>
-        <span>профиль: ${esc(target)}</span>
-        <span>Keychain: ${remote.passwordSaved ? 'пароль сохранён' : 'пароль не сохранён'}</span>
-      </div>`];
-    if (stateName === 'needsPassword') {
-      parts.push(`<div class="offline-note">${remotePasswordBodyHtml({ nav: false })}</div>`);
-    } else if (stateName === 'error') {
-      parts.push(`<div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(remote.message || 'Ошибка SSH-подключения.')}</div></div>
-        <p class="field-hint">Проверка <code>known_hosts</code> не отключается. Неизвестный хост добавьте вручную: <code>ssh &lt;host&gt;</code>; ключ в агенте: <code>ssh-add --apple-use-keychain</code>.</p>
-        <div class="auth-actions">
-          <button class="btn btn-primary btn-small" type="button" data-action="remote-connect">Повторить</button>
-          <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
-          <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Вернуться в локальный режим</button>
-        </div>`);
-    } else if (stateName === 'disconnected') {
-      parts.push(`<p class="card-text">${configured
-        ? `Профиль SSH: <code>${esc(target)}</code> · порт BYOK Dock ${esc(remote.remotePort || 8787)}. В удалённом режиме локальный сервер остановлен — активен один сервер.`
-        : 'Профиль SSH не настроен. Укажите alias из ~/.ssh/config или host/порт/пользователя в настройках SSH.'}</p>
-        <div class="auth-actions">
-          ${configured ? '<button class="btn btn-primary btn-small" type="button" data-action="remote-connect">Подключить</button>' : ''}
-          <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
-          <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Локальный режим</button>
-        </div>`);
-    } else if (stateName === 'connected') {
-      parts.push(`<p class="card-text">Веб-UI ходит к удалённому серверу через loopback-туннель <code>127.0.0.1:${esc(port)}</code>.${remote.remoteWasReused ? ' Удалённый сервер уже был запущен — поднят только туннель.' : ''}</p>
-        <div class="auth-actions">
-          <button class="btn btn-small" type="button" data-action="open-browser">В браузере</button>
-          <button class="btn btn-small" type="button" data-action="remote-disconnect">Отключить туннель</button>
-          <button class="btn btn-small" type="button" data-action="remote-restart">Переподнять туннель</button>
-          ${remote.canStopRemoteServer ? '<button class="btn btn-danger-ghost btn-small" type="button" data-action="remote-stop">Остановить удалённый сервер</button>' : ''}
-          <button class="btn btn-ghost btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
-        </div>
-        <p class="auth-foot">«Остановить удалённый сервер» доступна только для процесса, запущенного этим приложением (по PID).</p>`);
-    } else {
-      parts.push(`<p class="card-text">${stateName === 'checking'
-        ? 'Проверяем SSH: BatchMode=yes · StrictHostKeyChecking=yes.'
-        : (stateName === 'startingRemote'
-          ? 'Запускаем serve --password-stdin в фоне; пароль передаётся только через stdin SSH.'
-          : 'Поднимаем SSH-туннель только на loopback.')}</p>`);
-    }
-    parts.push('</div>');
-    return parts.join('');
-  }
-
   function serverPanelHtml() {
-    return appMode() === 'remote' ? remotePanelHtml() : localPanelHtml();
+    return localPanelHtml();
   }
 
   function renderOffline(view) {
     const el = $(`${view}Content`);
     if (!el) return;
-    const mode = appMode();
     const ready = appActiveReady();
     let card;
     if (ready) {
@@ -3333,22 +3268,6 @@
         <p class="auth-text">${esc(state.lastError || 'Сервер не ответил на запрос.')}</p>
         <div class="auth-actions"><button class="btn" type="button" data-action="refresh">Повторить</button></div>
       </div>`;
-    } else if (mode === 'remote') {
-      const remote = appRemoteInfo() || {};
-      if (remote.state === 'needsPassword') {
-        card = remotePasswordCardHtml();
-      } else {
-        card = `<div class="card card-pad app-card app-card--wide">
-          <div class="auth-icon ${remote.state === 'error' ? 'is-danger' : ''}">${remote.state === 'error' ? ICONS.warning : ICONS.info}</div>
-          <h3 class="auth-title">${esc(remote.state === 'error' ? 'Удалённое подключение не удалось' : 'Удалённый сервер не подключён')}</h3>
-          <p class="auth-text">${esc(remote.message || 'Раздел загрузится после подключения удалённого сервера по SSH.')}</p>
-          <div class="auth-actions">
-            <button class="btn btn-primary btn-small" type="button" data-action="remote-connect">Подключить</button>
-            <button class="btn btn-small" type="button" data-action="nav" data-view="settings">Настройки SSH</button>
-            <button class="btn btn-ghost btn-small" type="button" data-action="mode-set" data-mode="local">Локальный режим</button>
-          </div>
-        </div>`;
-      }
     } else {
       const server = appServerInfo() || {};
       const stateName = server.state || 'stopped';
@@ -3974,11 +3893,7 @@ hermes config set model.base_url ""</pre>`;
   function gatewayPort() {
     if (isApp) {
       const server = appServerInfo() || {};
-      const remote = appRemoteInfo() || {};
       const settings = state.appSettings || {};
-      if (appMode() === 'remote') {
-        return Number(remote.activeLocalPort || remote.localPort || remote.remotePort || 8787);
-      }
       return Number(server.activePort || server.port || settings.port || 8787);
     }
     const fromLocation = Number(location.port);
@@ -4792,21 +4707,16 @@ hermes config set model.base_url ""</pre>`;
   }
 
   function activeModeCardHtml() {
-    const mode = appMode();
     const server = appServerInfo() || {};
-    const remote = appRemoteInfo() || {};
     return `<div class="card card-pad">
-      <div class="card-head"><h3>Активный сервер</h3><span class="badge">${mode === 'remote' ? 'удалённый' : 'локальный'}</span></div>
+      <div class="card-head"><h3>Активный сервер</h3><span class="badge">локальный</span></div>
       <div class="setting-row">
         <div class="setting-copy">
-          <strong>${mode === 'remote' ? 'Сейчас активен удалённый сервер (SSH)' : 'Сейчас активен локальный сервер'}</strong>
-          <p>${mode === 'remote'
-            ? 'Локальный сервер остановлен. При возврате в локальный режим SSH-туннель закрывается, а локальный сервер запускается заново (из Keychain или с паролем).'
-            : 'При переходе в удалённый режим локальный сервер останавливается и поднимается SSH-туннель к выбранному устройству. Активен всегда один сервер.'}</p>
+          <strong>Сейчас активен локальный сервер</strong>
+          <p>Сервер работает на этом устройстве, ключи и vault остаются локально.</p>
         </div>
-        <div class="setting-control">${modeSwitchHtml()}</div>
       </div>
-      <p class="settings-note">Локальный: ${esc(localStateSummary(server))} · Удалённый: ${esc(remoteStateSummary(remote))}</p>
+      <p class="settings-note">Локальный: ${esc(localStateSummary(server))}</p>
     </div>`;
   }
 
@@ -4863,87 +4773,6 @@ hermes config set model.base_url ""</pre>`;
     </div>`;
   }
 
-  function remoteSettingsCardHtml(s, draft, remote) {
-    const d = draft || {};
-    const profileMode = d.mode === 'manual' ? 'manual' : 'sshConfigAlias';
-    let outcomeHtml = '';
-    if (remote.checkOutcome) {
-      const ok = remote.checkOutcome.ok === true;
-      outcomeHtml = `<div class="callout ${ok ? 'callout--success' : 'callout--error'} callout--spaced">
-        <span class="callout-icon">${ok ? ICONS.success : ICONS.error}</span>
-        <div>${ok
-          ? (remote.checkOutcome.healthUp ? 'SSH работает, byokdock найден, удалённый /health отвечает.' : 'SSH работает, byokdock найден, удалённый сервер сейчас не запущен.')
-          : esc(remote.checkOutcome.message || 'Проверка не пройдена.')}</div>
-      </div>`;
-    }
-    if (remote.actionMessage) {
-      outcomeHtml += `<p class="field-hint">${esc(remote.actionMessage)}</p>`;
-    }
-    const savePw = !(s.remote && s.remote.savePasswordToKeychain === false);
-    return `<div class="card card-pad">
-      <div class="card-head"><h3>Удалённый сервер (SSH)</h3><span class="badge">${esc(remote.target || 'профиль')}</span></div>
-      <div class="segmented" role="group" aria-label="Профиль SSH">
-        <button type="button" class="${profileMode === 'sshConfigAlias' ? 'is-active' : ''}" data-action="remote-profile-mode" data-mode="sshConfigAlias" aria-pressed="${profileMode === 'sshConfigAlias'}">Alias из ~/.ssh/config</button>
-        <button type="button" class="${profileMode === 'manual' ? 'is-active' : ''}" data-action="remote-profile-mode" data-mode="manual" aria-pressed="${profileMode === 'manual'}">Host / порт / пользователь</button>
-      </div>
-      <div class="remote-grid" ${profileMode === 'sshConfigAlias' ? '' : 'hidden'}>
-        <div class="field-block">
-          <label class="field" for="remoteAlias"><span>Alias из ~/.ssh/config</span></label>
-          <input id="remoteAlias" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="prod-server" value="${esc(d.alias || '')}" data-remote-field="alias">
-        </div>
-      </div>
-      <div class="remote-grid" ${profileMode === 'manual' ? '' : 'hidden'}>
-        <div class="field-block">
-          <label class="field" for="remoteHost"><span>Host</span></label>
-          <input id="remoteHost" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com" value="${esc(d.host || '')}" data-remote-field="host">
-        </div>
-        <div class="field-block">
-          <label class="field" for="remoteUser"><span>Пользователь</span></label>
-          <input id="remoteUser" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="alice" value="${esc(d.user || '')}" data-remote-field="user">
-        </div>
-        <div class="field-block">
-          <label class="field" for="remoteSshPort"><span>Порт SSH</span></label>
-          <input id="remoteSshPort" class="input" type="number" inputmode="numeric" min="1" max="65535" step="1" value="${esc(d.port ?? 22)}" data-remote-field="port">
-        </div>
-        <div class="field-block">
-          <label class="field" for="remoteIdentity"><span>Identity file (необязательно)</span></label>
-          <input id="remoteIdentity" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="~/.ssh/id_ed25519" value="${esc(d.identityFile || '')}" data-remote-field="identityFile">
-        </div>
-      </div>
-      <div class="remote-grid">
-        <div class="field-block">
-          <label class="field" for="remotePort"><span>Порт BYOK Dock на удалённом</span></label>
-          <input id="remotePort" class="input" type="number" inputmode="numeric" min="1" max="65535" step="1" value="${esc(d.remotePort ?? 8787)}" data-remote-field="remotePort">
-        </div>
-        <div class="field-block">
-          <label class="field" for="remoteCommand"><span>Команда / путь byokdock</span></label>
-          <input id="remoteCommand" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock" value="${esc(d.command || 'byokdock')}" data-remote-field="command">
-        </div>
-        <div class="field-block">
-          <label class="field" for="remoteLocalPort"><span>Локальный порт туннеля (0 — авто)</span></label>
-          <input id="remoteLocalPort" class="input" type="number" inputmode="numeric" min="0" max="65535" step="1" value="${esc(d.localPort ?? 0)}" data-remote-field="localPort">
-        </div>
-      </div>
-      <p id="remoteProfileError" class="form-error" role="alert" hidden></p>
-      <div class="auth-actions">
-        <button class="btn btn-primary btn-small" type="button" data-action="remote-save">Сохранить профиль</button>
-        <button class="btn btn-small" type="button" data-action="remote-check">Проверить подключение</button>
-        <button class="btn btn-small" type="button" data-action="remote-connect">Подключить</button>
-      </div>
-      ${outcomeHtml}
-      <div class="remote-checks">
-        <label class="checkbox-row"><input type="checkbox" id="remoteSavePasswordSetting" ${savePw ? 'checked' : ''}><span>Сохранять пароль удалённого vault в Keychain macOS (по профилю)</span></label>
-      </div>
-      <div class="auth-actions">
-        <button class="btn btn-ghost btn-small" type="button" data-action="remote-disconnect">Отключить туннель</button>
-        <button class="btn btn-small" type="button" data-action="remote-restart">Переподнять туннель</button>
-        ${remote.canStopRemoteServer ? '<button class="btn btn-danger-ghost btn-small" type="button" data-action="remote-stop">Остановить удалённый сервер</button>' : ''}
-      </div>
-      <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>SSH:</strong> только системный <code>/usr/bin/ssh</code>, <code>BatchMode=yes</code>, <code>ConnectTimeout=10</code>, <code>StrictHostKeyChecking=yes</code>; проверка <code>known_hosts</code> не отключается. Неизвестный хост добавьте один раз вручную: <code>ssh &lt;host&gt;</code>. Ключ без пароля добавьте в агент: <code>ssh-add --apple-use-keychain &lt;key&gt;</code>. Пароль SSH приложение не запрашивает и не хранит.</div></div>
-      <p class="field-hint">Туннель только loopback: <code>127.0.0.1:&lt;локальный порт&gt; → 127.0.0.1:&lt;порт BYOK Dock&gt;</code>. Пароль удалённого vault передаётся только через stdin SSH и сохраняется в Keychain по профилю (аккаунт <code>remote-vault-password.*</code>). «Остановить удалённый сервер» останавливает только процесс, запущенный этим приложением (по PID).</p>
-    </div>`;
-  }
-
   function keychainCardHtml(s) {
     return `<div class="card card-pad">
       <div class="card-head"><h3>Keychain</h3><span class="badge">ru.byokdock.app</span></div>
@@ -4952,12 +4781,6 @@ hermes config set model.base_url ""</pre>`;
           ? 'Сохранён в Keychain — сервер запускается автоматически при старте приложения.'
           : 'Не сохранён. Введите пароль в карточке запуска; после успешного старта он сохранится в Keychain.'}</p></div>
         <div class="setting-control"><button class="btn btn-small" type="button" data-action="forget-password" data-kind="local" ${s.keychainSaved ? '' : 'disabled'}>Забыть пароль</button></div>
-      </div>
-      <div class="setting-row">
-        <div class="setting-copy"><strong>Пароль удалённого vault</strong><p>${s.remoteKeychainSaved
-          ? `Сохранён для текущего SSH-профиля (${esc((s.remote && s.remote.target) || '')}).`
-          : 'Не сохранён для текущего SSH-профиля.'}</p></div>
-        <div class="setting-control"><button class="btn btn-small" type="button" data-action="forget-password" data-kind="remote" ${s.remoteKeychainSaved ? '' : 'disabled'}>Забыть пароль</button></div>
       </div>
     </div>`;
   }
@@ -5007,9 +4830,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.20.2')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.21.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.20.2')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.21.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -5017,7 +4840,6 @@ hermes config set model.base_url ""</pre>`;
       <div class="auth-actions">
         <button class="btn btn-small" type="button" data-action="open-browser" ${ready ? '' : 'disabled'}>Открыть в браузере</button>
         <button class="btn btn-ghost btn-small" type="button" data-action="show-logs" data-kind="local">Журнал сервера</button>
-        <button class="btn btn-ghost btn-small" type="button" data-action="show-logs" data-kind="remote">Журнал SSH</button>
       </div>
       ${logsKind ? `<pre class="log-box">${esc(lines && lines.length ? lines : 'Записей пока нет.')}</pre>` : ''}
       <p class="auth-foot">Данные не покидают этот Mac: ключи шифруются локально, веб-UI загружается из бандла приложения, внешние CDN и шрифты не используются.</p>
@@ -5234,7 +5056,7 @@ hermes config set model.base_url ""</pre>`;
       const scopedDs = Object.assign({}, ds, { team: group, capabilities: safeCaps });
       content = `${groupRenameFormHtml(group)}
         <div class="group-summary">
-          <p class="body-text"><span class="badge ${group.isOwner ? 'badge--success' : ''}">${esc(group.localRoleLabel || roleLabel(group.localRole))}</span> · участников: ${members.filter((m) => !m.revoked).length} · владелец: <code>${esc(group.ownerDeviceId || '—')}</code></p>
+          <p class="body-text"><span class="badge ${group.isOwner ? 'badge--success' : ''}">${esc(roleDisplayLabel(group.localRole, group.localRoleLabel))}</span> · участников: ${members.filter((m) => !m.revoked).length} · владелец: <code>${esc(group.ownerDeviceId || '—')}</code></p>
         </div>
         <div class="group-sections">
           ${deviceTeamCardHtml(scopedDs)}
@@ -5242,7 +5064,6 @@ hermes config set model.base_url ""</pre>`;
           ${deviceMemberGroupsCardHtml(scopedDs)}
           ${deviceVoteSettingsCardHtml(scopedDs)}
           ${deviceSyncCardHtml(scopedDs)}
-          ${deviceRemoteServerCardHtml(scopedDs)}
         </div>`;
     }
     target.innerHTML = `<div class="group-screen">
@@ -5346,35 +5167,9 @@ hermes config set model.base_url ""</pre>`;
   /* Устройства и команда (v0.9.0, LAN-MVP)                             */
   /* ------------------------------------------------------------------ */
 
-  function deviceRemoteMember(ds) {
-    const team = ds && ds.team ? ds.team : null;
-    if (!team || !team.remoteDeviceId) return null;
-    return team.members.find((m) => m.deviceId === team.remoteDeviceId) || null;
-  }
-
-  async function refreshRemoteDeviceStatus() {
-    const ds = state.deviceStatus;
-    const remote = deviceRemoteMember(ds);
-    if (!isApp || !ds || !ds.device || !remote || remote.revoked) {
-      state.remoteDeviceStatus = null;
-      return null;
-    }
-    if (remote.isLocal) {
-      state.remoteDeviceStatus = { online: true, local: true, server: ds.server || {} };
-      return state.remoteDeviceStatus;
-    }
-    try {
-      const reply = await bridgeCall('remote.status');
-      state.remoteDeviceStatus = reply && typeof reply === 'object' ? reply : { online: false };
-    } catch (err) {
-      state.remoteDeviceStatus = { online: false, message: err && err.message ? err.message : 'Удалённое устройство недоступно' };
-    }
-    return state.remoteDeviceStatus;
-  }
-
   async function refreshDeviceStatus({ force = false } = {}) {
     if (!isApp) return null;
-    const before = JSON.stringify([state.deviceStatus, state.remoteDeviceStatus, state.deviceStatusError]);
+    const before = JSON.stringify([state.deviceStatus, state.deviceStatusError]);
     let next = null;
     let error = null;
     try {
@@ -5388,14 +5183,12 @@ hermes config set model.base_url ""</pre>`;
       if (state.selectedGroupId && !deviceGroupsList().some((g) => g && g.id === state.selectedGroupId)) {
         state.selectedGroupId = null;
       }
-      await refreshRemoteDeviceStatus();
       renderSidebarGroups();
     } else {
       state.deviceStatusError = error;
-      state.remoteDeviceStatus = null;
       renderSidebarGroups();
     }
-    const after = JSON.stringify([state.deviceStatus, state.remoteDeviceStatus, state.deviceStatusError]);
+    const after = JSON.stringify([state.deviceStatus, state.deviceStatusError]);
     renderVoteOverlay();
     if (force || before !== after) {
       const active = document.activeElement;
@@ -5430,12 +5223,18 @@ hermes config set model.base_url ""</pre>`;
   }
 
   function pairDraftValue() {
-    if (!state.pairDraft) state.pairDraft = { host: '', port: '8788', code: '', role: 'remote' };
+    if (!state.pairDraft) state.pairDraft = { host: '', port: '8788', code: '', role: 'member' };
     return state.pairDraft;
   }
 
   function roleLabel(role) {
+    if (role === 'remote') return DEVICE_ROLE_LABELS.member;
     return DEVICE_ROLE_LABELS[role] || role || '—';
+  }
+
+  function roleDisplayLabel(role, provided) {
+    if (role === 'remote') return DEVICE_ROLE_LABELS.member;
+    return provided || roleLabel(role);
   }
 
   function permissionChipsHtml(permissions) {
@@ -5449,7 +5248,7 @@ hermes config set model.base_url ""</pre>`;
     const team = ds.team;
     const nameValue = deviceNameValue(ds);
     const draft = teamDraftValue();
-    const roleText = team ? (device.roleLabel || roleLabel(device.role)) : 'вне команды';
+    const roleText = team ? roleDisplayLabel(device.role, device.roleLabel) : 'вне команды';
     const teamForm = team
       ? `<form id="teamRenameForm" class="inline-form device-team-form" data-team-id="${esc(team.id)}" novalidate>
           <div class="field-block">
@@ -5493,11 +5292,11 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.20.2')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.21.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
-        : `<p class="card-text">Команда ещё не создана. Создайте связку/команду, затем включите управление на удалённом устройстве и спарьте его.</p>${teamForm}`}
+        : `<p class="card-text">Команда ещё не создана. Создайте связку/команду, затем включите управление на другом устройстве и спарьте его.</p>${teamForm}`}
     </div>`;
   }
 
@@ -5560,7 +5359,7 @@ hermes config set model.base_url ""</pre>`;
       listHtml = `<div class="callout callout--error callout--spaced"><span class="callout-icon">${ICONS.error}</span><div>${esc(state.deviceDiscoverError)}</div></div>`;
     } else if (discovered) {
       if (!discovered.length) {
-        listHtml = `<p class="field-hint">Устройства BYOK Dock в локальной сети не найдены. Проверьте, что на удалённом включено «Разрешить управление», или укажите адрес вручную.</p>`;
+        listHtml = `<p class="field-hint">Устройства BYOK Dock в локальной сети не найдены. Проверьте, что на другом устройстве включено «Разрешить управление», или укажите адрес вручную.</p>`;
       } else {
         listHtml = `<div class="discovered-list">${discovered.map((item) => `<div class="discovered-row">
           <div class="discovered-info">
@@ -5596,14 +5395,13 @@ hermes config set model.base_url ""</pre>`;
           <div class="field-block">
             <label class="field" for="pairRoleSelect"><span>Роль</span></label>
             <select id="pairRoleSelect" class="select">
-              <option value="remote" ${draft.role === 'remote' ? 'selected' : ''}>Удалённое устройство</option>
               <option value="main" ${draft.role === 'main' ? 'selected' : ''}>Основное устройство</option>
               <option value="member" ${draft.role === 'member' ? 'selected' : ''}>Участник</option>
             </select>
           </div>
           <button class="btn btn-primary btn-small" type="submit" ${busyPair ? 'disabled' : ''}>${busyPair ? 'Ожидаем подтверждения…' : 'Спарить'}</button>
         </div>
-        <p class="field-hint">На удалённом устройстве включите «Разрешить управление» и подтвердите запрос. Код одноразовый и ограничен по времени; при ошибке создайте новый код.</p>
+        <p class="field-hint">На другом устройстве включите «Разрешить управление» и подтвердите запрос. Код одноразовый и ограничен по времени; при ошибке создайте новый код.</p>
         ${state.devicePairError ? `<p class="form-error" role="alert">${esc(state.devicePairError)}</p>` : ''}
       </form>
     </div>`;
@@ -5614,7 +5412,7 @@ hermes config set model.base_url ""</pre>`;
     const active = !member.revoked;
     const perms = Array.isArray(member.permissions) ? member.permissions : [];
     const badges = [
-      `<span class="badge ${isOwner ? 'badge--success' : ''}">${esc(member.roleLabel || roleLabel(member.role))}</span>`,
+      `<span class="badge ${isOwner ? 'badge--success' : ''}">${esc(roleDisplayLabel(member.role, member.roleLabel))}</span>`,
       member.isLocal ? '<span class="badge badge--unchanged">это устройство</span>' : '',
       member.revoked ? '<span class="badge badge--prune">отозвано</span>' : '',
     ].filter(Boolean).join(' ');
@@ -5626,7 +5424,6 @@ hermes config set model.base_url ""</pre>`;
     if (canEditRole) {
       roleActions = `<div class="member-actions"><span class="muted">Роль:</span>${[
         ['main', 'Основное'],
-        ['remote', 'Удалённое'],
         ['member', 'Участник'],
       ].map(([value, label]) => `<button class="btn btn-small ${member.role === value ? 'is-active' : ''}" type="button" data-action="team-role-set" data-device-id="${esc(member.deviceId)}" data-role="${value}" aria-pressed="${member.role === value}">${label}</button>`).join('')}</div>`;
     }
@@ -5665,56 +5462,11 @@ hermes config set model.base_url ""</pre>`;
         <p class="card-text">Создайте связку или команду в карточке «Это устройство». Затем спарьте второе устройство — оно появится здесь с ролью и правами.</p>
       </div>`;
     }
-    const remote = deviceRemoteMember(ds);
     return `<div class="card card-pad">
       <div class="card-head"><h3>${team.label === 'связка' ? 'Связка' : 'Команда'}: ${esc(team.name)}</h3><span class="badge">${esc(team.label)} · ${team.members.filter((m) => !m.revoked).length} активн.</span></div>
-      <p class="card-text">Роли: владелец, основное, удалённое (одно), участник. Владелец выдаёт и забирает любые права, может повысить участника выше основного и передать владение другому основному устройству.</p>
+      <p class="card-text">Роли: владелец, основное, участник. Владелец выдаёт и забирает любые права, может повысить участника выше основного и передать владение другому основному устройству.</p>
       <div class="team-list">${team.members.map((member) => teamMemberRowHtml(member, team, caps)).join('')}</div>
-      <p class="field-hint">Удалённое устройство: ${remote ? `<strong>${esc(remote.name)}</strong>` : 'не назначено'}. Участник по умолчанию не видит изначальные ключи, не управляет сервером и не голосует.</p>
-    </div>`;
-  }
-
-  function deviceRemoteServerCardHtml(ds) {
-    const remote = deviceRemoteMember(ds);
-    if (!remote || remote.revoked) {
-      return `<div class="card card-pad">
-        <div class="card-head"><h3>Удалённый сервер</h3><span class="badge">не назначено</span></div>
-        <p class="card-text">Назначьте одно устройство удалённым (роль «Удалённое устройство») и спарьте его — здесь появится управление его сервером.</p>
-      </div>`;
-    }
-    if (remote.isLocal) {
-      return `<div class="card card-pad">
-        <div class="card-head"><h3>Удалённый сервер</h3><span class="badge">это устройство</span></div>
-        <p class="card-text">Это устройство назначено удалённым. Его сервером управляют с основного устройства; локальный сервер — в карточке «Локальный сервер».</p>
-      </div>`;
-    }
-    const info = state.remoteDeviceStatus || {};
-    const server = info.server || {};
-    const online = info.online === true;
-    const running = server.running === true;
-    const busy = Boolean(state.deviceBusy.remote);
-    const stateText = !online
-      ? (info.message || 'offline')
-      : (running ? 'работает' : (server.state === 'needsPassword' ? 'нужен пароль на устройстве' : 'остановлен'));
-    return `<div class="card card-pad">
-      <div class="card-head"><h3>Удалённый сервер</h3><span class="badge ${online ? 'badge--success' : ''}">${online ? 'online' : 'offline'}</span></div>
-      <div class="setting-row">
-        <div class="setting-copy">
-          <strong>${esc(remote.name)} <code>${esc(remote.deviceId)}</code></strong>
-          <p>Статус: ${esc(stateText)}${online && server.port ? ` · порт <code>${esc(server.port)}</code>` : ''}. Устройство: ${esc(remote.address ? `${remote.address.host}:${remote.address.port}` : 'адрес не сохранён')}.</p>
-          ${online && server.message ? `<p class="field-hint">${esc(server.message)}</p>` : ''}
-        </div>
-        <div class="setting-control">
-          <div class="auth-actions">
-            <button class="btn btn-small" type="button" data-action="remote-refresh" ${busy ? 'disabled' : ''}>Обновить статус</button>
-            ${online && !running ? `<button class="btn btn-primary btn-small" type="button" data-action="remote-start" ${busy ? 'disabled' : ''}>Запустить</button>` : ''}
-            ${online && running ? `<button class="btn btn-small" type="button" data-action="remote-stop" ${busy ? 'disabled' : ''}>Остановить</button>` : ''}
-            <button class="btn btn-small" type="button" data-action="remote-restart" ${busy || !online ? 'disabled' : ''}>Перезапустить</button>
-            <button class="btn btn-small" type="button" data-action="remote-open" ${busy || !online || !running ? 'disabled' : ''}>Открыть интерфейс</button>
-          </div>
-        </div>
-      </div>
-      <p class="field-hint">Команды идут по защищённому каналу TLS 1.3 только к спаренному устройству (pin). «Открыть интерфейс» поднимает локальный прокси <code>127.0.0.1</code> и открывает UI удалённого в браузере; ключи и vault удалённого не копируются на это устройство.</p>
+      <p class="field-hint">Участник по умолчанию не видит изначальные ключи, не управляет сервером и не голосует.</p>
     </div>`;
   }
 
@@ -5832,7 +5584,7 @@ hermes config set model.base_url ""</pre>`;
           <div class="field-block">
             <label class="field" for="keysPersonalForDevice"><span>Личный ключ другому устройству</span></label>
             <select id="keysPersonalForDevice" class="select">
-              ${activeMembers.map((m) => `<option value="${esc(m.deviceId)}">${esc(m.name)} · ${esc(m.roleLabel || roleLabel(m.role))}</option>`).join('')}
+              ${activeMembers.map((m) => `<option value="${esc(m.deviceId)}">${esc(m.name)} · ${esc(roleDisplayLabel(m.role, m.roleLabel))}</option>`).join('')}
             </select>
           </div>
           <div class="field-block">
@@ -6020,7 +5772,7 @@ hermes config set model.base_url ""</pre>`;
       : '';
     return `<div class="card card-pad">
       <div class="card-head"><h3>Синхронизация vault</h3><span class="badge ${enabled ? 'badge--success' : ''}">${enabled ? 'включена' : 'выключена'}</span></div>
-      <p class="card-text">Между спаренными устройствами передаётся только шифрованный blob vault и метаданные (версии, alias, хеши записей). Пароль vault не передаётся — на новом устройстве его вводят. По умолчанию синхронизация включена у владельца, основных и удалённого; участнику её выдаёт владелец или основной правом <code>keys.sync</code>. Офлайн-добавления объединяются, удаления — только через голосование.</p>
+      <p class="card-text">Между спаренными устройствами передаётся только шифрованный blob vault и метаданные (версии, alias, хеши записей). Пароль vault не передаётся — на новом устройстве его вводят. По умолчанию синхронизация включена у владельца и основных; участнику её выдаёт владелец или основной правом <code>keys.sync</code>. Офлайн-добавления объединяются, удаления — только через голосование.</p>
       ${enabled ? '' : '<div class="callout callout--warning callout--spaced"><span class="callout-icon">' + ICONS.warning + '</span><div>На этом устройстве синхронизация vault выключена. Владелец или основное устройство может выдать право <code>keys.sync</code> в списке участников выше.</div></div>'}
       <dl class="meta-list">
         <div><dt>Vault</dt><dd>${sync.hasPassword ? 'разблокирован (пароль остаётся на устройстве)' : 'не разблокирован — пароль вводят на устройстве; обмен шифрованными blob’ами возможен'}</dd></div>
@@ -6166,7 +5918,7 @@ hermes config set model.base_url ""</pre>`;
         <div>
           <p class="eyebrow">v0.9.0 · LAN</p>
           <h2>Устройства и команда</h2>
-          <p class="section-sub">Спаривание по коду/QR, роли и права, запуск сервера на удалённом устройстве через защищённый канал.</p>
+          <p class="section-sub">Спаривание по коду/QR, роли и права, управление устройствами через защищённый канал.</p>
         </div>
       </div>
       <div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>Только локальная сеть.</strong> Не используйте в недоверенной сети (кафе, гостиница, общий Wi-Fi). Ключи, пароль vault и данные провайдеров остаются на своих устройствах; между устройствами идут только команды управления, статус и прокси UI/API через TLS 1.3 с pin.</div></div>
@@ -6179,7 +5931,6 @@ hermes config set model.base_url ""</pre>`;
         ${deviceMemberGroupsCardHtml(ds)}
         ${deviceVoteSettingsCardHtml(ds)}
         ${deviceSyncCardHtml(ds)}
-        ${deviceRemoteServerCardHtml(ds)}
       </div>`;
   }
 
@@ -6214,25 +5965,13 @@ hermes config set model.base_url ""</pre>`;
       </div>`;
     }
     const team = ds.team;
-    const remote = deviceRemoteMember(ds);
-    let remoteText = 'не назначено';
-    if (remote) {
-      if (remote.isLocal) {
-        remoteText = `это устройство · сервер ${ds.server && ds.server.running ? 'работает' : 'остановлен'}`;
-      } else if (state.remoteDeviceStatus && state.remoteDeviceStatus.online) {
-        remoteText = `online · сервер ${state.remoteDeviceStatus.server && state.remoteDeviceStatus.server.running ? 'работает' : 'остановлен'}`;
-      } else {
-        remoteText = `offline${state.remoteDeviceStatus && state.remoteDeviceStatus.message ? ` (${state.remoteDeviceStatus.message})` : ''}`;
-      }
-    }
     return `<div class="card card-pad device-overview-card">
       <div class="card-head"><h3>Устройства и команда</h3><span class="badge">${team ? esc(team.label) : 'вне команды'}</span></div>
       <dl class="meta-list">
-        <div><dt>Устройство</dt><dd>${esc(ds.device.name)} · ${esc(team ? (ds.device.roleLabel || roleLabel(ds.device.role)) : 'команда не создана')}</dd></div>
+        <div><dt>Устройство</dt><dd>${esc(ds.device.name)} · ${esc(team ? roleDisplayLabel(ds.device.role, ds.device.roleLabel) : 'команда не создана')}</dd></div>
         <div><dt>Активная группа</dt><dd>${team ? `${esc(team.name)} · ${team.members.filter((m) => !m.revoked).length} активн.` : '—'}</dd></div>
         <div><dt>Связка и команды</dt><dd>${esc(linkSummaryText(ds))}</dd></div>
         <div><dt>Локальный аккаунт</dt><dd>${esc(localAccountText(ds))}</dd></div>
-        <div><dt>Удалённый сервер</dt><dd>${esc(remoteText)}</dd></div>
       </dl>
       <div class="auth-actions"><button class="btn btn-small" type="button" data-action="nav" data-view="settings">Открыть настройки устройств</button></div>
     </div>`;
@@ -6347,7 +6086,8 @@ hermes config set model.base_url ""</pre>`;
     const host = String(hostEl ? hostEl.value : '').trim();
     const portRaw = String(portEl ? portEl.value : '').trim();
     const code = String(codeEl ? codeEl.value : '').trim();
-    const role = roleEl ? roleEl.value : 'remote';
+    const rawRole = roleEl ? roleEl.value : 'member';
+    const role = rawRole === 'main' ? 'main' : 'member';
     state.pairDraft = { host, port: portRaw, code, role };
     state.devicePairError = null;
     if (!host) { state.devicePairError = 'Укажите адрес устройства.'; renderSettings(); return; }
@@ -6366,7 +6106,7 @@ hermes config set model.base_url ""</pre>`;
     renderSettings();
     try {
       const reply = await bridgeCall('device.pair', { host, port: Number(portRaw), code, role });
-      state.pairDraft = { host: '', port: '8788', code: '', role: 'remote' };
+      state.pairDraft = { host: '', port: '8788', code: '', role: 'member' };
       state.devicePairError = null;
       toast(`Устройство «${(reply.device && reply.device.name) || host}» спарено · роль: ${roleLabel(role)}`, 'success');
     } catch (err) {
@@ -6394,7 +6134,7 @@ hermes config set model.base_url ""</pre>`;
     openConfirm({
       title: 'Отозвать устройство?',
       bodyHtml: `<p>Устройство <strong>${esc(name || deviceId)}</strong> потеряет доступ: сохранённый pin удаляется, защищённый канал закрывается, повторное подключение будет отклонено.</p>
-        <p>Если это удалённое устройство, оно также сбросит команду и выключит управление.</p>`,
+        <p>Если это спаренное устройство, оно также сбросит команду и выключит управление.</p>`,
       confirmLabel: 'Отозвать',
       danger: true,
       onConfirm: async () => {
@@ -6640,8 +6380,6 @@ hermes config set model.base_url ""</pre>`;
       </div>`;
     }
     const server = appServerInfo() || {};
-    const remote = appRemoteInfo() || {};
-    const draft = state.remoteDraft || (s.remote && s.remote.profile ? Object.assign({}, s.remote.profile) : {});
     const version = s.version || appVersion();
     return `${deviceSectionHtml()}<div class="settings-grid">
       <div class="settings-col">
@@ -6651,7 +6389,6 @@ hermes config set model.base_url ""</pre>`;
         ${keychainCardHtml(s)}
       </div>
       <div class="settings-col">
-        ${remoteSettingsCardHtml(s, draft, remote)}
         ${serverModelCardHtml()}
         ${aboutCardHtml(s)}
         ${firstRunCardHtml()}
@@ -6677,7 +6414,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.20.2')}
+          ${localityCardHtml('0.21.0')}
         </div>
       </div>`;
       return;
@@ -6686,7 +6423,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.20.2';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.21.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -6893,38 +6630,6 @@ hermes config set model.base_url ""</pre>`;
     }
   }
 
-  async function handleRemotePasswordSubmit(event) {
-    event.preventDefault();
-    const input = $('remotePassword');
-    const checkbox = $('remoteSaveCheckbox');
-    const password = input ? input.value : '';
-    showFormError('remotePasswordError', '');
-    if (!password) {
-      showFormError('remotePasswordError', 'Введите пароль удалённого vault.');
-      if (input) input.focus();
-      return;
-    }
-    if (input) input.value = '';
-    const button = $('remotePasswordSubmit');
-    if (button) {
-      button.disabled = true;
-      button.textContent = 'Подключаемся…';
-    }
-    try {
-      const payload = { kind: 'remote', password };
-      if (checkbox) payload.savePassword = Boolean(checkbox.checked);
-      await bridgeCall('password.submit', payload);
-      await refreshAppStatus({ force: true });
-    } catch (err) {
-      showFormError('remotePasswordError', err && err.message ? err.message : 'Не удалось передать пароль.');
-      if (button) {
-        button.disabled = false;
-        button.textContent = 'Подключиться';
-      }
-      if (input) input.focus();
-    }
-  }
-
   async function handlePortSettingsSubmit(event) {
     event.preventDefault();
     const input = $('portSettingsInput');
@@ -6971,78 +6676,6 @@ hermes config set model.base_url ""</pre>`;
     }
   }
 
-  function readRemoteDraftFromForm() {
-    const draft = Object.assign({}, state.remoteDraft || {});
-    const fields = {
-      alias: 'remoteAlias',
-      host: 'remoteHost',
-      user: 'remoteUser',
-      identityFile: 'remoteIdentity',
-      command: 'remoteCommand',
-    };
-    for (const [key, id] of Object.entries(fields)) {
-      const el = $(id);
-      if (el) draft[key] = el.value.trim();
-    }
-    const ints = { port: 'remoteSshPort', remotePort: 'remotePort', localPort: 'remoteLocalPort' };
-    for (const [key, id] of Object.entries(ints)) {
-      const el = $(id);
-      if (el) draft[key] = el.value;
-    }
-    return draft;
-  }
-
-  function collectRemoteProfile() {
-    const draft = readRemoteDraftFromForm();
-    const mode = draft.mode === 'manual' ? 'manual' : 'sshConfigAlias';
-    function intField(raw, label, fallback) {
-      const text = String(raw === null || raw === undefined ? '' : raw).trim();
-      if (text === '') return fallback;
-      if (!/^\d+$/.test(text)) throw new Error(`${label}: нужно целое число.`);
-      const value = Number(text);
-      if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(`${label}: число от 0 до 65535.`);
-      return value;
-    }
-    const profile = {
-      mode,
-      alias: String(draft.alias || '').trim(),
-      host: String(draft.host || '').trim(),
-      port: intField(draft.port, 'Порт SSH', 22),
-      user: String(draft.user || '').trim(),
-      identityFile: String(draft.identityFile || '').trim(),
-      remotePort: intField(draft.remotePort, 'Порт BYOK Dock', 8787),
-      command: String(draft.command || '').trim() || 'byokdock',
-      localPort: intField(draft.localPort, 'Локальный порт туннеля', 0),
-    };
-    state.remoteDraft = Object.assign({}, draft, profile);
-    return profile;
-  }
-
-  async function persistRemoteProfile({ silent = false } = {}) {
-    showFormError('remoteProfileError', '');
-    let profile;
-    try {
-      profile = collectRemoteProfile();
-    } catch (err) {
-      showFormError('remoteProfileError', err.message);
-      return null;
-    }
-    try {
-      const reply = await bridgeCall('settings.set', { remoteProfile: profile });
-      if (reply.settings) state.appSettings = reply.settings;
-      if (reply.status) {
-        state.appStatus = reply.status;
-        state.appSignature = statusSignature(reply.status);
-      }
-      state.remoteDraft = Object.assign({}, profile);
-      if (!silent) toast('Профиль SSH сохранён', 'success');
-      return profile;
-    } catch (err) {
-      showFormError('remoteProfileError', err && err.message ? err.message : 'Не удалось сохранить профиль SSH.');
-      return null;
-    }
-  }
-
   async function runBridgeAction(command, payload, { success = '', force = true } = {}) {
     let reply = null;
     try {
@@ -7053,66 +6686,6 @@ hermes config set model.base_url ""</pre>`;
     }
     if (force) await refreshAppStatus({ force: true });
     return reply;
-  }
-
-  async function setModeFromUI(mode) {
-    if (mode !== 'local' && mode !== 'remote') return;
-    if (appMode() === mode) return;
-    try {
-      await bridgeCall('mode.set', { mode });
-      toast(mode === 'remote' ? 'Режим: удалённый (SSH)' : 'Режим: локальный', 'info');
-    } catch (err) {
-      toast(err && err.message ? err.message : 'Не удалось переключить режим', 'error');
-    }
-    await refreshAppStatus({ force: true });
-  }
-
-  async function connectRemoteFromUI() {
-    if (state.view === 'settings' && state.remoteDraft) {
-      const profile = await persistRemoteProfile({ silent: true });
-      if (!profile) return;
-    }
-    try {
-      if (appMode() !== 'remote') await bridgeCall('mode.set', { mode: 'remote' });
-      else await bridgeCall('remote.connect');
-      toast('Подключаемся к удалённому серверу…', 'info');
-    } catch (err) {
-      toast(err && err.message ? err.message : 'Не удалось подключиться', 'error');
-    }
-    await refreshAppStatus({ force: true });
-  }
-
-  async function checkRemoteFromUI() {
-    const profile = await persistRemoteProfile({ silent: true });
-    if (!profile) return;
-    try {
-      await bridgeCall('remote.check');
-    } catch (err) {
-      toast(err && err.message ? err.message : 'Проверка не удалась', 'error');
-    }
-    await refreshAppStatus({ force: true });
-  }
-
-  function switchRemoteProfileMode(mode) {
-    if (mode !== 'sshConfigAlias' && mode !== 'manual') return;
-    const draft = readRemoteDraftFromForm();
-    draft.mode = mode;
-    state.remoteDraft = draft;
-    renderSettings();
-  }
-
-  function confirmStopRemote() {
-    openConfirm({
-      title: 'Остановить удалённый сервер?',
-      bodyHtml: '<p>Будет остановлен только процесс <code>byokdock</code>, запущенный этим приложением на удалённом устройстве (по сохранённому PID). Чужой или переиспользованный сервер не останавливается.</p>',
-      confirmLabel: 'Остановить',
-      danger: true,
-      onConfirm: async () => {
-        await bridgeCall('remote.stop');
-        toast('Команда остановки отправлена', 'info');
-        await refreshAppStatus({ force: true });
-      },
-    });
   }
 
   function confirmEnableLan() {
@@ -7153,8 +6726,8 @@ hermes config set model.base_url ""</pre>`;
 
   async function forgetPassword(kind) {
     try {
-      await bridgeCall('password.forget', { kind });
-      toast(kind === 'remote' ? 'Пароль удалённого vault удалён из Keychain и памяти' : 'Пароль хранилища удалён из Keychain и памяти', 'success');
+      await bridgeCall('password.forget', { kind: 'local' });
+      toast('Пароль хранилища удалён из Keychain и памяти', 'success');
     } catch (err) {
       toast(err && err.message ? err.message : 'Не удалось удалить пароль', 'error');
     }
@@ -7203,28 +6776,12 @@ hermes config set model.base_url ""</pre>`;
       removeAnalyticsLimit(actionEl.dataset.keyId || '');
     } else if (action === 'analytics-subject-limit-remove') {
       removeAnalyticsSubjectLimit(actionEl.dataset.keyId || '', actionEl.dataset.subjectKind || '', actionEl.dataset.subjectId || '');
-    } else if (action === 'mode-set') {
-      setModeFromUI(actionEl.dataset.mode);
     } else if (action === 'server-start' || action === 'server-retry') {
       runBridgeAction('server.start', {});
     } else if (action === 'server-stop') {
       runBridgeAction('server.stop', {});
     } else if (action === 'server-restart') {
       runBridgeAction('server.restart', {});
-    } else if (action === 'remote-connect') {
-      connectRemoteFromUI();
-    } else if (action === 'remote-disconnect') {
-      runBridgeAction('remote.disconnect', {}, { success: 'Туннель отключён' });
-    } else if (action === 'remote-restart') {
-      runBridgeAction('remote.restart', {});
-    } else if (action === 'remote-check') {
-      checkRemoteFromUI();
-    } else if (action === 'remote-save') {
-      persistRemoteProfile();
-    } else if (action === 'remote-profile-mode') {
-      switchRemoteProfileMode(actionEl.dataset.mode);
-    } else if (action === 'remote-stop') {
-      confirmStopRemote();
     } else if (action === 'lan-enable') {
       confirmEnableLan();
     } else if (action === 'lan-disable') {
@@ -7317,36 +6874,16 @@ hermes config set model.base_url ""</pre>`;
         });
       }
     } else if (action === 'team-role-set') {
+      const role = actionEl.dataset.role || '';
+      if (role !== 'main' && role !== 'member') return;
       runDeviceCommand('team.role.set', {
         deviceId: actionEl.dataset.deviceId || '',
-        role: actionEl.dataset.role || '',
+        role,
       }, { busyKey: 'team', success: 'Роль изменена' });
     } else if (action === 'team-transfer') {
       confirmTransferOwnership(actionEl.dataset.deviceId || '', actionEl.dataset.name || '');
     } else if (action === 'device-revoke') {
       confirmRevokeDevice(actionEl.dataset.deviceId || '', actionEl.dataset.name || '');
-    } else if (action === 'remote-refresh') {
-      state.deviceBusy.remote = true;
-      if (state.view === 'settings') renderSettings();
-      refreshRemoteDeviceStatus().then(() => {
-        state.deviceBusy.remote = false;
-        if (state.view === 'settings') renderSettings();
-        else if (state.view === 'overview') renderOverview();
-      });
-    } else if (action === 'remote-start' || action === 'remote-stop' || action === 'remote-restart') {
-      const verb = action === 'remote-start' ? 'start' : (action === 'remote-stop' ? 'stop' : 'restart');
-      const labels = { start: 'Сервер на удалённом устройстве запускается', stop: 'Сервер на удалённом устройстве остановлен', restart: 'Сервер на удалённом устройстве перезапущен' };
-      runDeviceCommand(`remote.${verb}`, {}, {
-        busyKey: 'remote',
-        success: (reply) => `${labels[verb]}${reply && reply.server && reply.server.port ? ` · порт ${reply.server.port}` : ''}`,
-      }).then(() => refreshRemoteDeviceStatus().then(() => {
-        if (state.view === 'settings') renderSettings();
-      }));
-    } else if (action === 'remote-open') {
-      runDeviceCommand('remote.open', {}, {
-        busyKey: 'remote',
-        success: (reply) => (reply && reply.opened ? 'Интерфейс удалённого устройства открыт в браузере' : 'Прокси интерфейса готов'),
-      });
     } else if (action === 'vote-request') {
       openVoteScreen({
         keyKind: actionEl.dataset.kind === 'byok' ? 'byok' : 'provider',
@@ -7410,6 +6947,10 @@ hermes config set model.base_url ""</pre>`;
       cloudRevokeSession(actionEl.dataset.sessionId || '');
     } else if (action === 'cloud-sync') {
       cloudSyncNow();
+    } else if (action === 'cloud-gateway-toggle') {
+      cloudSetGateway(actionEl.dataset.enabled === 'true');
+    } else if (action === 'cloud-gateway-refresh') {
+      cloudRefreshGatewayKeys();
     } else if (action === 'cloud-team-invite') {
       cloudCreateTeamInvite(actionEl.dataset.cloudTeamId || '', actionEl.dataset.teamName || '');
     } else if (action === 'cloud-copy-invite') {
@@ -7450,7 +6991,6 @@ hermes config set model.base_url ""</pre>`;
       if (!form || !form.id) return;
       if (form.id === 'keyForm') handleKeySubmit(event);
       else if (form.id === 'vaultForm') handleVaultSubmit(event);
-      else if (form.id === 'remotePasswordForm') handleRemotePasswordSubmit(event);
       else if (form.id === 'portSettingsForm') handlePortSettingsSubmit(event);
       else if (form.id === 'portFixForm') handlePortFixSubmit(event);
       else if (form.id === 'deviceNameForm') handleDeviceNameSubmit(event);
@@ -7556,7 +7096,7 @@ hermes config set model.base_url ""</pre>`;
       }
       if (target.id === 'pairRoleSelect') {
         const draft = pairDraftValue();
-        draft.role = target.value;
+        draft.role = target.value === 'main' ? 'main' : 'member';
         state.pairDraft = draft;
         return;
       }
@@ -7573,28 +7113,12 @@ hermes config set model.base_url ""</pre>`;
         refreshHermesPreview();
       } else if (target.id === 'firstRunHints') {
         storageSet(LS_FIRST_RUN, target.checked ? '1' : '0');
-      } else if (target.id === 'remoteSavePasswordSetting') {
-        bridgeCall('settings.set', { remoteSavePassword: Boolean(target.checked) }).then((reply) => {
-          if (reply.settings) state.appSettings = reply.settings;
-          if (reply.status) {
-            state.appStatus = reply.status;
-            state.appSignature = statusSignature(reply.status);
-          }
-          toast('Настройка Keychain сохранена', 'success');
-        }).catch((err) => {
-          toast(err && err.message ? err.message : 'Не удалось сохранить настройку', 'error');
-        });
       }
     });
 
     document.addEventListener('input', (event) => {
       const target = event.target;
       if (!target) return;
-      if (target.dataset && target.dataset.remoteField) {
-        if (!state.remoteDraft) state.remoteDraft = {};
-        state.remoteDraft[target.dataset.remoteField] = target.value;
-        return;
-      }
       if (target.id === 'deviceNameInput') {
         state.deviceNameDraft = target.value;
         return;

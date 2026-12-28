@@ -5,8 +5,8 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$ROOT/macos/build/BYOK Dock.app}"
-EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.20.2}"
-EXPECTED_BUILD="${BYOKDOCK_BUILD:-23}"
+EXPECTED_VERSION="${BYOKDOCK_VERSION:-0.21.0}"
+EXPECTED_BUILD="${BYOKDOCK_BUILD:-24}"
 EXPECTED_BUNDLE_ID="ru.byokdock.app"
 EXPECTED_DISPLAY_NAME="BYOK Dock"
 EXPECTED_NODE_VERSION="v${BYOKDOCK_NODE_VERSION:-26.13.0}"
@@ -132,6 +132,11 @@ for rel in \
   "app/src/usage-report.mjs" \
   "app/src/accounts.mjs" \
   "app/src/public-analytics.mjs" \
+  "app/src/cloud-client.mjs" \
+  "app/src/analytics-sync.mjs" \
+  "app/src/cloud-teams.mjs" \
+  "app/src/cloud-personal.mjs" \
+  "app/src/cloud-gateway-agent.mjs" \
   "app/src/relay-ws.mjs" \
   "app/src/relay.mjs" \
   "app/src/relay-config.mjs" \

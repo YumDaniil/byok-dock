@@ -2372,22 +2372,11 @@ html[data-app="1"] .sidebar {
   margin-top: 12px;
 }
 
-.remote-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.remote-grid .field-block {
-  margin-bottom: 0;
-}
-
-.remote-checks {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
+.cloud-gateway-note {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text);
 }
 
 .log-box {
@@ -2460,10 +2449,6 @@ html[data-app="1"] .sidebar {
 @media (max-width: 940px) {
   html[data-app="1"] .main {
     padding-top: calc(22px + var(--app-top-safe));
-  }
-
-  .remote-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -4710,7 +4695,7 @@ label, .field > span, .field-block label {
 .hotkey-hint code { font-size: 10.5px; }
 
 
-/* v0.20.2: облачный аккаунт и синхронизация */
+/* v0.21.0: облачный аккаунт и синхронизация */
 .cloud-recovery-card { border-color: rgba(215, 255, 115, .35); margin-bottom: 16px; }
 .cloud-recovery-codes {
   margin: 12px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px;
@@ -4730,12 +4715,12 @@ label, .field > span, .field-block label {
 .cloud-info-list strong { color: var(--text); }
 @media (max-width: 760px) { .cloud-sync-summary { grid-template-columns: minmax(0, 1fr); } }
 
-/* v0.20.2: облачная аналитика */
+/* v0.21.0: облачная аналитика */
 .analytics-cloud-card { border-color: rgba(215, 255, 115, .22); }
 .analytics-cloud-card .card-head { align-items: flex-start; }
 .analytics-cloud-card .cloud-sync-summary { margin: 12px 0; }
 
-/* v0.20.2: логотип сайта в интерфейсе: без рамки и подложки, знак рисует само SVG */
+/* v0.21.0: логотип сайта в интерфейсе: без рамки и подложки, знак рисует само SVG */
 .brand-mark {
   background: transparent;
   border: 0;
@@ -4746,7 +4731,7 @@ label, .field > span, .field-block label {
 }
 .brand-mark svg { width: 100%; height: 100%; display: block; }
 
-/* v0.20.2: облачные команды, приглашения и покрытие синхронизации */
+/* v0.21.0: облачные команды, приглашения и покрытие синхронизации */
 .cloud-teams-card .form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 .cloud-teams-card .form + .field-hint { margin-top: 8px; }
 .cloud-invite-card { border-color: rgba(215, 255, 115, .35); margin-bottom: 16px; }
@@ -4759,3 +4744,6 @@ label, .field > span, .field-block label {
 .cloud-not-synced { margin-top: 12px; }
 .cloud-not-synced .callout { margin: 0; }
 @media (max-width: 760px) { .cloud-sync-coverage { padding-left: 16px; } }
+.cloud-gateway-card { border-color: rgba(215, 255, 115, .22); }
+.cloud-gateway-card .card-head { align-items: flex-start; }
+.cloud-gateway-card .cloud-sync-summary { margin: 12px 0; }

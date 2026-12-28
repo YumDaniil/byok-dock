@@ -31,7 +31,7 @@ async function initHome(home, password) {
   fs.mkdirSync(home, { recursive: true });
   const hubKey = authMod.generateHubKey();
   const config = {
-    version: '0.20.2',
+    version: '0.21.0',
     createdAt: new Date().toISOString(),
     ...authMod.createHubKeyRecord(hubKey),
     modelDisplayMode: 'plain',
@@ -76,18 +76,18 @@ test('windows bridge: запуск встроенного Node-сервера, A
     // Верный пароль → сервер работает, пароль сохранён в (тестовом) хранилище.
     const started = await bridge.handle({ command: 'password.submit', kind: 'local', password });
     assert.equal(started.server.state, 'running', JSON.stringify(started));
-    assert.equal(started.app.version, '0.20.2');
-    assert.equal(started.app.build, '23');
+    assert.equal(started.app.version, '0.21.0');
+    assert.equal(started.app.build, '24');
     assert.equal(started.server.activePort, port);
     assert.equal(credentials.read(), password);
 
     const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
-    assert.deepEqual(health, { ok: true, version: '0.20.2' });
+    assert.deepEqual(health, { ok: true, version: '0.21.0' });
 
     const settings = await bridge.handle({ command: 'settings.get' });
     assert.equal(settings.ok, true);
-    assert.equal(settings.settings.version, '0.20.2');
-    assert.equal(settings.settings.bundleVersion, '23');
+    assert.equal(settings.settings.version, '0.21.0');
+    assert.equal(settings.settings.bundleVersion, '24');
     assert.equal(settings.settings.mode, 'local');
     assert.equal(settings.settings.keychainSaved, true);
 
@@ -96,7 +96,7 @@ test('windows bridge: запуск встроенного Node-сервера, A
     });
     assert.equal(summary.ok, true);
     assert.equal(summary.status, 200);
-    assert.match(summary.body, /"version":"0.20.2"/);
+    assert.match(summary.body, /"version":"0.21.0"/);
     const denied = await bridge.handle({ command: 'api.request', path: '/api/../secret', method: 'GET' });
     assert.equal(denied.ok, false);
 

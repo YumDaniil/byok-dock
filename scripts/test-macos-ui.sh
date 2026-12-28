@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.20.2:
+# Self-тесты оболочки v0.21.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,7 +34,7 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.20.2 (локальный UI + мост + интеграции + устройства + аналитика + команды)"
+echo "Структурные проверки оболочки v0.21.0 (локальный UI + мост + интеграции + устройства + аналитика + команды)"
 
 # --- Файлы оболочки ---
 for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
@@ -150,11 +150,18 @@ contains "AppDelegate: завершение deviceAgent" "$SRC_DIR/AppDelegate.s
 not_contains "мост устройств не добавлен в браузерный UI как нативный API" 'window\.webkit\.messageHandlers\.byokdock.*deviceCommand'
 contains "ui.js: раздел «Устройства и команда»" "$UIJS" 'function deviceSectionHtml'
 contains "ui.js: предупреждение LAN-only" "$UIJS" 'Только локальная сеть.'
-contains "ui.js: «Открыть интерфейс»" "$UIJS" 'data-action="remote-open"'
+not_contains_file "ui.js: нет кнопки удалённого интерфейса" "$UIJS" 'data-action="remote-open"'
 contains "ui.js: bridgeCall device.status" "$UIJS" "bridgeCall('device.status'"
 contains "ui.js: bridgeCall device.discover" "$UIJS" "bridgeCall('device.discover'"
 contains "ui.js: bridgeCall device.pair" "$UIJS" "bridgeCall('device.pair'"
-contains "ui.js: bridgeCall remote через verb" "$UIJS" '`remote.${verb}`'
+not_contains_file "ui.js: нет удалённых команд remote.*" "$UIJS" '`remote.${verb}`'
+not_contains_file "ui.js: нет переключателя data-mode=remote" "$UIJS" 'data-mode="remote"'
+not_contains_file "ui.js: нет option value=remote" "$UIJS" 'option value="remote"'
+not_contains_file "ui.js: нет «Удалённый (SSH)»" "$UIJS" 'Удалённый (SSH)'
+not_contains_file "ui.js: нет «Удалённое устройство»" "$UIJS" 'Удалённое устройство'
+not_contains_file "ui.js: нет карточки удалённого сервера" "$UIJS" 'function deviceRemoteServerCardHtml'
+contains "ui.js: миграция remote в local" "$UIJS" "bridgeCall('mode.set', { mode: 'local' })"
+contains "ui.js: заметка облачного шлюза" "$UIJS" 'Устройство должно быть включено и подключено к интернету'
 contains "ui.css: .device-section" "$UICSS" '.device-section {'
 contains "ui.css: .pair-code" "$UICSS" '.pair-code {'
 # v0.9.0: BYOK-ключи, голосование, синхронизация vault
@@ -171,7 +178,7 @@ contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
 contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
 not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
 contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
-contains "index.html: версия 0.20.2" "$UI_DIR/index.html" 'v0.20.2'
+contains "index.html: версия 0.21.0" "$UI_DIR/index.html" 'v0.21.0'
 contains "ui.css: .vote-overlay" "$UICSS" '.vote-overlay {'
 contains "ui.css: .vote-panel" "$UICSS" '.vote-panel {'
 contains "ui.css: .vote-actions" "$UICSS" '.vote-actions {'
@@ -293,14 +300,14 @@ contains "ui.js: офлайн-карточка сервера" "$UIJS" 'function
 contains "ui.js: «Сервер остановлен»" "$UIJS" 'Сервер остановлен'
 contains "ui.js: карточка byok-ключа" "$UIJS" 'Введите byok-ключ'
 contains "ui.js: пароль локального vault" "$UIJS" 'function localPasswordBodyHtml'
-contains "ui.js: пароль удалённого vault" "$UIJS" 'function remotePasswordBodyHtml'
+not_contains_file "ui.js: нет пароля удалённого vault" "$UIJS" 'function remotePasswordBodyHtml'
 contains "ui.js: password.submit через мост" "$UIJS" "bridgeCall('password.submit'"
 contains "ui.js: настройки через мост" "$UIJS" "bridgeCall('settings.get')"
 contains "ui.js: settings.set через мост" "$UIJS" "bridgeCall('settings.set'"
 contains "ui.js: mode.set через мост" "$UIJS" "bridgeCall('mode.set'"
 contains "ui.js: LAN предупреждение" "$UIJS" 'Трафик не шифруется'
-contains "ui.js: SSH-профиль" "$UIJS" 'function remoteSettingsCardHtml'
-contains "ui.js: SSH alias/manual" "$UIJS" 'sshConfigAlias'
+not_contains_file "ui.js: нет SSH-профиля" "$UIJS" 'function remoteSettingsCardHtml'
+not_contains_file "ui.js: нет SSH alias/manual" "$UIJS" 'sshConfigAlias'
 contains "ui.js: Keychain секция" "$UIJS" 'function keychainCardHtml'
 contains "ui.js: «О приложении»" "$UIJS" 'function aboutCardHtml'
 contains "ui.js: журнал через log.get" "$UIJS" "bridgeCall('log.get'"
@@ -354,7 +361,7 @@ contains "ui.css: .log-box" "$UICSS" '.log-box {'
 contains "ui.css: reduced-motion" "$UICSS" 'prefers-reduced-motion'
 contains "ui.css: адаптив 940px" "$UICSS" '@media (max-width: 940px)'
 
-# v0.20.2: облачный аккаунт (ник + пароль), устройства, синхронизация
+# v0.21.0: облачный аккаунт (ник + пароль), устройства, синхронизация
 contains "ui.js: loadCloud" "$UIJS" 'function loadCloud'
 contains "ui.js: renderAccount" "$UIJS" 'function renderAccount'
 contains "ui.js: cloudAccountApi" "$UIJS" 'function cloudAccountApi'
@@ -385,9 +392,9 @@ contains "Node: relay-config.mjs" "$ROOT/src/relay-config.mjs" 'export function 
 contains "Node: CLI account" "$ROOT/src/cli.mjs" "command === 'account'"
 contains "Node: CLI relay" "$ROOT/src/cli.mjs" "command === 'relay'"
 not_contains_file "ui.js: пароль не выводится" "$UIJS" 'esc(password)'
-contains "AppBridge: fallback версии 0.20.2" "$SRC_DIR/AppBridge.swift" '"0.20.2"'
+contains "AppBridge: fallback версии 0.21.0" "$SRC_DIR/AppBridge.swift" '"0.21.0"'
 
-# v0.20.2: облачные команды, приглашения и честное покрытие синхронизации
+# v0.21.0: облачные команды, приглашения и честное покрытие синхронизации
 contains "ui.js: облачные команды" "$UIJS" 'function cloudTeamsCardHtml'
 contains "ui.js: приглашение в команду" "$UIJS" 'function cloudInviteHtml'
 contains "ui.js: создание облачной команды" "$UIJS" 'cloudTeamCreateForm'
@@ -454,7 +461,7 @@ contains "Swift: allowlist team.activate" "$SRC_DIR/DeviceAgentController.swift"
 contains "Swift: teamId в парсере" "$SRC_DIR/DeviceAgentController.swift" 'func teamId('
 contains "Swift: имя команды до 40" "$SRC_DIR/DeviceAgentController.swift" 'maxLength: 40, required: false'
 
-# v0.20.2: три типа BYOK-ключей, личный ключ вне команды, группы и лимиты
+# v0.21.0: три типа BYOK-ключей, личный ключ вне команды, группы и лимиты
 contains "Node: personal-keys.mjs" "$ROOT/src/personal-keys.mjs" 'export class PersonalKeyStore'
 contains "Node: personal-outside тип" "$ROOT/src/personal-keys.mjs" "PERSONAL_OUTSIDE_TYPE = 'personal-outside'"
 contains "ui.js: ключ вне команды" "$UIJS" 'function accountPersonalKeyCardHtml'
@@ -502,12 +509,12 @@ contains "build-macos: вызывает refresh-macos-icon-cache.sh" "$ROOT/scri
 contains "verify-macos-bundle: сверяет sha256 AppIcon.icns" "$ROOT/scripts/verify-macos-bundle.sh" 'shasum -a 256'
 
 # --- Версии ---
-check "Info.plist: версия 0.20.2" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.20.2'"
-check "Info.plist: build 23" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '23'"
-check "project.yml: MARKETING_VERSION 0.20.2" bash -c "grep -q 'MARKETING_VERSION: \"0.20.2\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 23" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"23\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.20.2" bash -c "grep -q 'BYOKDOCK_VERSION:-0.20.2' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.20.2" bash -c "grep -q '^VERSION=\"0.20.2\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.21.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.21.0'"
+check "Info.plist: build 24" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '24'"
+check "project.yml: MARKETING_VERSION 0.21.0" bash -c "grep -q 'MARKETING_VERSION: \"0.21.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 24" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"24\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.21.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.21.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.21.0" bash -c "grep -q '^VERSION=\"0.21.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'

@@ -4,10 +4,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CloudStore } from './store.mjs';
 import { CloudError } from './validate.mjs';
+import { createCloudGateway } from './gateway.mjs';
 
-/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.20.2). */
+/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.21.0). */
 
-export const CLOUD_SERVER_VERSION = '0.20.2';
+export const CLOUD_SERVER_VERSION = '0.21.0';
 const MAX_AUTH_BODY = 64 * 1024;
 
 function sendJson(res, status, payload) {
@@ -89,6 +90,7 @@ function makeRateLimiter() {
 
 export function createCloudServer({ dataDir, now = () => Date.now(), log = null } = {}) {
   const store = new CloudStore({ dataDir, now });
+  const gateway = createCloudGateway({ store, now, log });
   const rateLimit = makeRateLimiter();
 
   const server = http.createServer(async (req, res) => {
@@ -100,6 +102,12 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null 
     const reply = (code, payload) => { status = code; sendJson(res, code, payload); };
 
     try {
+      // Облачный шлюз v0.21.0: /v1/models и /v1/chat/completions (Bearer byokdock_...).
+      // Обрабатывается до общей авторизации аккаунта и rate-limit синхронизации.
+      if (gateway.handleHttp(req, res, { pathname, method, url: req.url })) {
+        status = res.statusCode;
+        return;
+      }
       const ip = req.socket.remoteAddress || 'local';
       rateLimit(ip, pathname === '/v1/account/login' || pathname === '/v1/account/register' || pathname === '/v1/account/recover' ? 'auth' : pathname.startsWith('/v1/sync/') ? 'sync' : 'general');
 
@@ -274,7 +282,22 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null 
     }
   });
   server.store = store;
-  server.on('close', () => { try { store.close(); } catch { /* ignore */ } });
+  server.gateway = gateway;
+  server.on('upgrade', (req, socket, head) => {
+    let handled = false;
+    try {
+      handled = gateway.handleUpgrade(req, socket, head);
+    } catch {
+      handled = false;
+    }
+    if (!handled) {
+      try { socket.destroy(); } catch { /* ignore */ }
+    }
+  });
+  server.on('close', () => {
+    try { gateway.close(); } catch { /* ignore */ }
+    try { store.close(); } catch { /* ignore */ }
+  });
   return server;
 }
 

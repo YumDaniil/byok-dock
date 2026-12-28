@@ -11,10 +11,10 @@ import {
 import { CloudTeamSync, deriveTeamKey } from './cloud-teams.mjs';
 import { buildPersonalSnapshot, mergePersonalSnapshots, applyPersonalSnapshot } from './cloud-personal.mjs';
 
-/** Облачный клиент BYOK Dock (v0.20.2): аккаунт, устройства и зашифрованная синхронизация. */
+/** Облачный клиент BYOK Dock (v0.21.0): аккаунт, устройства и зашифрованная синхронизация. */
 
 export const DEFAULT_CLOUD_URL = 'https://176.12.70.129.sslip.io';
-export const CLOUD_CLIENT_VERSION = '0.20.2';
+export const CLOUD_CLIENT_VERSION = '0.21.0';
 const CLOUD_FILE = 'cloud.json';
 const REQUEST_TIMEOUT_MS = 15_000;
 const PREFS_KEYS = ['theme', 'accent', 'zoom'];
@@ -141,6 +141,7 @@ function defaultConfig(serverUrl) {
     lastError: null,
     preferences: null,
     analytics: null,
+    gatewayEnabled: false,
   };
 }
 
@@ -249,7 +250,14 @@ export class CloudClient {
         preferencesUpdatedAt: this.config.preferences && this.config.preferences.updatedAt ? this.config.preferences.updatedAt : null,
       },
       preferences: this.config.preferences || null,
+      gatewayEnabled: Boolean(this.config.gatewayEnabled),
     };
+  }
+
+  setGatewayEnabled(enabled) {
+    this.config.gatewayEnabled = Boolean(enabled);
+    this._save();
+    return this.status();
   }
 
   setServerUrl(raw) {
