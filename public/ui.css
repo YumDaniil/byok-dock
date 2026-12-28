@@ -4710,7 +4710,7 @@ label, .field > span, .field-block label {
 .hotkey-hint code { font-size: 10.5px; }
 
 
-/* v0.19.0: облачный аккаунт и синхронизация */
+/* v0.20.0: облачный аккаунт и синхронизация */
 .cloud-recovery-card { border-color: rgba(215, 255, 115, .35); margin-bottom: 16px; }
 .cloud-recovery-codes {
   margin: 12px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px;
@@ -4730,7 +4730,21 @@ label, .field > span, .field-block label {
 .cloud-info-list strong { color: var(--text); }
 @media (max-width: 760px) { .cloud-sync-summary { grid-template-columns: minmax(0, 1fr); } }
 
-/* v0.19.0: облачная аналитика */
+/* v0.20.0: облачная аналитика */
 .analytics-cloud-card { border-color: rgba(215, 255, 115, .22); }
 .analytics-cloud-card .card-head { align-items: flex-start; }
 .analytics-cloud-card .cloud-sync-summary { margin: 12px 0; }
+
+/* v0.20.0: облачные команды, приглашения и покрытие синхронизации */
+.cloud-teams-card .form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.cloud-teams-card .form + .field-hint { margin-top: 8px; }
+.cloud-invite-card { border-color: rgba(215, 255, 115, .35); margin-bottom: 16px; }
+.cloud-invite-code {
+  margin: 12px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel-2); color: var(--text); font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px; line-height: 1.7; letter-spacing: .02em; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;
+}
+.cloud-sync-coverage { margin: 12px 0; }
+.cloud-not-synced { margin-top: 12px; }
+.cloud-not-synced .callout { margin: 0; }
+@media (max-width: 760px) { .cloud-sync-coverage { padding-left: 16px; } }

@@ -32,6 +32,8 @@ import {
 } from './hermes-sync.mjs';
 import { AccountError, AccountStore, SESSION_PREFIX } from './accounts.mjs';
 import { CloudClient, CloudClientError } from './cloud-client.mjs';
+import { CloudTeamsError } from './cloud-teams.mjs';
+import { CloudPersonalError } from './cloud-personal.mjs';
 import { buildPublicAnalytics } from './public-analytics.mjs';
 import { TeamStore } from './team.mjs';
 import {
@@ -639,7 +641,7 @@ export function createDockServer({
       const method = req.method || 'GET';
       const client = getCloudClient();
       const mapCloudError = (err) => {
-        if (err instanceof CloudClientError) {
+        if (err instanceof CloudClientError || err instanceof CloudTeamsError || err instanceof CloudPersonalError) {
           let status = err.status && err.status >= 400 && err.status < 600 ? err.status : 502;
           // 401 от облака (неверный пароль/сессия) не должен разлогинивать локальный ключ хаба.
           if (status === 401) status = 400;
@@ -651,6 +653,44 @@ export function createDockServer({
         if (pathname === '/api/cloud/status') {
           if (method !== 'GET') return methodNotAllowed(res, 'GET');
           sendJson(res, 200, client.status());
+          return;
+        }
+        if (pathname === '/api/cloud/teams') {
+          if (method === 'GET') {
+            sendJson(res, 200, { ok: true, ...(await client.listCloudTeams()) });
+            return;
+          }
+          if (method === 'POST') {
+            const body = await readBodyObject();
+            const result = await client.createCloudTeam({ name: body.name, localTeamId: body.localTeamId || null });
+            sendJson(res, 201, { ok: true, ...result });
+            return;
+          }
+          return methodNotAllowed(res, 'GET, POST');
+        }
+        if (pathname === '/api/cloud/teams/invite') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          const result = await client.inviteTeam(body.cloudTeamId);
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+        if (pathname === '/api/cloud/teams/join') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          const result = await client.joinCloudTeam(body.code);
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+        if (pathname === '/api/cloud/teams/sync') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          sendJson(res, 200, { ok: true, ...(await client.syncCloudTeams()) });
+          return;
+        }
+        if (pathname === '/api/cloud/teams/leave') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          sendJson(res, 200, { ok: true, ...(await client.leaveCloudTeam({ cloudTeamId: body.cloudTeamId || null, localTeamId: body.localTeamId || null })) });
           return;
         }
         if (pathname === '/api/cloud/analytics') {

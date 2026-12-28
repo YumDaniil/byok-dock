@@ -8,11 +8,13 @@ import {
   buildLocalAnalyticsSnapshot, mergeAnalyticsDevices, aggregateAnalyticsDevices,
   ANALYTICS_SYNC_SCHEMA, emptyAnalyticsDevices,
 } from './analytics-sync.mjs';
+import { CloudTeamSync, deriveTeamKey } from './cloud-teams.mjs';
+import { buildPersonalSnapshot, mergePersonalSnapshots, applyPersonalSnapshot } from './cloud-personal.mjs';
 
-/** Облачный клиент BYOK Dock (v0.19.0): аккаунт, устройства и зашифрованная синхронизация. */
+/** Облачный клиент BYOK Dock (v0.20.0): аккаунт, устройства и зашифрованная синхронизация. */
 
 export const DEFAULT_CLOUD_URL = 'https://176.12.70.129.sslip.io';
-export const CLOUD_CLIENT_VERSION = '0.19.0';
+export const CLOUD_CLIENT_VERSION = '0.20.0';
 const CLOUD_FILE = 'cloud.json';
 const REQUEST_TIMEOUT_MS = 15_000;
 const PREFS_KEYS = ['theme', 'accent', 'zoom'];
@@ -150,6 +152,7 @@ export class CloudClient {
     this.fetchImpl = fetchImpl;
     this.file = path.join(home, CLOUD_FILE);
     this.teamStore = new TeamStore({ home, now });
+    this._cloudTeamSync = null;
     this._syncPromise = null;
     let parsed = null;
     try { parsed = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* новый файл */ }
@@ -165,6 +168,13 @@ export class CloudClient {
 
   _save() {
     writeJsonAtomic(this.file, this.config);
+  }
+
+  _teams() {
+    if (!this._cloudTeamSync) {
+      this._cloudTeamSync = new CloudTeamSync({ client: this, home: this.home, teamStore: this.teamStore, now: this.now });
+    }
+    return this._cloudTeamSync;
   }
 
   _device() {
@@ -341,7 +351,8 @@ export class CloudClient {
       const deviceId = this._device().deviceId;
       const localSnapshot = buildLocalAnalyticsSnapshot({ home: this.home, deviceId, now: this.now });
       const localDevices = mergeAnalyticsDevices({}, localSnapshot, { deviceId, now: this.now }).devices;
-      const bundle = this._buildBundle({ analyticsDevices: localDevices });
+      const personal = buildPersonalSnapshot({ home: this.home, now: this.now, deviceId });
+      const bundle = this._buildBundle({ analyticsDevices: localDevices, personal });
       if (localSnapshot && localSnapshot.totals && localSnapshot.totals.requests > 0) {
         this.config.analytics = { schemaVersion: ANALYTICS_SYNC_SCHEMA, devices: localDevices };
       }
@@ -455,7 +466,7 @@ export class CloudClient {
     return this.status();
   }
 
-  _buildBundle({ preferences = this.config.preferences, analyticsDevices = null } = {}) {
+  _buildBundle({ preferences = this.config.preferences, analyticsDevices = null, personal = null } = {}) {
     const prefs = preferences && typeof preferences === 'object' ? preferences : null;
     const devices = analyticsDevices && typeof analyticsDevices === 'object' && !Array.isArray(analyticsDevices)
       ? analyticsDevices
@@ -466,6 +477,7 @@ export class CloudClient {
       updatedAt: new Date(this.now()).toISOString(),
       preferences: prefs ? { theme: prefs.theme || null, accent: prefs.accent || null, zoom: typeof prefs.zoom === 'number' ? prefs.zoom : null, updatedAt: prefs.updatedAt || null } : null,
       analytics: { schemaVersion: ANALYTICS_SYNC_SCHEMA, devices },
+      personal: personal && typeof personal === 'object' && !Array.isArray(personal) ? personal : null,
     };
   }
 
@@ -482,8 +494,26 @@ export class CloudClient {
 
   syncNow() {
     if (this._syncPromise) return this._syncPromise;
-    this._syncPromise = this._doSync().finally(() => { this._syncPromise = null; });
+    this._syncPromise = (async () => {
+      const status = await this._doSync();
+      await this._syncTeamsQuiet();
+      return status;
+    })().finally(() => { this._syncPromise = null; });
     return this._syncPromise;
+  }
+
+  async _syncTeamsQuiet() {
+    if (!this.config.token || !this.config.syncKey) return;
+    try {
+      const result = await this._teams().syncAll();
+      const failed = (result.results || []).filter((item) => item && item.ok === false);
+      this.config.lastTeamsSyncAt = new Date(this.now()).toISOString();
+      this.config.lastTeamsError = failed.length ? (failed[0].error || 'Не удалось синхронизировать облачную команду') : null;
+    } catch (err) {
+      this.config.lastTeamsSyncAt = new Date(this.now()).toISOString();
+      this.config.lastTeamsError = err && err.message ? err.message : 'Не удалось синхронизировать облачные команды';
+    }
+    this._save();
   }
 
   async _doSync() {
@@ -515,12 +545,25 @@ export class CloudClient {
         const mergedAnalytics = mergeAnalyticsDevices(remoteAnalyticsDevices, localSnapshot, { deviceId, now: this.now });
         this.config.analytics = { schemaVersion: ANALYTICS_SYNC_SCHEMA, devices: mergedAnalytics.devices };
 
+        const localPersonal = buildPersonalSnapshot({ home: this.home, now: this.now, deviceId });
+        const remotePersonal = remoteBundle && remoteBundle.personal && typeof remoteBundle.personal === 'object' ? remoteBundle.personal : null;
+        const mergedPersonal = mergePersonalSnapshots(remotePersonal, localPersonal, { now: this.now, deviceId });
+        if (mergedPersonal.changedLocal) {
+          try {
+            applyPersonalSnapshot(mergedPersonal.snapshot, { home: this.home, now: this.now });
+          } catch (err) {
+            this.config.lastPersonalApplyError = err && err.message ? err.message : 'Не удалось применить персональные данные из облака';
+          }
+        }
+        const personalChanged = Boolean(mergedPersonal.changed);
+
         const hasLocalAnalytics = mergedAnalytics.localHasData;
-        const needsPush = prefsChanged || mergedAnalytics.changed || (!remote && hasLocalAnalytics);
+        const needsPush = prefsChanged || mergedAnalytics.changed || personalChanged || (!remote && hasLocalAnalytics);
         if (needsPush) {
           const bundle = this._buildBundle({
             preferences: chosen || this.config.preferences,
             analyticsDevices: mergedAnalytics.devices,
+            personal: mergedPersonal.snapshot,
           });
           const encrypted = encryptBundle(bundle, key);
           try {
@@ -547,6 +590,79 @@ export class CloudClient {
       this._save();
       throw err;
     }
+  }
+
+  async listCloudTeams() {
+    if (!this.config.token || !this.config.account) return { loggedIn: false, teams: [] };
+    const result = await this._teams().listCloudTeams();
+    const teams = (Array.isArray(result.teams) ? result.teams : []).map((team) => {
+      const mapping = team && team.id ? this._teams().getMapping(team.id) : null;
+      return {
+        ...team,
+        localTeamId: mapping && mapping.localTeamId ? mapping.localTeamId : (team.localTeamId || null),
+        lastSyncAt: mapping && mapping.lastSyncAt ? mapping.lastSyncAt : null,
+        lastError: mapping && mapping.lastError ? mapping.lastError : null,
+      };
+    });
+    return { loggedIn: true, teams };
+  }
+
+  async createCloudTeam({ name = 'Команда', localTeamId = null } = {}) {
+    if (!this.config.token || !this.config.account) throw new CloudClientError('Сначала войдите в облачный аккаунт', 'AUTH_REQUIRED', 401);
+    const created = await this._teams().createCloudTeam({ name, localTeamId: localTeamId || null });
+    let sync = null;
+    try {
+      if (created.mapping && created.mapping.localTeamId) sync = await this._teams().syncTeam({ cloudTeamId: created.team.id });
+    } catch (err) {
+      sync = { ok: false, error: err && err.message ? err.message : 'Не удалось синхронизировать команду' };
+    }
+    return { ...created, sync };
+  }
+
+  async inviteTeam(cloudTeamId) {
+    if (!this.config.token || !this.config.account) throw new CloudClientError('Сначала войдите в облачный аккаунт', 'AUTH_REQUIRED', 401);
+    if (!cloudTeamId) throw new CloudClientError('Не указана облачная команда', 'TEAM_ID_REQUIRED', 400);
+    const result = await this._teams().invite({ cloudTeamId });
+    if (!this.config.syncKey) throw new CloudClientError('Нет ключа синхронизации: войдите в аккаунт заново', 'SYNC_KEY_MISSING', 401);
+    // К серверному одноразовому коду добавлен ключ команды: участник другого
+    // аккаунта сможет расшифровать командный пакет.
+    const teamKey = deriveTeamKey(this.config.syncKey, cloudTeamId).toString('base64');
+    return { ...result, code: `${result.code}.${teamKey}` };
+  }
+
+  async joinCloudTeam(code) {
+    if (!this.config.token || !this.config.account) throw new CloudClientError('Сначала войдите в облачный аккаунт', 'AUTH_REQUIRED', 401);
+    let raw = String(code || '').trim();
+    let teamKey = null;
+    const dot = raw.indexOf('.');
+    if (dot > 0) {
+      teamKey = raw.slice(dot + 1);
+      raw = raw.slice(0, dot);
+    }
+    let localTeamId = null;
+    try {
+      const active = this._teams().teamStore.getActiveId();
+      if (active && !this._teams().getMappingByLocal(active)) localTeamId = active;
+    } catch { /* привязка к активной команде необязательна */ }
+    const joined = await this._teams().joinCloudTeam({ code: raw, localTeamId, teamKey });
+    let sync = null;
+    try {
+      if (joined.mapping && joined.mapping.localTeamId) sync = await this._teams().syncTeam({ cloudTeamId: joined.team.id, teamKey });
+    } catch (err) {
+      sync = { ok: false, error: err && err.message ? err.message : 'Не удалось синхронизировать команду' };
+    }
+    return { ...joined, sync };
+  }
+
+  async syncCloudTeams() {
+    if (!this.config.token || !this.config.account) return { loggedIn: false, results: [] };
+    const result = await this._teams().syncAll();
+    return { loggedIn: true, ...result };
+  }
+
+  async leaveCloudTeam({ cloudTeamId = null, localTeamId = null } = {}) {
+    if (!this.config.token || !this.config.account) throw new CloudClientError('Сначала войдите в облачный аккаунт', 'AUTH_REQUIRED', 401);
+    return this._teams().leaveCloudTeam({ cloudTeamId, localTeamId });
   }
 
   /** Отчёт по синхронизированной облачной аналитике (все устройства аккаунта). */

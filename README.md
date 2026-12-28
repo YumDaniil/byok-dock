@@ -25,7 +25,7 @@ Linux-версия и самостоятельная веб-версия; Window
 Управлять провайдерами, моделями, Hermes, аккаунтом и 18 интеграциями можно из
 локального веб-интерфейса на `http://127.0.0.1:8787/`.
 
-- Версия: **0.19.0** (macOS, Windows, Linux, веб-версия и встроенный сервер)
+- Версия: **0.20.0** (macOS, Windows, Linux, веб-версия и встроенный сервер)
 - Node.js: **22+**, ESM, **без сторонних runtime-зависимостей**
 - Лицензия: **MIT**
 - Сервер слушает **только `127.0.0.1`** (LAN-доступ — только явным флагом `--lan`)
@@ -94,7 +94,7 @@ byokdock provider list
 
 ```bash
 byokdock serve
-# BYOK Dock 0.19.0 слушает http://127.0.0.1:8787
+# BYOK Dock 0.20.0 слушает http://127.0.0.1:8787
 ```
 
 Другой порт: `byokdock serve --port 9000`. По умолчанию сервер слушает
@@ -109,7 +109,7 @@ byokdock serve
 
 ```bash
 curl http://127.0.0.1:8787/health
-# {"ok":true,"version":"0.19.0"}
+# {"ok":true,"version":"0.20.0"}
 
 export BYOKDOCK_KEY='byokdock_ВАШ_КЛЮЧ'   # ключ, показанный при init
 
@@ -834,12 +834,13 @@ macOS-приложение проверяется отдельно, без за�
 ролей/прав/владельца/ключей/голосования/синхронизации через реальный
 Node-runtime на временном HOME, структурные 30) и
 `bash scripts/verify-macos-bundle.sh "/Applications/BYOK Dock.app"`.
-Версия macOS-приложения — `0.19.0` (build 20); серверная часть — `0.19.0`
+Версия macOS-приложения — `0.20.0` (build 21); серверная часть — `0.20.0`
 (`package.json` и `src/config.mjs`). Node-тесты включают облачный сервер,
-клиент и API (`test/v018-cloud*.test.mjs`), всего 177 тестов (проверяется
+клиент и API (`test/v018-cloud*.test.mjs`, `test/v019-analytics-sync.test.mjs`,
+`test/v020-cloud*.test.mjs`), всего 188 тестов (проверяется
 `npm test`), плюс `bash scripts/test-macos-devices.sh` (`DeviceSelfTest` и
 `TeamSelfTest` на временном HOME) и 7 тестов Electron-оболочки в
-`windows/tests/`. Windows, Linux и веб-версия 0.18.0 собираются в GitHub
+`windows/tests/`. Windows, Linux и веб-версия 0.20.0 собираются в GitHub
 Actions; мобильный пульт не реализован.
 
 ## Облачные аккаунты и синхронизация (v0.18.0)

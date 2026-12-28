@@ -327,7 +327,7 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
-    /* v0.19.0: облачный аккаунт и синхронизация через VPS */
+    /* v0.20.0: облачный аккаунт и синхронизация через VPS */
     cloudStatus: null,
     cloudSessions: [],
     cloudError: null,
@@ -338,6 +338,10 @@
     cloudAnalytics: null,
     cloudAnalyticsError: null,
     cloudAnalyticsLoading: false,
+    /* v0.20.0: облачные команды, приглашения и покрытие синхронизации */
+    cloudTeams: [],
+    cloudTeamsError: null,
+    cloudInvite: null,
     /* v0.12.0: коллекция команд и одна связка */
     selectedGroupId: null,
     navGroupCollapsed: null,
@@ -585,7 +589,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.19.0';
+    return '0.20.0';
   }
 
   function activePortNumber() {
@@ -1111,7 +1115,10 @@
     if (!Object.prototype.hasOwnProperty.call(VIEW_META, view)) view = 'overview';
     state.view = view;
     if (view !== 'integrations') state.hubKeyRevealed = false;
-    if (view !== 'account') state.cloudRecoveryCodes = [];
+    if (view !== 'account') {
+      state.cloudRecoveryCodes = [];
+      state.cloudInvite = null;
+    }
     if (view !== 'settings') {
       state.remoteDraft = null;
       state.logsKind = null;
@@ -1148,7 +1155,7 @@
     loadView(view);
   }
 
-  /* v0.19.0: горячие клавиши — разделы, настройки и масштаб */
+  /* v0.20.0: горячие клавиши — разделы, настройки и масштаб */
   const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
   const UI_ZOOM_MIN = 0.8;
   const UI_ZOOM_MAX = 1.6;
@@ -1323,6 +1330,8 @@
       }
 
       if (view === 'account') {
+        if (isApp) await refreshDeviceStatus();
+        if (token !== state.loadToken || state.view !== view) return;
         await loadCloud(token, view, silent);
         return;
       }
@@ -1602,7 +1611,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.19.0 · токены</p>
+        <p class="eyebrow">v0.20.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2225,7 +2234,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.19.0: облачный аккаунт и синхронизация через VPS                */
+  /* v0.20.0: облачный аккаунт и синхронизация через VPS                */
   /* ------------------------------------------------------------------ */
 
   const CLOUD_PREF_KEYS = ['theme', 'accent', 'zoom'];
@@ -2302,6 +2311,8 @@
           cloudApplyStatus(refreshed);
           if (refreshed.authExpired) {
             state.cloudError = refreshed.error || 'Сессия истекла — войдите снова.';
+            state.cloudTeams = [];
+            state.cloudInvite = null;
           } else if (refreshed.loggedIn) {
             try {
               const sessions = await cloudAccountApi('/api/cloud/sessions');
@@ -2310,6 +2321,20 @@
               state.cloudSessions = [];
               if (err && err.status === 401) state.cloudError = 'Сессия истекла — войдите снова.';
             }
+            try {
+              const teams = await cloudAccountApi('/api/cloud/teams');
+              if (token !== state.loadToken || state.view !== view) return;
+              state.cloudTeams = teams && Array.isArray(teams.teams) ? teams.teams : [];
+              state.cloudTeamsError = null;
+            } catch (err) {
+              if (token !== state.loadToken || state.view !== view) return;
+              state.cloudTeams = [];
+              state.cloudTeamsError = cloudErrorMessage(err, 'Не удалось загрузить облачные команды.');
+            }
+          } else {
+            state.cloudSessions = [];
+            state.cloudTeams = [];
+            state.cloudInvite = null;
           }
         } catch (err) {
           if (token !== state.loadToken || state.view !== view) return;
@@ -2317,6 +2342,8 @@
         }
       } else {
         state.cloudSessions = [];
+        state.cloudTeams = [];
+        state.cloudInvite = null;
       }
     } catch (err) {
       if (token !== state.loadToken || state.view !== view) return;
@@ -2358,9 +2385,9 @@
     const s = state.cloudStatus || {};
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.19.0 · облачный аккаунт</p>
+        <p class="eyebrow">v0.20.0 · облачный аккаунт</p>
         <h2>Аккаунт</h2>
-        <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, привязанные устройства и зашифрованные настройки. Локальные аккаунты больше не создаются; без входа приложение работает локально.</p>
+        <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, облачные команды, привязанные устройства и зашифрованные настройки. Локальные аккаунты больше не создаются; без входа приложение работает локально.</p>
       </div>
       <div class="section-actions">
         <button class="btn btn-small" type="button" data-action="account-refresh" ${state.cloudBusy ? 'disabled' : ''}>Обновить</button>
@@ -2477,7 +2504,7 @@
         <button class="btn" type="button" data-action="cloud-sync" ${state.cloudBusy ? 'disabled' : ''}>Синхронизировать сейчас</button>
         <button class="btn btn-ghost" type="button" data-action="account-logout" ${state.cloudBusy ? 'disabled' : ''}>Выйти из аккаунта</button>
       </div>
-      <p class="field-hint">Синхронизируются настройки оформления (тема, акцент, масштаб), аккаунт и привязанные устройства. Пароль, vault и изначальные API-ключи провайдеров на сервер не отправляются — пакет шифруется на устройстве.</p>
+      <p class="field-hint">Синхронизируются настройки оформления, аккаунт и устройства, аналитика, облачные команды и связки, BYOK-метаданные, лимиты, голосования, каталог провайдеров и шаблоны интеграций — подробнее в карточке «Что синхронизируется». Исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы на сервер не отправляются: пакет шифруется на устройстве.</p>
     </div>`;
   }
 
@@ -2540,15 +2567,130 @@
     </div>`;
   }
 
+  const CLOUD_TEAM_ROLE_LABELS = {
+    owner: 'владелец',
+    admin: 'администратор',
+    member: 'участник',
+  };
+
+  function cloudTeamRoleLabel(role) {
+    const key = String(role || '').toLowerCase();
+    return CLOUD_TEAM_ROLE_LABELS[key] || (role ? String(role) : '—');
+  }
+
+  function cloudLocalGroupLabel(group) {
+    if (!group) return '';
+    const isLink = group.kind === 'link' || group.label === 'связка';
+    return `${isLink ? 'Связка' : 'Команда'} «${group.name || 'Без названия'}»`;
+  }
+
+  function cloudLocalTeamLabel(localTeamId) {
+    if (!localTeamId) return '';
+    const found = deviceGroupsList().find((group) => group && group.id === localTeamId);
+    return found ? cloudLocalGroupLabel(found) : '';
+  }
+
+  function cloudInviteHtml() {
+    const invite = state.cloudInvite;
+    if (!invite || !invite.code) return '';
+    const expires = invite.expiresAt ? formatShortDate(invite.expiresAt) : '';
+    const teamName = invite.teamName ? ` для команды «${esc(invite.teamName)}»` : '';
+    return `<div class="card card-pad cloud-invite-card">
+      <div class="card-head"><h3>Приглашение в облачную команду</h3><span class="badge badge--success">код приглашения</span></div>
+      <p class="card-text">Передайте этот код участнику${teamName}: он вводит его в поле «Вступить по коду». ${expires ? `Код действует до ${esc(expires)}. ` : ''}Код используется один раз.</p>
+      <pre class="cloud-invite-code" id="cloudInviteCode">${esc(invite.code)}</pre>
+      <div class="error-actions">
+        <button class="btn btn-primary" type="button" data-action="cloud-copy-invite">Скопировать код</button>
+        <button class="btn btn-ghost" type="button" data-action="cloud-invite-dismiss">Скрыть код</button>
+      </div>
+    </div>`;
+  }
+
+  function cloudTeamsCardHtml() {
+    const teams = Array.isArray(state.cloudTeams) ? state.cloudTeams : [];
+    const groups = deviceGroupsList();
+    const busy = state.cloudBusy ? 'disabled' : '';
+    const localOptions = groups.map((group) => (
+      group && group.id
+        ? `<option value="${esc(group.id)}">${esc(cloudLocalGroupLabel(group))}</option>`
+        : ''
+    )).join('');
+    const rows = teams.map((team) => {
+      const id = team && team.id ? String(team.id) : '';
+      const name = (team && team.name) || 'Облачная команда';
+      const role = String((team && team.role) || '');
+      const isOwner = role.toLowerCase() === 'owner';
+      const localLabel = team && team.localTeamId
+        ? (cloudLocalTeamLabel(team.localTeamId) ? esc(cloudLocalTeamLabel(team.localTeamId)) : `<code>${esc(team.localTeamId)}</code>`)
+        : '—';
+      const syncCell = team && team.lastError
+        ? `<span class="badge">ошибка</span><div class="section-sub">${esc(team.lastError)}</div>`
+        : (team && team.lastSyncAt ? esc(formatShortDate(team.lastSyncAt)) : 'ещё не было');
+      const actionCell = isOwner && id
+        ? `<button class="btn btn-small" type="button" data-action="cloud-team-invite" data-cloud-team-id="${esc(id)}" data-team-name="${esc(name)}" ${busy}>Пригласить</button>`
+        : '<span class="muted">—</span>';
+      return `<tr>
+        <td><strong>${esc(name)}</strong><div class="section-sub"><code>${esc(id)}</code></div></td>
+        <td><span class="badge${isOwner ? ' badge--success' : ''}">${esc(cloudTeamRoleLabel(role))}</span></td>
+        <td>${localLabel}</td>
+        <td>${syncCell}</td>
+        <td>${actionCell}</td>
+      </tr>`;
+    }).join('');
+    return `<div class="card card-pad cloud-teams-card">
+      <div class="card-head"><h3>Облачные команды</h3><span class="badge">${teams.length ? `${teams.length} ${plural(teams.length, 'команда', 'команды', 'команд')}` : 'пока нет'}</span></div>
+      <p class="card-text">Облачная команда связывает локальную команду или связку с облачным аккаунтом: участники, роли и приглашения синхронизируются между вашими устройствами. Исходные API-ключи и vault в облако не отправляются — только метаданные.</p>
+      ${state.cloudTeamsError ? calloutHtml('error', `<strong>Облачные команды:</strong> ${esc(state.cloudTeamsError)}`, 'error') : ''}
+      ${teams.length ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Команда</th><th>Роль</th><th>Локальная команда</th><th>Синхронизация</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>` : '<p class="card-text">Облачных команд пока нет. Создайте облачную команду для локальной команды или связки — или вступите по коду приглашения.</p>'}
+      <form id="cloudTeamCreateForm" class="form" novalidate>
+        <div class="field-block">
+          <label class="field" for="cloudTeamLocal"><span>Локальная команда или связка</span></label>
+          <select id="cloudTeamLocal" class="input" name="localTeamId">
+            <option value="">Без привязки к локальной команде</option>
+            ${localOptions}
+          </select>
+        </div>
+        <div class="field-block">
+          <label class="field" for="cloudTeamName"><span>Название облачной команды</span></label>
+          <input id="cloudTeamName" class="input" type="text" maxlength="40" autocomplete="off" placeholder="1–40 символов">
+        </div>
+        <div class="drawer-actions"><button class="btn btn-primary" type="submit" ${busy}>Создать облачную команду</button></div>
+      </form>
+      <p class="field-hint">Если локальная команда не выбрана, облачная команда создаётся без привязки к устройству. Имя — от 1 до 40 символов; приглашения создаёт владелец команды.</p>
+      <form id="cloudTeamJoinForm" class="form" novalidate>
+        <div class="field-block">
+          <label class="field" for="cloudTeamJoinCode"><span>Код приглашения</span></label>
+          <input id="cloudTeamJoinCode" class="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokinv_...">
+        </div>
+        <div class="drawer-actions">
+          <button class="btn" type="submit" ${busy}>Вступить по коду</button>
+          <button class="btn btn-ghost" type="button" data-action="cloud-sync" ${busy}>Синхронизировать</button>
+        </div>
+      </form>
+    </div>`;
+  }
+
   function cloudInfoCardHtml() {
-    return `<div class="card card-pad">
+    return `<div class="card card-pad cloud-sync-card">
       <div class="card-head"><h3>Что синхронизируется</h3><span class="badge">шифрование на устройстве</span></div>
-      <ul class="cloud-info-list">
-        <li><strong>Настройки оформления:</strong> тема, акцент и масштаб интерфейса.</li>
+      <p class="card-text">В облачный пакет входят только данные для совместной работы. Пакет шифруется на устройстве (AES-256-GCM) ключом, выведенным из пароля и идентификатора аккаунта; сервер видит только шифртекст.</p>
+      <ul class="cloud-info-list cloud-sync-coverage">
         <li><strong>Аккаунт и устройства:</strong> ник, привязанные устройства, сессии и коды восстановления (на сервере только хеши).</li>
-        <li><strong>Не отправляется:</strong> пароль, содержимое vault и изначальные API-ключи провайдеров, промпты и ответы.</li>
+        <li><strong>Тема, акцент и масштаб:</strong> настройки оформления интерфейса.</li>
+        <li><strong>Аналитика:</strong> агрегаты расхода токенов по устройствам — без промптов и ответов.</li>
+        <li><strong>Команды и связки:</strong> названия, участники, роли и приглашения.</li>
+        <li><strong>BYOK-метаданные:</strong> сведения о BYOK-ключах доступа — метки, владельцы, хеши и сроки, без самих значений.</li>
+        <li><strong>Лимиты:</strong> лимиты токенов пользователей и групп.</li>
+        <li><strong>Голосования:</strong> предложения удалить ключ и голоса участников.</li>
+        <li><strong>Каталог провайдеров:</strong> список провайдеров, alias и моделей — без API-ключей.</li>
+        <li><strong>Шаблоны интеграций:</strong> выбранные шаблоны и их настройки.</li>
       </ul>
-      <p class="field-hint">Облачный пакет шифруется на устройстве (AES-256-GCM) ключом, выведенным из пароля и идентификатора аккаунта. Сервер видит только шифртекст.</p>
+      <div class="cloud-not-synced">
+        ${calloutHtml('warning', '<strong>Не отправляется:</strong> исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы.', 'warning')}
+      </div>
     </div>`;
   }
 
@@ -2608,10 +2750,12 @@
       el.innerHTML = html;
       return;
     }
+    html += cloudInviteHtml();
     if (state.cloudError) html += `<div class="card card-pad">${cloudErrorHtml()}</div>`;
     html += `<div class="settings-grid">
       <div class="settings-col">
         ${cloudProfileCardHtml()}
+        ${cloudTeamsCardHtml()}
         ${cloudDevicesCardHtml()}
       </div>
       <div class="settings-col">
@@ -2741,10 +2885,87 @@
     } catch { /* локальную сессию всё равно забываем */ }
     state.cloudSessions = [];
     state.cloudRecoveryCodes = [];
+    state.cloudTeams = [];
+    state.cloudTeamsError = null;
+    state.cloudInvite = null;
     state.cloudPrefsStamp = null;
     state.cloudError = null;
     toast('Вы вышли из облачного аккаунта', 'success');
     await loadCloud(state.loadToken, state.view, true);
+  }
+
+  async function handleCloudTeamCreate(event) {
+    event.preventDefault();
+    const localTeamId = (($('cloudTeamLocal') || {}).value || '').trim();
+    const name = (($('cloudTeamName') || {}).value || '').trim();
+    if (!name) { toast('Укажите название облачной команды', 'error'); return; }
+    if (name.length > 40) { toast('Название облачной команды: до 40 символов', 'error'); return; }
+    if (state.cloudBusy) return;
+    state.cloudBusy = true;
+    state.cloudTeamsError = null;
+    renderAccount();
+    try {
+      const body = { name };
+      if (localTeamId) body.localTeamId = localTeamId;
+      const reply = await cloudAccountApi('/api/cloud/teams', { method: 'POST', body });
+      const created = reply && reply.team ? reply.team : null;
+      toast(created && created.name ? `Облачная команда «${created.name}» создана` : 'Облачная команда создана', 'success');
+      await loadCloud(state.loadToken, state.view, true);
+    } catch (err) {
+      state.cloudTeamsError = cloudErrorMessage(err, 'Не удалось создать облачную команду.');
+      toast(state.cloudTeamsError, 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
+  }
+
+  async function handleCloudTeamJoin(event) {
+    event.preventDefault();
+    const code = (($('cloudTeamJoinCode') || {}).value || '').trim();
+    if (!code) { toast('Введите код приглашения', 'error'); return; }
+    if (state.cloudBusy) return;
+    state.cloudBusy = true;
+    state.cloudTeamsError = null;
+    renderAccount();
+    try {
+      const reply = await cloudAccountApi('/api/cloud/teams/join', { method: 'POST', body: { code } });
+      const team = reply && reply.team ? reply.team : null;
+      toast(team && team.name ? `Вы вступили в облачную команду «${team.name}»` : 'Вы вступили в облачную команду', 'success');
+      state.cloudInvite = null;
+      await loadCloud(state.loadToken, state.view, true);
+    } catch (err) {
+      state.cloudTeamsError = cloudErrorMessage(err, 'Не удалось вступить по коду.');
+      toast(state.cloudTeamsError, 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
+  }
+
+  async function cloudCreateTeamInvite(cloudTeamId, teamName) {
+    if (!cloudTeamId || state.cloudBusy) return;
+    state.cloudBusy = true;
+    state.cloudTeamsError = null;
+    renderAccount();
+    try {
+      const reply = await cloudAccountApi('/api/cloud/teams/invite', { method: 'POST', body: { cloudTeamId } });
+      const code = reply && typeof reply.code === 'string' ? reply.code.trim() : '';
+      if (!code) throw new Error('Сервер не вернул код приглашения');
+      state.cloudInvite = {
+        code,
+        expiresAt: reply.expiresAt || '',
+        cloudTeamId,
+        teamName: teamName || '',
+      };
+      toast('Код приглашения создан', 'success');
+    } catch (err) {
+      state.cloudTeamsError = cloudErrorMessage(err, 'Не удалось создать приглашение.');
+      toast(state.cloudTeamsError, 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
   }
 
   async function cloudRunAction(fn, successMessage) {
@@ -4786,9 +5007,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.19.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.20.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.19.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.20.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -5272,7 +5493,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.19.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.20.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -6456,7 +6677,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.19.0')}
+          ${localityCardHtml('0.20.0')}
         </div>
       </div>`;
       return;
@@ -6465,7 +6686,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.19.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.20.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -7189,6 +7410,13 @@ hermes config set model.base_url ""</pre>`;
       cloudRevokeSession(actionEl.dataset.sessionId || '');
     } else if (action === 'cloud-sync') {
       cloudSyncNow();
+    } else if (action === 'cloud-team-invite') {
+      cloudCreateTeamInvite(actionEl.dataset.cloudTeamId || '', actionEl.dataset.teamName || '');
+    } else if (action === 'cloud-copy-invite') {
+      copyText(state.cloudInvite && state.cloudInvite.code ? state.cloudInvite.code : '', 'Код приглашения скопирован');
+    } else if (action === 'cloud-invite-dismiss') {
+      state.cloudInvite = null;
+      renderAccount();
     } else if (action === 'cloud-copy-recovery') {
       copyText((state.cloudRecoveryCodes || []).join('\n'), 'Коды восстановления скопированы');
     } else if (action === 'cloud-dismiss-recovery') {
@@ -7244,6 +7472,8 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'accountPasswordForm') handleAccountPassword(event);
       else if (form.id === 'accountRecoverForm') handleAccountRecover(event);
       else if (form.id === 'cloudServerForm') handleCloudServer(event);
+      else if (form.id === 'cloudTeamCreateForm') handleCloudTeamCreate(event);
+      else if (form.id === 'cloudTeamJoinForm') handleCloudTeamJoin(event);
     });
 
     document.addEventListener('click', (event) => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('web-версия v0.19.0: стартовые скрипты, README и сборка', () => {
+test('web-версия v0.20.0: стартовые скрипты, README и сборка', () => {
   for (const rel of ['web/README.md', 'web/start.sh', 'web/start.command', 'web/start.bat', 'scripts/build-web.mjs']) {
     assert.ok(fs.existsSync(path.join(root, rel)), `нет ${rel}`);
   }
@@ -30,7 +30,7 @@ test('web-версия v0.19.0: стартовые скрипты, README и с�
   assert.ok(readme.includes('--lan'));
 });
 
-test('Electron-оболочка v0.19.0: цель Linux и запуск без трея', () => {
+test('Electron-оболочка v0.20.0: цель Linux и запуск без трея', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'windows/package.json'), 'utf8'));
   assert.equal(pkg.scripts['dist:linux'], 'electron-builder --linux dir --x64');
   assert.equal(pkg.build.linux.executableName, 'byok-dock');
