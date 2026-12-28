@@ -216,6 +216,28 @@
       </a>
     </section>
 
+    <section class="release-cd" id="release-countdown" aria-labelledby="releaseCdTitle">
+      <div class="container">
+        <div class="release-cd__inner" data-reveal>
+          <div class="release-cd__copy">
+            <p class="eyebrow">НОВОГОДНИЙ РЕЛИЗ</p>
+            <h2 class="release-cd__title" id="releaseCdTitle">До релиза BYOK Dock <span class="lime">осталось</span></h2>
+            <p class="release-cd__date">1 января 2027, 12:00 МСК</p>
+          </div>
+          <div class="release-cd__clock" id="releaseCdClock" data-deadline="2027-01-01T12:00:00+03:00" role="timer" aria-label="Обратный отсчёт до релиза 1 января 2027 года в 12:00 по Москве">
+            <div class="release-cd__cell"><strong data-cd="days">00</strong><span>дней</span></div>
+            <div class="release-cd__sep" aria-hidden="true">:</div>
+            <div class="release-cd__cell"><strong data-cd="hours">00</strong><span>часов</span></div>
+            <div class="release-cd__sep" aria-hidden="true">:</div>
+            <div class="release-cd__cell"><strong data-cd="minutes">00</strong><span>минут</span></div>
+            <div class="release-cd__sep" aria-hidden="true">:</div>
+            <div class="release-cd__cell"><strong data-cd="seconds">00</strong><span>секунд</span></div>
+          </div>
+          <p class="release-cd__done" id="releaseCdDone" hidden>Релиз уже здесь. <a href="#platforms">Скачать BYOK Dock</a></p>
+        </div>
+      </div>
+    </section>
+
     <div class="marquee-band" aria-hidden="true">
       <div class="marquee-track" id="marqueeTrack">
         <span>ЛОКАЛЬНЫЙ VAULT</span><b>✦</b>
@@ -657,6 +679,7 @@
   </footer>
 
   <script src="script.js"></script>
+  <script src="release-countdown.js"></script>
   <script src="newyear.js"></script>
   <script src="newyear-eggs.js"></script>
 </body>
