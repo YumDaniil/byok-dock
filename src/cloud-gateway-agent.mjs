@@ -6,7 +6,7 @@ import { readPersonalKeyAuthRecords } from './personal-keys.mjs';
 import { DEFAULT_CLOUD_URL } from './cloud-client.mjs';
 
 /**
- * Агент облачного шлюза на устройстве (v0.21.0).
+ * Агент облачного шлюза на устройстве (v0.21.1).
  *
  * Держит исходящий WSS-туннель к VPS (`/v1/gateway/ws`), регистрирует только
  * scrypt-хеши BYOK-ключей (без сырых ключей и vault) и пересылает запросы
@@ -22,6 +22,10 @@ import { DEFAULT_CLOUD_URL } from './cloud-client.mjs';
  *   -> { type: 'error', id, status?, code, message }
  *   <- { type: 'cancel', id }
  *   <- { type: 'keys' }            -> { type: 'keys', keys: [...] }
+ *   <- { type: 'approval-request', id, keyId, keyLabel, client, method, path }
+ *   -> { type: 'approval-response', id, approved, rememberDays }
+ *   <- { type: 'approval-cancel', id }
+ *   <- { type: 'audit', entry }
  *   <- { type: 'ping' }            -> { type: 'pong' }
  *
  * Токен, тела запросов/ответов и сырые ключи никогда не пишутся в лог.
@@ -31,6 +35,10 @@ const CLOUD_FILE = 'cloud.json';
 const GATEWAY_WS_PATH = '/v1/gateway/ws';
 const HUB_KEY_ID = 'hub';
 const HUB_KEY_LABEL = 'Ключ хаба';
+const DEFAULT_GATEWAY_KEY_IDS = [HUB_KEY_ID];
+const MAX_PENDING_APPROVALS = 20;
+const MAX_AUDIT_ENTRIES = 50;
+const DEFAULT_APPROVAL_REMEMBER_DAYS = 30;
 const DEFAULT_RECONNECT_BASE_MS = 2000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
 const REQUEST_HEADER_NAMES = ['authorization', 'content-type', 'accept'];
@@ -70,18 +78,48 @@ function safeLabel(value, fallback = 'BYOK-ключ') {
   return text ? text.slice(0, 96) : fallback;
 }
 
+/** Массив идентификаторов ключей без пустых/нестроковых/дублей. */
+function normalizeKeyIdList(value) {
+  if (!Array.isArray(value)) return null;
+  const out = [];
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || out.includes(id)) continue;
+    out.push(id);
+  }
+  return out;
+}
+
+/** gatewayKeyIds из cloud.json; null — поле отсутствует или не массив. */
+function readCloudGatewayKeyIds(home) {
+  if (!home || typeof home !== 'string') return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(home, CLOUD_FILE), 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.gatewayKeyIds)) {
+      return normalizeKeyIdList(parsed.gatewayKeyIds) || [];
+    }
+  } catch {
+    // нет или повреждён cloud.json — безопасный дефолт
+  }
+  return null;
+}
+
 /**
- * Собрать verifier-хеши BYOK-ключей для регистрации на VPS.
- *
- * Источники: config.json (ключ хаба), team-keys.json (неотозванные командные
- * и личные-в-команде), personal-keys.json (неотозванные личные вне команды).
- * Возвращает только `{ keyId, kind, label, teamId, hash: { keyHash, keySalt,
- * keyKdf } }`. Сырые ключи и прочие поля файлов не попадают в результат.
- * Отсутствующий, битый или частично повреждённый файл просто пропускается.
+ * Разрешённые для облачного шлюза keyId.
+ * Явный массив важнее cloud.json; без него читаем gatewayKeyIds из cloud.json,
+ * а при отсутствии поля разрешаем только ключ хаба (безопасный дефолт).
+ * Пустой массив означает «ни одного ключа».
  */
-export function collectGatewayKeyVerifiers({ home, teamStore = null, now = () => Date.now() } = {}) {
-  void teamStore;
-  void now;
+function resolveAllowedKeyIds(home, allowedKeyIds) {
+  if (Array.isArray(allowedKeyIds)) return normalizeKeyIdList(allowedKeyIds) || [];
+  const stored = readCloudGatewayKeyIds(home);
+  if (stored !== null) return stored;
+  return [...DEFAULT_GATEWAY_KEY_IDS];
+}
+
+/** Все доступные verifier-хеши с диска, без учёта allowlist. */
+function collectAllGatewayKeyVerifiers(home) {
   const out = [];
   if (!home || typeof home !== 'string') return out;
   const seen = new Set();
@@ -146,6 +184,26 @@ export function collectGatewayKeyVerifiers({ home, teamStore = null, now = () =>
   }
 
   return out;
+}
+
+/**
+ * Собрать verifier-хеши BYOK-ключей для регистрации на VPS.
+ *
+ * Источники: config.json (ключ хаба), team-keys.json (неотозванные командные
+ * и личные-в-команде), personal-keys.json (неотозванные личные вне команды).
+ * Возвращает только `{ keyId, kind, label, teamId, hash: { keyHash, keySalt,
+ * keyKdf } }`. Сырые ключи и прочие поля файлов не попадают в результат.
+ * Отсутствующий, битый или частично повреждённый файл просто пропускается.
+ *
+ * allowedKeyIds — явный allowlist; без него берётся gatewayKeyIds из
+ * cloud.json, а если поля нет — только ['hub'] (безопасный дефолт).
+ */
+export function collectGatewayKeyVerifiers({ home, teamStore = null, now = () => Date.now(), allowedKeyIds } = {}) {
+  void teamStore;
+  void now;
+  const allowed = new Set(resolveAllowedKeyIds(home, allowedKeyIds));
+  if (allowed.size === 0) return [];
+  return collectAllGatewayKeyVerifiers(home).filter((item) => allowed.has(item.keyId));
 }
 
 /** Привести адрес облака к origin (http/https/ws/wss), без пути и слэша. */
@@ -255,6 +313,8 @@ export class CloudGatewayAgent {
     this._reconnectAttempt = 0;
     this._reconnectTimer = null;
     this._pending = new Map();
+    this._approvals = new Map();
+    this._audit = [];
     this._lastError = null;
   }
 
@@ -356,6 +416,7 @@ export class CloudGatewayAgent {
     const ws = this._ws;
     this._ws = null;
     this._abortPending();
+    this._approvals.clear();
     if (ws) {
       try {
         ws.close(1000, 'stopped');
@@ -381,6 +442,87 @@ export class CloudGatewayAgent {
       sent = this._send({ type: 'keys', keys });
     }
     return { ok: true, sent, count: keys.length, keys };
+  }
+
+  // MARK: подтверждения клиентов и аудит
+
+  /** Копия текущих заявок на подтверждение (до 20, старые вытесняются). */
+  pendingApprovals() {
+    return [...this._approvals.values()].map((item) => ({
+      ...item,
+      client: item.client && typeof item.client === 'object' ? { ...item.client } : item.client,
+    }));
+  }
+
+  /**
+   * Ответить на заявку подтверждения клиента: отправить approval-response
+   * и убрать её из списка. false — если заявки с таким id нет.
+   */
+  respondApproval(id, approved, options = {}) {
+    const key = typeof id === 'string' ? id : '';
+    if (!key || !this._approvals.has(key)) return false;
+    const opts = options && typeof options === 'object' ? options : {};
+    const days = opts.rememberDays === undefined || opts.rememberDays === null
+      ? DEFAULT_APPROVAL_REMEMBER_DAYS
+      : Number(opts.rememberDays);
+    const cleanDays = Number.isFinite(days) && days >= 0 ? Math.min(Math.floor(days), 3650) : DEFAULT_APPROVAL_REMEMBER_DAYS;
+    this._approvals.delete(key);
+    this._send({
+      type: 'approval-response',
+      id: key,
+      approved: Boolean(approved),
+      rememberDays: cleanDays,
+    });
+    return true;
+  }
+
+  /** Последние записи аудита шлюза (до 50), копия. */
+  audit() {
+    return this._audit.map((entry) => (entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : entry));
+  }
+
+  /** Все доступные ключи с флагом allowed по allowlist из cloud.json. Без хешей. */
+  availableKeys() {
+    const allowed = new Set(resolveAllowedKeyIds(this.home));
+    return collectAllGatewayKeyVerifiers(this.home).map((item) => ({
+      keyId: item.keyId,
+      label: item.label,
+      kind: item.kind,
+      teamId: item.teamId,
+      allowed: allowed.has(item.keyId),
+    }));
+  }
+
+  _handleApprovalRequest(msg) {
+    const id = typeof msg.id === 'string' ? msg.id : '';
+    if (!id) return;
+    if (this._approvals.has(id)) this._approvals.delete(id);
+    while (this._approvals.size >= MAX_PENDING_APPROVALS) {
+      const oldest = this._approvals.keys().next().value;
+      if (oldest === undefined) break;
+      this._approvals.delete(oldest);
+    }
+    const rawClient = msg.client && typeof msg.client === 'object' && !Array.isArray(msg.client) ? msg.client : {};
+    const client = {
+      ip: typeof rawClient.ip === 'string' ? rawClient.ip.slice(0, 128) : null,
+      userAgent: typeof rawClient.userAgent === 'string' ? rawClient.userAgent.slice(0, 512) : null,
+      fingerprint: typeof rawClient.fingerprint === 'string' ? rawClient.fingerprint.slice(0, 256) : null,
+    };
+    this._approvals.set(id, {
+      id,
+      keyId: typeof msg.keyId === 'string' && msg.keyId ? msg.keyId.slice(0, 128) : null,
+      keyLabel: safeLabel(msg.keyLabel, ''),
+      client,
+      method: typeof msg.method === 'string' && msg.method ? msg.method.slice(0, 16) : null,
+      path: typeof msg.path === 'string' ? msg.path.slice(0, 512) : null,
+      at: this.now(),
+    });
+  }
+
+  _handleAudit(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    this._audit.push({ ...entry });
+    while (this._audit.length > MAX_AUDIT_ENTRIES) this._audit.shift();
   }
 
   // MARK: сокет
@@ -507,6 +649,7 @@ export class CloudGatewayAgent {
     this._ready = false;
     if (this._ws === ws) this._ws = null;
     this._abortPending();
+    this._approvals.clear();
     if (!this._running) {
       this._state = 'stopped';
       return;
@@ -573,6 +716,19 @@ export class CloudGatewayAgent {
       case 'keys': {
         const keys = collectGatewayKeyVerifiers({ home: this.home, now: this.now });
         this._send({ type: 'keys', keys });
+        break;
+      }
+      case 'approval-request': {
+        this._handleApprovalRequest(msg);
+        break;
+      }
+      case 'approval-cancel': {
+        const id = typeof msg.id === 'string' ? msg.id : null;
+        if (id) this._approvals.delete(id);
+        break;
+      }
+      case 'audit': {
+        this._handleAudit(msg.entry);
         break;
       }
       case 'ping': {

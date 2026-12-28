@@ -93,11 +93,19 @@ class TestDevice {
     this.waiters = [];
     this.closeWaiters = [];
     this.closed = false;
+    this.autoApproval = null;
+    this.approvalRequests = [];
     ws.onMessage((text) => this._onMessage(text));
     ws.onClose(() => {
       this.closed = true;
       for (const resolve of this.closeWaiters.splice(0)) resolve();
     });
+  }
+
+  /** Автоматически подтверждать approval-request (для старых сценариев). */
+  autoApprove({ approved = true, rememberDays = 30 } = {}) {
+    this.autoApproval = { approved, rememberDays };
+    return this;
   }
 
   _onMessage(text) {
@@ -106,6 +114,19 @@ class TestDevice {
       msg = JSON.parse(text);
     } catch {
       msg = { type: '__raw__', raw: text };
+    }
+    if (this.autoApproval && msg.type === 'approval-request') {
+      this.approvalRequests.push(msg);
+      try {
+        this.send({
+          type: 'approval-response',
+          id: msg.id,
+          approved: this.autoApproval.approved,
+          rememberDays: this.autoApproval.rememberDays,
+        });
+      } catch {
+        // сокет уже закрыт — тест сам сообщит об ошибке ожидания
+      }
     }
     const index = this.waiters.findIndex((waiter) => waiter.predicate(msg));
     if (index >= 0) {
@@ -251,11 +272,16 @@ async function fetchJson(url, { method = 'GET', token, body, headers = {} } = {}
 }
 
 /** Подключить устройство, отправить hello и дождаться ready. */
-async function connectReady(wsUrl, hello) {
+async function connectReady(wsUrl, hello, { autoApprove = true } = {}) {
   const device = await openDevice(wsUrl);
+  if (autoApprove) device.autoApprove();
   device.send(hello);
   const ready = await device.waitForType('ready');
   return { device, ready };
+}
+
+function statusWith(devices, keys, pending, { pendingApprovals = 0, approvedClients = 0 } = {}) {
+  return { devices, keys, pending, pendingApprovals, approvedClients };
 }
 
 /* ---------------------------------- Тесты ---------------------------------- */
@@ -279,7 +305,7 @@ test('v0.21 cloud gateway: hello проверяет токен и устройс
     ], { deviceName: 'MacBook', platform: 'darwin' }));
     const ready1 = await d1.waitForType('ready');
     assert.deepEqual(ready1, { type: 'ready', accountId: 'acc_1', deviceId: 'dev_1' });
-    assert.deepEqual(env.gateway.status(), { devices: 1, keys: 2, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(1, 2, 0));
     assert.equal(JSON.stringify(env.gateway.status()).includes(hubKey), false, 'status без секретов');
 
     // Сессия, привязанная к deviceId, допускается даже без записи в списке устройств.
@@ -290,13 +316,13 @@ test('v0.21 cloud gateway: hello проверяет токен и устройс
     const ready2 = await d2.waitForType('ready');
     assert.equal(ready2.accountId, 'acc_2');
     assert.equal(ready2.deviceId, 'dev_bound');
-    assert.deepEqual(env.gateway.status(), { devices: 2, keys: 2, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(2, 2, 0));
 
     // keys обновляет набор хешей: командный ключ снимается.
     d1.send({ type: 'keys', keys: [keyEntry('hub', hubRecord)] });
     d1.send({ type: 'ping' });
     assert.equal((await d1.waitForType('pong')).type, 'pong');
-    assert.deepEqual(env.gateway.status(), { devices: 2, keys: 1, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(2, 1, 0));
     const removedKey = await fetchJson(`${env.url}/v1/models`, { token: teamKey });
     assert.equal(removedKey.status, 401);
     assert.equal(removedKey.json.error.type, 'authentication_error');
@@ -344,7 +370,7 @@ test('v0.21 cloud gateway: неавторизованный hello и тайма�
     const timeoutError = await silent.waitForType('error', { timeoutMs: 2000 });
     assert.equal(timeoutError.code, 'HELLO_TIMEOUT');
     await silent.waitClosed();
-    assert.deepEqual(env.gateway.status(), { devices: 0, keys: 0, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(0, 0, 0));
 
     // hello первым кадром обязателен.
     const wrongFirst = await openDevice(env.wsUrl);
@@ -461,7 +487,7 @@ test('v0.21 cloud gateway: /v1/models и /v1/chat/completions пересылаю
     assert.equal(errorResponse.json.error.message, 'Лимит провайдера');
 
     await waitFor(() => env.gateway.status().pending === 0);
-    assert.deepEqual(env.gateway.status(), { devices: 1, keys: 1, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(1, 1, 0, { approvedClients: 1 }));
 
     // В лог не попадают ключ, облачный токен, тело запроса и Authorization.
     const logText = JSON.stringify(env.logs);
@@ -579,7 +605,7 @@ test('v0.21 cloud gateway: 401 для неизвестного ключа, 503 �
     // Устройство уходит офлайн: хеш остаётся известен, поэтому 503, а не 401.
     device.close();
     await waitFor(() => env.gateway.status().devices === 0);
-    assert.deepEqual(env.gateway.status(), { devices: 0, keys: 1, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(0, 1, 0));
 
     response = await fetchJson(`${env.url}/v1/models`, { token: hubKey });
     assert.equal(response.status, 503);
@@ -654,7 +680,7 @@ test('v0.21 cloud gateway: обрыв клиента отправляет cancel
     const cancel = await device.waitForType('cancel', { timeoutMs: 2000 });
     assert.equal(cancel.id, request.id);
     await waitFor(() => env.gateway.status().pending === 0);
-    assert.deepEqual(env.gateway.status(), { devices: 1, keys: 1, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(1, 1, 0, { approvedClients: 1 }));
 
     // Отмена не рвёт туннель: следующий запрос обслуживается.
     const nextPromise = fetchJson(`${env.url}/v1/models`, { token: hubKey });
@@ -685,15 +711,17 @@ test('v0.21 cloud gateway: при нескольких онлайн-туннел
   const devices = [];
   try {
     const first = await openDevice(env.wsUrl);
+    first.autoApprove();
     devices.push(first);
     first.send(helloFrame(token, 'dev_1', [keyEntry('hub', record)]));
     await first.waitForType('ready');
 
     const second = await openDevice(env.wsUrl);
+    second.autoApprove();
     devices.push(second);
     second.send(helloFrame(token, 'dev_2', [keyEntry('hub', record)]));
     await second.waitForType('ready');
-    assert.deepEqual(env.gateway.status(), { devices: 2, keys: 1, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(2, 1, 0));
 
     const firstCall = fetchJson(`${env.url}/v1/models`, { token: hubKey });
     const requestSecond = await second.waitForType('request');
@@ -766,7 +794,7 @@ test('v0.21 cloud gateway: лимит тела, лимит pending и тайма
     const cancel = await device.waitForType('cancel', { timeoutMs: 2000 });
     assert.equal(cancel.id, firstRequest.id);
     await waitFor(() => env.gateway.status().pending === 0);
-    assert.deepEqual(env.gateway.status(), { devices: 1, keys: 1, pending: 0 });
+    assert.deepEqual(env.gateway.status(), statusWith(1, 1, 0, { approvedClients: 1 }));
   } finally {
     device?.close();
     await env.close();

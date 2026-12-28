@@ -695,11 +695,19 @@ export function createDockServer({
           sendJson(res, 200, client.status());
           return;
         }
+        const gatewayPayload = (agent) => ({
+          ...agent.status(),
+          enabled: Boolean(client.config.gatewayEnabled),
+          approvals: agent.pendingApprovals(),
+          audit: agent.audit(),
+          availableKeys: agent.availableKeys(),
+          gatewayKeyIds: client.config.gatewayKeyIds || null,
+        });
         if (pathname === '/api/cloud/gateway') {
           if (!usageHome) throw new HttpError(503, 'Облачный шлюз недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
           if (method === 'GET') {
             const agent = getGatewayAgent();
-            sendJson(res, 200, { ...agent.status(), enabled: Boolean(client.config.gatewayEnabled) });
+            sendJson(res, 200, gatewayPayload(agent));
             return;
           }
           if (method === 'POST') {
@@ -712,17 +720,52 @@ export function createDockServer({
             if (enabled) syncCloudGateway();
             else if (cloudGatewayAgent) cloudGatewayAgent.stop();
             const agent = getGatewayAgent();
-            sendJson(res, 200, { ...agent.status(), enabled: Boolean(client.config.gatewayEnabled) });
+            sendJson(res, 200, gatewayPayload(agent));
             return;
           }
           return methodNotAllowed(res, 'GET, POST');
+        }
+        if (pathname === '/api/cloud/gateway/approvals') {
+          if (!usageHome) throw new HttpError(503, 'Облачный шлюз недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const body = await readBodyObject();
+          const agent = getGatewayAgent();
+          const id = typeof body.id === 'string' ? body.id : '';
+          const options = body.rememberDays === undefined || body.rememberDays === null
+            ? {}
+            : { rememberDays: body.rememberDays };
+          const answered = id ? agent.respondApproval(id, body.approved === true, options) : false;
+          if (!answered) {
+            throw new HttpError(400, 'Заявка на подтверждение не найдена или уже обработана', 'invalid_request_error');
+          }
+          sendJson(res, 200, gatewayPayload(agent));
+          return;
         }
         if (pathname === '/api/cloud/gateway/keys') {
           if (!usageHome) throw new HttpError(503, 'Облачный шлюз недоступен: сервер запущен без каталога данных (BYOKDOCK_HOME).', 'not_configured');
           if (method !== 'POST') return methodNotAllowed(res, 'POST');
           const agent = getGatewayAgent();
-          const refreshed = agent.refreshKeys();
-          sendJson(res, 200, { ok: true, refreshed, ...agent.status(), enabled: Boolean(client.config.gatewayEnabled) });
+          const body = await readBodyObject(true);
+          if (Object.hasOwn(body, 'keyIds') && body.keyIds !== undefined) {
+            if (body.keyIds === null) {
+              client.setGatewayKeyIds(null);
+            } else {
+              if (!Array.isArray(body.keyIds)) {
+                throw new HttpError(400, 'Поле keyIds должно быть массивом идентификаторов ключей', 'invalid_request_error');
+              }
+              const available = new Set(agent.availableKeys().map((key) => key.keyId));
+              const keyIds = [];
+              for (const item of body.keyIds) {
+                if (typeof item !== 'string' || !available.has(item)) {
+                  throw new HttpError(400, 'Неизвестный ключ для облачного шлюза', 'invalid_request_error');
+                }
+                if (!keyIds.includes(item)) keyIds.push(item);
+              }
+              client.setGatewayKeyIds(keyIds);
+            }
+          }
+          agent.refreshKeys();
+          sendJson(res, 200, gatewayPayload(agent));
           return;
         }
         if (pathname === '/api/cloud/teams') {

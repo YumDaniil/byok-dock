@@ -11,10 +11,10 @@ import {
 import { CloudTeamSync, deriveTeamKey } from './cloud-teams.mjs';
 import { buildPersonalSnapshot, mergePersonalSnapshots, applyPersonalSnapshot } from './cloud-personal.mjs';
 
-/** Облачный клиент BYOK Dock (v0.21.0): аккаунт, устройства и зашифрованная синхронизация. */
+/** Облачный клиент BYOK Dock (v0.21.1): аккаунт, устройства и зашифрованная синхронизация. */
 
-export const DEFAULT_CLOUD_URL = 'https://176.12.70.129.sslip.io';
-export const CLOUD_CLIENT_VERSION = '0.21.0';
+export const DEFAULT_CLOUD_URL = 'https://api.byokdock.ru';
+export const CLOUD_CLIENT_VERSION = '0.21.1';
 const CLOUD_FILE = 'cloud.json';
 const REQUEST_TIMEOUT_MS = 15_000;
 const PREFS_KEYS = ['theme', 'accent', 'zoom'];
@@ -142,7 +142,20 @@ function defaultConfig(serverUrl) {
     preferences: null,
     analytics: null,
     gatewayEnabled: false,
+    gatewayKeyIds: null,
   };
+}
+
+function normalizeGatewayKeyIds(ids) {
+  if (!Array.isArray(ids)) return null;
+  const out = [];
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || out.includes(id)) continue;
+    out.push(id);
+  }
+  return out;
 }
 
 export class CloudClient {
@@ -165,6 +178,7 @@ export class CloudClient {
       if (this.config.preferences && !Object.hasOwn(this.config.preferences, key)) delete this.config.preferences[key];
     }
     if (this.config.preferences && typeof this.config.preferences !== 'object') this.config.preferences = null;
+    this.config.gatewayKeyIds = normalizeGatewayKeyIds(this.config.gatewayKeyIds);
   }
 
   _save() {
@@ -251,11 +265,24 @@ export class CloudClient {
       },
       preferences: this.config.preferences || null,
       gatewayEnabled: Boolean(this.config.gatewayEnabled),
+      gatewayKeyIds: Array.isArray(this.config.gatewayKeyIds) ? [...this.config.gatewayKeyIds] : null,
     };
   }
 
   setGatewayEnabled(enabled) {
     this.config.gatewayEnabled = Boolean(enabled);
+    this._save();
+    return this.status();
+  }
+
+  setGatewayKeyIds(ids) {
+    if (ids === null || ids === undefined) {
+      this.config.gatewayKeyIds = null;
+    } else if (Array.isArray(ids)) {
+      this.config.gatewayKeyIds = normalizeGatewayKeyIds(ids);
+    } else {
+      throw new CloudClientError('Список ключей облачного шлюза должен быть массивом строк', 'GATEWAY_KEYS_INVALID', 400);
+    }
     this._save();
     return this.status();
   }

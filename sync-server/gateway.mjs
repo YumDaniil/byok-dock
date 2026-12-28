@@ -3,7 +3,7 @@ import { acceptWebSocket } from '../src/relay-ws.mjs';
 import { HUB_KEY_PREFIX, extractBearer, verifyHubKey } from '../src/auth.mjs';
 
 /**
- * Облачный шлюз BYOK Dock (v0.21.0): VPS -> устройство -> провайдер.
+ * Облачный шлюз BYOK Dock (v0.21.1): VPS -> устройство -> провайдер.
  *
  * VPS не хранит API-ключи провайдеров и vault: устройство присылает только
  * scrypt-хеши BYOK-ключей и держит исходящий WebSocket-туннель. HTTP-запросы
@@ -11,6 +11,15 @@ import { HUB_KEY_PREFIX, extractBearer, verifyHubKey } from '../src/auth.mjs';
  * пересылаются онлайн-устройству, которое зарегистрировало ключ.
  *
  * В лог не попадают токены, заголовок Authorization, тела запросов и ответов.
+ *
+ * Дополнительные кадры протокола (v0.21.x):
+ *   <- { type: 'approval-request', id, keyId, keyLabel, client: { ip, userAgent, fingerprint }, method, path }
+ *   -> { type: 'approval-response', id, approved: boolean, rememberDays?: number }
+ *   <- { type: 'approval-cancel', id }  -> { type: 'approval-cancel', id }
+ *   <- { type: 'audit', entry: { at, keyId, keyLabel, fingerprint, ip, method, path, status, durationMs, bytes, approved } }
+ *
+ * Первый запрос с нового клиента (пара keyHash + fingerprint) требует
+ * подтверждения на устройстве; без ответа за 60с — 403 approval_timeout.
  */
 
 export const CLOUD_GATEWAY_WS_PATH = '/v1/gateway/ws';
@@ -21,6 +30,17 @@ export const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_MAX_PENDING = 100;
 export const DEFAULT_MAX_KEYS = 500;
 export const DEFAULT_MAX_TUNNELS = 500;
+export const DEFAULT_APPROVAL_TIMEOUT_MS = 60_000;
+export const DEFAULT_REMEMBER_DAYS = 30;
+export const MIN_REMEMBER_DAYS = 1;
+export const MAX_REMEMBER_DAYS = 90;
+export const DEFAULT_RATE_LIMIT_PER_MINUTE = 60;
+export const AUDIT_ENTRY_LIMIT = 100;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const RATE_WINDOW_MS = 60_000;
+const MAX_CLIENT_IP_LENGTH = 64;
+const MAX_USER_AGENT_LENGTH = 512;
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -48,6 +68,42 @@ const MAX_HEADER_VALUE = 16_384;
 function cleanText(value, maxLength) {
   if (typeof value !== 'string') return '';
   return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, maxLength);
+}
+
+function headerString(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    const first = value.find((item) => typeof item === 'string');
+    return typeof first === 'string' ? first : '';
+  }
+  return '';
+}
+
+/** IP клиента: первый адрес X-Forwarded-For, иначе адрес сокета. */
+function clientIpOf(req) {
+  const forwarded = headerString(req && req.headers ? req.headers['x-forwarded-for'] : '');
+  if (forwarded.trim()) {
+    const first = forwarded.split(',')[0].trim();
+    if (first) return cleanText(first, MAX_CLIENT_IP_LENGTH);
+  }
+  const remote = req && req.socket && typeof req.socket.remoteAddress === 'string' ? req.socket.remoteAddress : '';
+  return cleanText(remote, MAX_CLIENT_IP_LENGTH);
+}
+
+function clientUserAgentOf(req) {
+  return cleanText(headerString(req && req.headers ? req.headers['user-agent'] : ''), MAX_USER_AGENT_LENGTH);
+}
+
+/** Fingerprint клиента для подтверждения на устройстве: sha256(ip|user-agent). */
+function clientFingerprintOf(ip, userAgent) {
+  return crypto.createHash('sha256').update(`${ip}|${userAgent}`, 'utf8').digest('hex');
+}
+
+function normalizeRememberDays(value) {
+  if (value === undefined || value === null) return DEFAULT_REMEMBER_DAYS;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed)) return DEFAULT_REMEMBER_DAYS;
+  return Math.min(MAX_REMEMBER_DAYS, Math.max(MIN_REMEMBER_DAYS, Math.floor(parsed)));
 }
 
 function normalizeHash(hash) {
@@ -176,31 +232,38 @@ function responseHeaders(rawHeaders) {
   return out;
 }
 
-function sendJson(res, status, payload) {
-  if (!res || res.destroyed || res.headersSent) return false;
+function sendJson(res, status, payload, extraHeaders = null) {
+  if (!res || res.destroyed || res.headersSent) return 0;
   try {
     const body = Buffer.from(JSON.stringify(payload), 'utf8');
-    res.writeHead(status, {
+    const headers = {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': body.length,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
-    });
+    };
+    if (extraHeaders && typeof extraHeaders === 'object') {
+      for (const [name, value] of Object.entries(extraHeaders)) {
+        if (typeof value !== 'string' || !/^[A-Za-z0-9-]+$/.test(name) || /[\r\n]/.test(value)) continue;
+        headers[name] = value;
+      }
+    }
+    res.writeHead(status, headers);
     res.end(body);
-    return true;
+    return body.length;
   } catch {
     try {
       res.destroy();
     } catch {
       // ignore
     }
-    return false;
+    return 0;
   }
 }
 
-function sendOpenAiError(res, status, message, type = 'gateway_error') {
-  return sendJson(res, status, { error: { message, type } });
+function sendOpenAiError(res, status, message, type = 'gateway_error', extraHeaders = null) {
+  return sendJson(res, status, { error: { message, type } }, extraHeaders);
 }
 
 function readRequestBody(req, limit) {
@@ -290,6 +353,8 @@ export function createCloudGateway({
   log = null,
   helloTimeoutMs = DEFAULT_HELLO_TIMEOUT_MS,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS,
+  rateLimitPerMinute = DEFAULT_RATE_LIMIT_PER_MINUTE,
   maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
   maxPending = DEFAULT_MAX_PENDING,
   maxKeys = DEFAULT_MAX_KEYS,
@@ -301,6 +366,13 @@ export function createCloudGateway({
 
   const helloTimeout = Number.isFinite(helloTimeoutMs) && helloTimeoutMs > 0 ? helloTimeoutMs : DEFAULT_HELLO_TIMEOUT_MS;
   const requestTimeout = Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0 ? requestTimeoutMs : DEFAULT_REQUEST_TIMEOUT_MS;
+  const approvalTimeout = Number.isFinite(approvalTimeoutMs) && approvalTimeoutMs > 0
+    ? approvalTimeoutMs
+    : DEFAULT_APPROVAL_TIMEOUT_MS;
+  // 0 отключает лимит (например, для внутренних/тестовых сценариев).
+  const rateLimit = Number.isFinite(rateLimitPerMinute) && rateLimitPerMinute >= 0
+    ? Math.floor(rateLimitPerMinute)
+    : DEFAULT_RATE_LIMIT_PER_MINUTE;
   const bodyLimit = Number.isInteger(maxBodyBytes) && maxBodyBytes > 0 ? maxBodyBytes : DEFAULT_MAX_BODY_BYTES;
   const pendingLimit = Number.isInteger(maxPending) && maxPending > 0 ? maxPending : DEFAULT_MAX_PENDING;
   const keyLimit = Number.isInteger(maxKeys) && maxKeys > 0 ? maxKeys : DEFAULT_MAX_KEYS;
@@ -310,6 +382,14 @@ export function createCloudGateway({
   const connections = new Set();
   /** id запроса -> pending-описание HTTP-ответа. */
   const pending = new Map();
+  /** id approval-request -> ожидание ответа устройства. */
+  const pendingApprovals = new Map();
+  /** keyHash+fingerprint -> { expiresAt, rememberDays } для подтверждённых клиентов. */
+  const approvals = new Map();
+  /** hashId -> [timestamps] для rate limit по ключу (скользящее окно 60с). */
+  const rateBuckets = new Map();
+  /** Кольцевой буфер последних AUDIT_ENTRY_LIMIT записей (без тел и секретов). */
+  const auditLog = [];
   /** Известные verifier-хеши (переживают отключение устройства, чтобы отвечать 503, а не 401). */
   const registry = new Map();
   /** accountId+deviceId -> Set id записей registry, чтобы обновлять ключи устройства. */
@@ -347,10 +427,51 @@ export function createCloudGateway({
     deviceRegistry.delete(deviceKey);
   }
 
+  function removeRegistryEntry(id) {
+    const entry = registry.get(id);
+    if (!entry) return;
+    registry.delete(id);
+    const deviceKey = deviceRegistryKey(entry.accountId, entry.deviceId);
+    const ids = deviceRegistry.get(deviceKey);
+    if (!ids) return;
+    ids.delete(id);
+    if (!ids.size) deviceRegistry.delete(deviceKey);
+  }
+
+  function onlineTunnelHasHash(hashId) {
+    for (const tunnel of connections) {
+      if (tunnel.removed || !tunnel.ready || tunnel.conn.closed) continue;
+      if (tunnel.keyIndex.has(hashId)) return true;
+    }
+    return false;
+  }
+
+  /** Удалить отозванный хеш из живого реестра, если его не держит ни один онлайн-туннель. */
+  function purgeRevokedHash(hashId) {
+    if (onlineTunnelHasHash(hashId)) return;
+    for (const [id, entry] of [...registry]) {
+      if (entry.hashId === hashId) removeRegistryEntry(id);
+    }
+    // Разрешения отозванного ключа больше не действуют.
+    const prefix = `${hashId}\u0000`;
+    for (const key of [...approvals.keys()]) {
+      if (key.startsWith(prefix)) approvals.delete(key);
+    }
+  }
+
   function registerDeviceKeys(tunnel) {
-    unregisterDeviceKeys(tunnel.accountId, tunnel.deviceId);
     const deviceKey = deviceRegistryKey(tunnel.accountId, tunnel.deviceId);
+    const previous = deviceRegistry.get(deviceKey);
+    const previousHashIds = new Set();
+    if (previous) {
+      for (const id of previous) {
+        const entry = registry.get(id);
+        if (entry) previousHashIds.add(entry.hashId);
+      }
+    }
+    unregisterDeviceKeys(tunnel.accountId, tunnel.deviceId);
     const ids = new Set();
+    const nextHashIds = new Set();
     for (const key of tunnel.keys) {
       const id = `${deviceKey}\u0000${key.keyId}`;
       registry.set(id, {
@@ -364,18 +485,26 @@ export function createCloudGateway({
         hashId: key.hashId,
       });
       ids.add(id);
+      nextHashIds.add(key.hashId);
     }
     if (ids.size) deviceRegistry.set(deviceKey, ids);
+
+    // Ключи, пропавшие из keys устройства, отзываются: если их больше нет ни
+    // на одном онлайн-туннеле, они удаляются из реестра (401, а не 503).
+    for (const hashId of previousHashIds) {
+      if (nextHashIds.has(hashId)) continue;
+      purgeRevokedHash(hashId);
+    }
   }
 
   /** Найти известный хеш, который принимает предъявленный BYOK-ключ. */
-  function findKnownHashId(token) {
+  function findKnownKey(token) {
     if (typeof token !== 'string' || !token.startsWith(HUB_KEY_PREFIX) || token.length > 256) return null;
     const checked = new Set();
     for (const entry of registry.values()) {
       if (checked.has(entry.hashId)) continue;
       checked.add(entry.hashId);
-      if (verifyHubKey(token, entry.hash)) return entry.hashId;
+      if (verifyHubKey(token, entry.hash)) return entry;
     }
     return null;
   }
@@ -389,6 +518,154 @@ export function createCloudGateway({
       if (!best || tunnel.readySeq > best.readySeq) best = tunnel;
     }
     return best;
+  }
+
+  /* ------------------- Подтверждение клиента и лимиты ------------------- */
+
+  function approvalStorageKey(hashId, fingerprint) {
+    return `${hashId}\u0000${fingerprint}`;
+  }
+
+  function hasValidApproval(hashId, fingerprint) {
+    const key = approvalStorageKey(hashId, fingerprint);
+    const item = approvals.get(key);
+    if (!item) return false;
+    if (item.expiresAt <= time()) {
+      approvals.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  function rememberApproval(hashId, fingerprint, rememberDays) {
+    const at = time();
+    const days = normalizeRememberDays(rememberDays);
+    approvals.set(approvalStorageKey(hashId, fingerprint), {
+      approvedAt: at,
+      expiresAt: at + days * DAY_MS,
+      rememberDays: days,
+    });
+  }
+
+  function pruneApprovals() {
+    const at = time();
+    for (const [key, item] of approvals) {
+      if (item.expiresAt <= at) approvals.delete(key);
+    }
+  }
+
+  /** Проверка rate limit по ключу; возвращает { ok, retryAfterSec }. */
+  function checkKeyRateLimit(hashId) {
+    if (rateLimit <= 0) return { ok: true };
+    const at = time();
+    let stamps = rateBuckets.get(hashId);
+    if (!stamps) {
+      stamps = [];
+      rateBuckets.set(hashId, stamps);
+    }
+    while (stamps.length && at - stamps[0] >= RATE_WINDOW_MS) stamps.shift();
+    if (stamps.length >= rateLimit) {
+      const retryMs = stamps[0] + RATE_WINDOW_MS - at;
+      return { ok: false, retryAfterSec: Math.max(1, Math.ceil(retryMs / 1000)) };
+    }
+    stamps.push(at);
+    if (rateBuckets.size > 5000) {
+      for (const [key, list] of rateBuckets) {
+        if (!list.length || at - list[list.length - 1] >= RATE_WINDOW_MS) rateBuckets.delete(key);
+      }
+    }
+    return { ok: true };
+  }
+
+  function pushAudit(entry) {
+    auditLog.push(entry);
+    if (auditLog.length > AUDIT_ENTRY_LIMIT) auditLog.splice(0, auditLog.length - AUDIT_ENTRY_LIMIT);
+  }
+
+  /**
+   * Отправить устройству approval-request и ждать approval-response до
+   * approvalTimeout. Возвращает { id, outcome } где outcome:
+   * approved | denied | timeout | aborted | disconnected | closed.
+   */
+  function waitForApproval({ tunnel, res, keyInfo, hashId, fingerprint, client, method, path }) {
+    return new Promise((resolve) => {
+      const id = crypto.randomUUID();
+      let done = false;
+      const pa = {
+        id,
+        tunnel,
+        res,
+        removed: false,
+        timer: null,
+        onClose: null,
+        settle: null,
+      };
+      const settle = (outcome, extra = {}) => {
+        if (done) return;
+        done = true;
+        pa.removed = true;
+        if (pa.timer) {
+          clearTimeout(pa.timer);
+          pa.timer = null;
+        }
+        if (pa.onClose && res && typeof res.off === 'function') {
+          res.off('close', pa.onClose);
+          res.off('error', pa.onClose);
+        }
+        if (pendingApprovals.get(id) === pa) pendingApprovals.delete(id);
+        resolve({ id, outcome, ...extra });
+      };
+      pa.settle = settle;
+      pendingApprovals.set(id, pa);
+
+      pa.onClose = () => {
+        if (done) return;
+        // Клиент оборвал соединение, не дождавшись подтверждения.
+        if (tunnel && !tunnel.removed) sendFrame(tunnel, { type: 'approval-cancel', id });
+        settle('aborted');
+      };
+      if (res && typeof res.on === 'function') {
+        res.on('close', pa.onClose);
+        res.on('error', pa.onClose);
+      }
+      pa.timer = setTimeout(() => {
+        if (done) return;
+        if (tunnel && !tunnel.removed) sendFrame(tunnel, { type: 'approval-cancel', id });
+        settle('timeout');
+      }, approvalTimeout);
+      pa.timer.unref?.();
+
+      const sent = sendFrame(tunnel, {
+        type: 'approval-request',
+        id,
+        keyId: keyInfo.keyId,
+        keyLabel: keyInfo.label,
+        client: { ip: client.ip, userAgent: client.userAgent, fingerprint },
+        method,
+        path,
+      });
+      if (!sent) settle('disconnected');
+    });
+  }
+
+  function handleApprovalResponse(tunnel, msg) {
+    if (typeof msg.id !== 'string' || !msg.id) return;
+    const pa = pendingApprovals.get(msg.id);
+    if (!pa || pa.removed || pa.tunnel !== tunnel) return;
+    if (msg.approved === true) {
+      pa.settle('approved', { rememberDays: normalizeRememberDays(msg.rememberDays) });
+    } else {
+      pa.settle('denied');
+    }
+  }
+
+  function handleApprovalCancel(tunnel, msg) {
+    if (typeof msg.id !== 'string' || !msg.id) return;
+    const pa = pendingApprovals.get(msg.id);
+    if (!pa || pa.removed || pa.tunnel !== tunnel) return;
+    // Устройство отменило запрос подтверждения (пользователь закрыл его) —
+    // считаем это отказом, чтобы клиент не ждал таймаута.
+    pa.settle('denied');
   }
 
   /* ------------------------------ Кадры WS ------------------------------ */
@@ -423,6 +700,10 @@ export function createCloudGateway({
     connections.delete(tunnel);
 
     if (tunnel.ready) {
+      for (const pa of [...pendingApprovals.values()]) {
+        if (pa.tunnel !== tunnel) continue;
+        pa.settle('disconnected');
+      }
       for (const p of [...pending.values()]) {
         if (p.tunnel !== tunnel) continue;
         const res = p.res;
@@ -662,6 +943,7 @@ export function createCloudGateway({
     if (!res || res.destroyed || res.writableEnded) return;
     try {
       res.write(msg.data, 'utf8');
+      p.bytes = (p.bytes || 0) + Buffer.byteLength(msg.data, 'utf8');
     } catch {
       // обрыв заметит обработчик close и отправит cancel
     }
@@ -729,6 +1011,12 @@ export function createCloudGateway({
         sendFrame(tunnel, { type: 'pong' });
         break;
       case 'pong':
+        break;
+      case 'approval-response':
+        handleApprovalResponse(tunnel, msg);
+        break;
+      case 'approval-cancel':
+        handleApprovalCancel(tunnel, msg);
         break;
       case 'response-start': {
         const p = pendingFor(tunnel, msg.id);
@@ -803,17 +1091,49 @@ export function createCloudGateway({
   async function serveProxyRequest({ req, res, method, pathname, targetPath, startedAt }) {
     let activePending = null;
     let directStatus = 0;
+    let directBytes = 0;
     let logged = false;
+    let approvedFlag = false;
+    let keyInfo = null;
+    let auditTunnel = null;
+    const ip = clientIpOf(req);
+    const userAgent = clientUserAgentOf(req);
+    const fingerprint = clientFingerprintOf(ip, userAgent);
+
     const logOnce = () => {
       if (logged) return;
       logged = true;
-      const tunnel = activePending ? activePending.tunnel : null;
+      const tunnel = activePending ? activePending.tunnel : auditTunnel;
+      let status = activePending && activePending.status ? activePending.status : directStatus;
+      if (!status) {
+        if (res.writableEnded) status = res.statusCode || 0;
+        else status = 499;
+      }
+      const bytes = activePending ? activePending.bytes || 0 : directBytes;
+      const entry = {
+        at: time(),
+        keyId: keyInfo ? keyInfo.keyId : null,
+        keyLabel: keyInfo ? keyInfo.label : null,
+        fingerprint,
+        ip,
+        method,
+        path: pathname,
+        status,
+        durationMs: Math.max(0, time() - startedAt),
+        bytes,
+        approved: Boolean(approvedFlag),
+      };
+      pushAudit(entry);
+      // Аудит уходит устройству после завершения запроса; доставку не ждём.
+      if (auditTunnel && !auditTunnel.removed) {
+        sendFrame(auditTunnel, { type: 'audit', entry });
+      }
       safeLog({
         scope: 'gateway',
         event: 'request',
         method,
         path: pathname,
-        status: activePending ? activePending.status : directStatus,
+        status,
         ms: Math.max(0, time() - startedAt),
         deviceId: tunnel ? tunnel.deviceId : null,
         accountId: tunnel ? tunnel.accountId : null,
@@ -822,9 +1142,9 @@ export function createCloudGateway({
     res.once('finish', logOnce);
     res.once('close', logOnce);
 
-    const fail = (status, message, type) => {
+    const fail = (status, message, type, extraHeaders = null) => {
       directStatus = status;
-      sendOpenAiError(res, status, message, type);
+      directBytes = sendOpenAiError(res, status, message, type, extraHeaders) || 0;
     };
 
     try {
@@ -836,16 +1156,31 @@ export function createCloudGateway({
         fail(401, 'Неверный или отсутствующий ключ BYOK Dock', 'authentication_error');
         return;
       }
-      const matchedHashId = findKnownHashId(token);
-      if (!matchedHashId) {
+      keyInfo = findKnownKey(token);
+      if (!keyInfo) {
         fail(401, 'Неверный или неизвестный ключ BYOK Dock', 'authentication_error');
         return;
       }
+      const matchedHashId = keyInfo.hashId;
+
+      // Лимит запросов по ключу (по умолчанию 60/мин).
+      const rate = checkKeyRateLimit(matchedHashId);
+      if (!rate.ok) {
+        fail(
+          429,
+          'Слишком много запросов по ключу, попробуйте позже',
+          'rate_limit_error',
+          { 'Retry-After': String(rate.retryAfterSec) },
+        );
+        return;
+      }
+
       let tunnel = pickTunnel(matchedHashId);
       if (!tunnel) {
         fail(503, GATEWAY_OFFLINE_MESSAGE, 'gateway_offline');
         return;
       }
+      auditTunnel = tunnel;
       if (pending.size >= pendingLimit) {
         fail(429, 'Слишком много одновременных запросов через облачный шлюз', 'rate_limit_error');
         return;
@@ -874,9 +1209,60 @@ export function createCloudGateway({
         fail(503, GATEWAY_OFFLINE_MESSAGE, 'gateway_offline');
         return;
       }
+      auditTunnel = tunnel;
       if (pending.size >= pendingLimit) {
         fail(429, 'Слишком много одновременных запросов через облачный шлюз', 'rate_limit_error');
         return;
+      }
+
+      // Новый клиент (пара keyHash + fingerprint) должен быть подтверждён на устройстве.
+      if (hasValidApproval(matchedHashId, fingerprint)) {
+        approvedFlag = true;
+      } else {
+        const result = await waitForApproval({
+          tunnel,
+          res,
+          keyInfo,
+          hashId: matchedHashId,
+          fingerprint,
+          client: { ip, userAgent, fingerprint },
+          method,
+          path: targetPath,
+        });
+        if (result.outcome === 'approved') {
+          // Устройство ответило, но соединение уже умерло — 502.
+          if (tunnel.removed || !tunnel.conn || tunnel.conn.closed) {
+            fail(502, 'Устройство отключилось во время запроса', 'gateway_disconnected');
+            return;
+          }
+          rememberApproval(matchedHashId, fingerprint, result.rememberDays);
+          approvedFlag = true;
+        } else if (result.outcome === 'denied') {
+          fail(403, 'Запрос отклонён на устройстве пользователя', 'approval_denied');
+          return;
+        } else if (result.outcome === 'timeout') {
+          fail(403, 'Подтверждение на устройстве не получено', 'approval_timeout');
+          return;
+        } else if (result.outcome === 'disconnected') {
+          fail(502, 'Устройство отключилось во время запроса', 'gateway_disconnected');
+          return;
+        } else if (result.outcome === 'closed') {
+          directStatus = 503;
+          return;
+        } else {
+          // aborted: клиент оборвал соединение, ответ уже не нужен.
+          if (!directStatus) directStatus = 499;
+          return;
+        }
+        if (res.destroyed || res.writableEnded) return;
+        if (pending.size >= pendingLimit) {
+          fail(429, 'Слишком много одновременных запросов через облачный шлюз', 'rate_limit_error');
+          return;
+        }
+        if (tunnel.removed || !tunnel.conn || tunnel.conn.closed) {
+          fail(502, 'Устройство отключилось во время запроса', 'gateway_disconnected');
+          return;
+        }
       }
 
       const id = crypto.randomUUID();
@@ -888,6 +1274,7 @@ export function createCloudGateway({
         pathname,
         started: false,
         status: 0,
+        bytes: 0,
         removed: false,
         timer: null,
         startedAt,
@@ -1049,12 +1436,27 @@ export function createCloudGateway({
     }
     const hashes = new Set();
     for (const entry of registry.values()) hashes.add(entry.hashId);
-    return { devices, keys: hashes.size, pending: pending.size };
+    pruneApprovals();
+    return {
+      devices,
+      keys: hashes.size,
+      pending: pending.size,
+      pendingApprovals: pendingApprovals.size,
+      approvedClients: approvals.size,
+    };
   }
 
   function close() {
     if (closed) return;
     closed = true;
+    for (const pa of [...pendingApprovals.values()]) {
+      const res = pa.res;
+      if (res && !res.destroyed && !res.writableEnded) {
+        sendOpenAiError(res, 503, 'Облачный шлюз остановлен', 'gateway_unavailable');
+      }
+      pa.settle('closed');
+    }
+    pendingApprovals.clear();
     for (const p of [...pending.values()]) {
       const res = p.res;
       const started = p.started;
@@ -1078,7 +1480,14 @@ export function createCloudGateway({
     connections.clear();
     registry.clear();
     deviceRegistry.clear();
+    approvals.clear();
+    rateBuckets.clear();
   }
 
-  return { handleUpgrade, handleHttp, status, close };
+  /** Копия кольцевого буфера аудита (последние 100 запросов, без тел и секретов). */
+  function audit() {
+    return auditLog.map((entry) => ({ ...entry }));
+  }
+
+  return { handleUpgrade, handleHttp, status, audit, close };
 }

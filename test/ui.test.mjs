@@ -166,7 +166,7 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.21.0');
+  assert.equal(summary.json.version, '0.21.1');
 });
 
 test('ui: HTML содержит основные экраны и элементы управления (v0.10.0, 18 интеграций + устройства + аналитика)', () => {
@@ -335,10 +335,10 @@ test('ui: HTML содержит основные экраны и элемент�
   assert.ok(!/Claude Code|Codex CLI/.test(files.html), 'Claude Code/Codex CLI не упомянуты в HTML');
 });
 
-test('ui v0.21.0: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
+test('ui v0.21.1: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
   const html = files.html;
   const js = files.js;
-  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.21.0']) {
+  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.21.1']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
   assert.ok(html.includes('id="view-account" data-view="account"'));
@@ -404,7 +404,7 @@ test('ui v0.21.0: облачный аккаунт — ник и пароль, б
   assert.ok(files.css.includes('.cloud-recovery-codes'));
 });
 
-test('ui v0.21.0: облачные команды и честное покрытие синхронизации', () => {
+test('ui v0.21.1: облачные команды и честное покрытие синхронизации', () => {
   const js = files.js;
   const css = files.css;
   for (const text of [
@@ -444,7 +444,7 @@ test('ui v0.21.0: облачные команды и честное покрыт
     'участник',
     'cloudTeamsCardHtml()',
     'cloudInviteHtml()',
-    'v0.21.0 · облачный аккаунт',
+    'v0.21.1 · облачный аккаунт',
     'Что синхронизируется',
     'Аккаунт и устройства',
     'Тема, акцент и масштаб',
@@ -458,7 +458,7 @@ test('ui v0.21.0: облачные команды и честное покрыт
     'Не отправляется:',
     'исходные API-ключи провайдеров, vault, пароль, hub-ключ, промпты и ответы',
   ]) {
-    assert.ok(js.includes(text), `в ui.js нет v0.21.0-строки: ${text}`);
+    assert.ok(js.includes(text), `в ui.js нет v0.21.1-строки: ${text}`);
   }
   for (const formId of ['cloudTeamCreateForm', 'cloudTeamJoinForm']) {
     assert.ok(js.includes(`form.id === '${formId}'`), `нет обработчика submit: ${formId}`);
@@ -467,13 +467,13 @@ test('ui v0.21.0: облачные команды и честное покрыт
     assert.ok(js.includes(`action === '${action}'`), `нет обработчика data-action: ${action}`);
   }
   for (const needle of ['.cloud-teams-card', '.cloud-invite-card', '.cloud-invite-code', '.cloud-sync-coverage', '.cloud-not-synced']) {
-    assert.ok(css.includes(needle), `в ui.css нет v0.21.0-стиля: ${needle}`);
+    assert.ok(css.includes(needle), `в ui.css нет v0.21.1-стиля: ${needle}`);
   }
   // Покрытие синхронизации перечислено честно: исключения перечислены отдельной строкой.
   assert.ok(js.includes("calloutHtml('warning', '<strong>Не отправляется:</strong>"), 'исключения синхронизации выделены предупреждением');
 });
 
-test('ui v0.21.0: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
+test('ui v0.21.1: открытый визуал A+B, 12 колонок, сворачиваемые «Связки»/«Команды», экраны и названия', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -553,7 +553,7 @@ test('ui v0.21.0: открытый визуал A+B, 12 колонок, свор
   assert.ok(css.includes('.group-sections'));
 });
 
-test('ui v0.21.0: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
+test('ui v0.21.1: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
   const html = files.html;
   const js = files.js;
   for (const text of [
@@ -598,12 +598,12 @@ test('ui v0.21.0: три типа BYOK-ключей, группы команды
     assert.ok(js.includes(text), `в ui.js нет v0.13-строки: ${text}`);
   }
   assert.ok(!/innerHTML\s*=\s*[^;]*personalKey\.secret/.test(js), 'личный ключ не выводится без esc()');
-  assert.ok(html.includes('v0.21.0'));
+  assert.ok(html.includes('v0.21.1'));
 });
 
 
 
-test('ui v0.21.0: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
+test('ui v0.21.1: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
   const html = files.html;
   const css = files.css;
   assert.ok(html.includes('private key dock'));
@@ -627,7 +627,7 @@ test('ui v0.21.0: стиль Quiet Dock — спокойные панели, т�
 });
 
 
-test('ui v0.21.0: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
+test('ui v0.21.1: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -651,7 +651,7 @@ test('ui v0.21.0: горячие клавиши — разделы 1–9, нас
   assert.ok(css.includes('.hotkey-hint'));
 });
 
-test('ui v0.21.0: выбор удалённого устройства убран, данные remote не ломаются, есть заметка облачного шлюза', () => {
+test('ui v0.21.1: выбор удалённого устройства убран, данные remote не ломаются, есть заметка облачного шлюза', () => {
   const js = files.js;
   const html = files.html;
   const css = files.css;
@@ -705,4 +705,124 @@ test('ui v0.21.0: выбор удалённого устройства убра�
     assert.ok(js.includes(needle), `в ui.js нет карточки облачного шлюза: ${needle}`);
   }
   assert.ok(css.includes('.cloud-gateway-card'), 'нет стиля карточки облачного шлюза');
+});
+
+test('ui v0.21.1: облачный шлюз - подтверждения клиентов, выбор ключей, аудит и настройки Hermes', () => {
+  const js = files.js;
+  const css = files.css;
+  const start = js.indexOf('const CLOUD_GATEWAY_POLL_MS');
+  const end = js.indexOf('function renderAccount', start);
+  assert.ok(start > 0 && end > start, 'не найден блок облачного шлюза');
+  const gatewayBlock = js.slice(start, end);
+
+  // Подтверждения новых клиентов: список с кнопками и data-id, пустой список не выводится.
+  assert.ok(js.includes('cloudGatewayApprovals'));
+  for (const needle of [
+    'function cloudGatewayApprovalsHtml',
+    'cloud-gateway-approvals',
+    'cloud-gateway-approval-actions',
+    'data-action="cloud-gateway-approve"',
+    'data-action="cloud-gateway-deny"',
+    'data-id="${esc(item.id)}"',
+    'Разрешить',
+    'Отклонить',
+    'item.keyLabel',
+    'client.ip',
+    'client.userAgent',
+    "if (!rows || !count) return '';",
+  ]) {
+    assert.ok(gatewayBlock.includes(needle), `в блоке шлюза нет подтверждений: ${needle}`);
+  }
+  assert.ok(js.includes("'/api/cloud/gateway/approvals'"));
+  assert.ok(js.includes('rememberDays'));
+
+  // Выбор ключей: availableKeys, переключатели, предупреждение про ключ хаба по умолчанию.
+  for (const needle of [
+    'availableKeys',
+    'cloud-gateway-key-toggle',
+    'cloud-gateway-key',
+    'aria-pressed',
+    'По умолчанию разрешён только ключ хаба.',
+    'key.label',
+    'key.kind',
+  ]) {
+    assert.ok(gatewayBlock.includes(needle), `в блоке шлюза нет выбора ключей: ${needle}`);
+  }
+  assert.ok(js.includes("'/api/cloud/gateway/keys'"));
+  assert.ok(js.includes('body: { keyIds }'));
+
+  // Аудит: последние 8 записей, поля без тел, пустое состояние.
+  for (const needle of [
+    'CLOUD_GATEWAY_AUDIT_LIMIT = 8',
+    'function cloudGatewayAuditHtml',
+    'cloud-gateway-audit',
+    'entry.status',
+    'entry.durationMs',
+    'entry.method',
+    'entry.path',
+    'entry.ip',
+    'Запросов пока нет',
+  ]) {
+    assert.ok(gatewayBlock.includes(needle), `в блоке шлюза нет аудита: ${needle}`);
+  }
+  for (const forbidden of ['entry.body', 'entry.requestBody', 'entry.responseBody', 'entry.headers']) {
+    assert.ok(!gatewayBlock.includes(forbidden), `аудит не должен выводить тела/заголовки: ${forbidden}`);
+  }
+
+  // Копирование настроек для Hermes.
+  for (const needle of [
+    'data-action="cloud-gateway-copy"',
+    'Скопировать настройки для Hermes',
+    'Base URL:',
+    'API Key: ваш byokdock_...',
+    'Model:',
+    'alias/model',
+    "copyText(cloudGatewayCopyText(), 'Настройки скопированы')",
+    'navigator.clipboard',
+  ]) {
+    assert.ok(js.includes(needle), `нет копирования настроек Hermes: ${needle}`);
+  }
+
+  // Автообновление: опрос раз в 2.8 с, перерисовка только при изменении данных, остановка вне раздела.
+  for (const needle of [
+    'CLOUD_GATEWAY_POLL_MS = 2800',
+    'cloudGatewaySignature',
+    'pollCloudGateway',
+    'function stopCloudGatewayPolling',
+    'clearInterval(state.cloudGatewayTimer)',
+    'syncCloudGatewayPolling',
+    "if (view !== 'account')",
+    "document.addEventListener('visibilitychange'",
+    "window.addEventListener('pagehide'",
+  ]) {
+    assert.ok(js.includes(needle), `нет автообновления шлюза: ${needle}`);
+  }
+  assert.ok(gatewayBlock.includes('started === after'), 'опрос должен сравнивать подпись данных');
+  assert.ok(gatewayBlock.includes('cloudGatewaySignature(state.cloudGateway) !== started'), 'опрос не должен затирать свежие данные');
+  assert.ok(gatewayBlock.includes('renderCloudGatewayCardOnly'), 'опрос обновляет карточку');
+  assert.ok(/state\.cloudGatewayTimer\s*=\s*setInterval/.test(gatewayBlock));
+  assert.ok(/catch\s*\{[^}]*Ошибки фонового опроса не показываем/.test(gatewayBlock));
+
+  // Нет сырых секретов и хешей в разметке шлюза.
+  for (const forbidden of ['secretKey', 'keyHash', 'keySalt', 'apiKey', 'rawKey', 'state.key', 'Authorization']) {
+    assert.ok(!gatewayBlock.includes(forbidden), `в блоке шлюза не должно быть сырых секретов: ${forbidden}`);
+  }
+  assert.ok(!/[—–]/.test(gatewayBlock), 'в блоке шлюза не должно быть длинных тире');
+
+  // Стили Quiet Dock: карточки подтверждений, ключи, mono-аудит, мобильная адаптация.
+  for (const needle of [
+    '.cloud-gateway-approvals',
+    '.cloud-gateway-approval-actions',
+    '.cloud-gateway-key',
+    '.cloud-gateway-key.is-allowed',
+    '.cloud-gateway-audit',
+    '.cloud-gateway-audit-list',
+    '.cloud-gateway-audit-row',
+    '@media (max-width: 760px)',
+  ]) {
+    assert.ok(css.includes(needle), `в ui.css нет стиля шлюза: ${needle}`);
+  }
+  const cssStart = css.indexOf('/* v0.21.1: облачный шлюз - подтверждения');
+  assert.ok(cssStart > 0, 'нет блока стилей облачного шлюза');
+  assert.ok(!/[—–]/.test(css.slice(cssStart)), 'в стилях шлюза не должно быть длинных тире');
 });

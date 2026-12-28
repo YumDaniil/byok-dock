@@ -20,7 +20,7 @@ function fakeHash(seed) {
 function writeKeyFiles(home) {
   const hub = createHubKeyRecord(generateHubKey());
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    version: '0.21.0',
+    version: '0.21.1',
     createdAt: '2026-12-28T10:00:00.000Z',
     keyHash: hub.keyHash,
     keySalt: hub.keySalt,
@@ -258,7 +258,12 @@ test('collectGatewayKeyVerifiers: собирает hub/team/personal хеши и
       },
     }));
 
-    const keys = collectGatewayKeyVerifiers({ home, teamStore: null, now: () => Date.parse(t) });
+    const keys = collectGatewayKeyVerifiers({
+      home,
+      teamStore: null,
+      now: () => Date.parse(t),
+      allowedKeyIds: ['hub', 'key_aaaaaaaaaaaaaaaa', 'key_bbbbbbbbbbbbbbbb', 'key_dddddddddddddddd'],
+    });
     assert.equal(keys.length, 4, 'hub + team + personal в команде + personal вне команды');
 
     const hub = keys.find((item) => item.keyId === 'hub');
@@ -327,6 +332,49 @@ test('collectGatewayKeyVerifiers: битые и отсутствующие фа�
   }
 });
 
+test('collectGatewayKeyVerifiers: allowlist — по умолчанию hub, фильтр из cloud.json, пустой список', () => {
+  const home = makeTempHome('byokdock-v021-allowlist-');
+  const TEAM_KEY = 'key_1111111111111111';
+  const PERSONAL_KEY = 'key_2222222222222222';
+  try {
+    writeKeyFiles(home);
+
+    // Без cloud.json разрешён только ключ хаба (безопасный дефолт).
+    assert.deepEqual(collectGatewayKeyVerifiers({ home }).map((item) => item.keyId), ['hub']);
+
+    // gatewayKeyIds: null или не массив — тоже дефолт hub.
+    writeCloud(home, { schemaVersion: 1, gatewayKeyIds: null });
+    assert.deepEqual(collectGatewayKeyVerifiers({ home }).map((item) => item.keyId), ['hub']);
+    writeCloud(home, { schemaVersion: 1, gatewayKeyIds: 'hub' });
+    assert.deepEqual(collectGatewayKeyVerifiers({ home }).map((item) => item.keyId), ['hub']);
+
+    // Фильтр по массиву из cloud.json: строго только перечисленные keyId.
+    writeCloud(home, { schemaVersion: 1, gatewayKeyIds: [TEAM_KEY, PERSONAL_KEY] });
+    assert.deepEqual(
+      collectGatewayKeyVerifiers({ home }).map((item) => item.keyId).sort(),
+      [PERSONAL_KEY, TEAM_KEY].sort(),
+    );
+
+    // Явный allowedKeyIds важнее cloud.json.
+    writeCloud(home, { schemaVersion: 1, gatewayKeyIds: ['hub'] });
+    assert.deepEqual(
+      collectGatewayKeyVerifiers({ home, allowedKeyIds: [PERSONAL_KEY] }).map((item) => item.keyId),
+      [PERSONAL_KEY],
+    );
+    assert.deepEqual(
+      collectGatewayKeyVerifiers({ home, allowedKeyIds: ['hub', TEAM_KEY] }).map((item) => item.keyId).sort(),
+      ['hub', TEAM_KEY].sort(),
+    );
+
+    // Пустой массив (явный или в cloud.json) — ни одного ключа.
+    assert.deepEqual(collectGatewayKeyVerifiers({ home, allowedKeyIds: [] }), []);
+    writeCloud(home, { schemaVersion: 1, gatewayKeyIds: [] });
+    assert.deepEqual(collectGatewayKeyVerifiers({ home }), []);
+  } finally {
+    removeDir(home);
+  }
+});
+
 // MARK: CloudGatewayAgent
 
 test('CloudGatewayAgent: hello, JSON/SSE, cancel, refreshKeys, реконнект и stop', async () => {
@@ -335,6 +383,7 @@ test('CloudGatewayAgent: hello, JSON/SSE, cancel, refreshKeys, реконнек�
     serverUrl: 'https://cloud.example.test/',
     token: 'cloud-session-token-abc',
     account: { id: 'acc_1', nick: 'Tester' },
+    gatewayKeyIds: ['hub', 'key_1111111111111111', 'key_2222222222222222'],
   });
   const local = await startLocalGateway();
   FakeWebSocket.reset();
@@ -585,6 +634,227 @@ test('CloudGatewayAgent: status без токена — loggedIn:false, подк
     });
     assert.equal(agent3.status().gatewayUrl, 'wss://override.example/v1/gateway/ws');
   } finally {
+    removeDir(home);
+  }
+});
+
+test('CloudGatewayAgent: availableKeys отдаёт ключи с allowed и без хешей', () => {
+  const { home } = makeAgentHome({
+    schemaVersion: 1,
+    token: 'cloud-token',
+    gatewayKeyIds: ['hub', 'key_1111111111111111'],
+  });
+  try {
+    const agent = new CloudGatewayAgent({ home, WebSocketImpl: FakeWebSocket });
+    const list = agent.availableKeys();
+    assert.equal(list.length, 3);
+    assert.deepEqual(list.find((item) => item.keyId === 'hub'), {
+      keyId: 'hub', label: 'Ключ хаба', kind: 'hub', teamId: null, allowed: true,
+    });
+    assert.deepEqual(list.find((item) => item.keyId === 'key_1111111111111111'), {
+      keyId: 'key_1111111111111111', label: 'Командный ключ', kind: 'team', teamId: TEAM_ID, allowed: true,
+    });
+    assert.deepEqual(list.find((item) => item.keyId === 'key_2222222222222222'), {
+      keyId: 'key_2222222222222222', label: 'Личный ключ', kind: 'personal', teamId: null, allowed: false,
+    });
+    for (const item of list) {
+      assert.deepEqual(Object.keys(item).sort(), ['allowed', 'keyId', 'kind', 'label', 'teamId']);
+    }
+    const text = JSON.stringify(list);
+    assert.equal(text.includes('keyHash'), false, 'хешей в availableKeys нет');
+    assert.equal(text.includes('keySalt'), false);
+    assert.equal(text.includes('keyKdf'), false);
+    assert.equal(agent.status().keys, 2);
+
+    // Без gatewayKeyIds разрешён только hub.
+    writeCloud(home, { schemaVersion: 1, token: 'cloud-token' });
+    assert.deepEqual(
+      agent.availableKeys().filter((item) => item.allowed).map((item) => item.keyId),
+      ['hub'],
+    );
+    assert.equal(agent.status().keys, 1);
+
+    // Пустой allowlist — не разрешён и не зарегистрирован ни один ключ.
+    writeCloud(home, { schemaVersion: 1, token: 'cloud-token', gatewayKeyIds: [] });
+    assert.equal(agent.availableKeys().some((item) => item.allowed), false);
+    assert.equal(agent.status().keys, 0);
+  } finally {
+    removeDir(home);
+  }
+});
+
+test('CloudGatewayAgent: approval-request, respondApproval, approval-cancel, лимит 20 и аудит 50', async () => {
+  const NOW = 1_800_000_000_000;
+  const { home } = makeAgentHome({
+    schemaVersion: 1,
+    serverUrl: 'https://cloud.example.test',
+    token: 'cloud-token',
+    gatewayKeyIds: ['hub'],
+  });
+  FakeWebSocket.reset();
+  const agent = new CloudGatewayAgent({
+    home,
+    WebSocketImpl: FakeWebSocket,
+    now: () => NOW,
+    reconnectBaseMs: 60_000,
+    reconnectMaxMs: 60_000,
+  });
+  try {
+    agent.start();
+    const ws = FakeWebSocket.instances[0];
+    ws.serverOpen();
+    ws.serverSend({ type: 'ready' });
+    assert.equal(agent.status().connected, true);
+    assert.deepEqual(agent.pendingApprovals(), []);
+    assert.deepEqual(agent.audit(), []);
+
+    const client = { ip: '203.0.113.10', userAgent: 'Hermes/1.0', fingerprint: 'fp-abc123' };
+    ws.serverSend({
+      type: 'approval-request',
+      id: 'ap-1',
+      keyId: 'key_1111111111111111',
+      keyLabel: 'Командный ключ',
+      client,
+      method: 'POST',
+      path: '/v1/chat/completions',
+    });
+    let pending = agent.pendingApprovals();
+    assert.equal(pending.length, 1);
+    assert.deepEqual(pending[0], {
+      id: 'ap-1',
+      keyId: 'key_1111111111111111',
+      keyLabel: 'Командный ключ',
+      client,
+      method: 'POST',
+      path: '/v1/chat/completions',
+      at: NOW,
+    });
+    // pendingApprovals возвращает копию.
+    pending[0].id = 'changed';
+    pending[0].client.ip = '0.0.0.0';
+    pending.push({ id: 'fake' });
+    assert.equal(agent.pendingApprovals().length, 1);
+    assert.equal(agent.pendingApprovals()[0].id, 'ap-1');
+    assert.equal(agent.pendingApprovals()[0].client.ip, '203.0.113.10');
+
+    ws.serverSend({
+      type: 'approval-request',
+      id: 'ap-2',
+      keyId: 'hub',
+      keyLabel: 'Ключ хаба',
+      client: { ip: '198.51.100.7', userAgent: 'curl/8.0', fingerprint: 'fp-def456' },
+      method: 'GET',
+      path: '/v1/models',
+    });
+    assert.equal(agent.pendingApprovals().length, 2);
+
+    // Ответ на заявку: кадр approval-response и удаление из списка.
+    assert.equal(agent.respondApproval('missing', true), false);
+    assert.equal(agent.respondApproval('ap-1', true, { rememberDays: 7 }), true);
+    assert.deepEqual(framesFor(ws, 'ap-1'), [{
+      type: 'approval-response',
+      id: 'ap-1',
+      approved: true,
+      rememberDays: 7,
+    }]);
+    assert.equal(agent.respondApproval('ap-1', true), false, 'повторный ответ невозможен');
+    assert.equal(framesFor(ws, 'ap-1').length, 1);
+    assert.equal(agent.pendingApprovals().length, 1);
+
+    assert.equal(agent.respondApproval('ap-2', false), true);
+    assert.deepEqual(framesFor(ws, 'ap-2'), [{
+      type: 'approval-response',
+      id: 'ap-2',
+      approved: false,
+      rememberDays: 30,
+    }]);
+    assert.deepEqual(agent.pendingApprovals(), []);
+
+    // approval-cancel убирает заявку без ответа.
+    ws.serverSend({
+      type: 'approval-request',
+      id: 'ap-3',
+      keyId: 'hub',
+      keyLabel: 'Ключ хаба',
+      client: { ip: '1.1.1.1', userAgent: 'x', fingerprint: 'fp-3' },
+      method: 'GET',
+      path: '/v1/models',
+    });
+    assert.equal(agent.pendingApprovals().length, 1);
+    ws.serverSend({ type: 'approval-cancel', id: 'ap-3' });
+    assert.deepEqual(agent.pendingApprovals(), []);
+    assert.equal(agent.respondApproval('ap-3', true), false);
+    assert.equal(framesFor(ws, 'ap-3').length, 0);
+
+    // Не больше 20 pending: старые вытесняются.
+    for (let i = 0; i < 25; i += 1) {
+      ws.serverSend({
+        type: 'approval-request',
+        id: `ap-cap-${i}`,
+        keyId: 'hub',
+        keyLabel: 'Ключ хаба',
+        client: { ip: '1.2.3.4', userAgent: 'ua', fingerprint: `fp-${i}` },
+        method: 'GET',
+        path: '/v1/models',
+      });
+    }
+    pending = agent.pendingApprovals();
+    assert.equal(pending.length, 20);
+    assert.equal(pending[0].id, 'ap-cap-5');
+    assert.equal(pending.at(-1).id, 'ap-cap-24');
+
+    // Аудит: последние 50 записей, audit() возвращает копию.
+    for (let i = 0; i < 55; i += 1) {
+      ws.serverSend({
+        type: 'audit',
+        entry: {
+          at: NOW + i, keyId: 'hub', keyLabel: 'Ключ хаба', fingerprint: 'fp', ip: '1.2.3.4',
+          method: 'GET', path: `/v1/models?i=${i}`, status: 200, durationMs: 5, bytes: 10, approved: true,
+        },
+      });
+    }
+    const audit = agent.audit();
+    assert.equal(audit.length, 50);
+    assert.equal(audit[0].at, NOW + 5);
+    assert.equal(audit.at(-1).at, NOW + 54);
+    audit[0].status = 500;
+    assert.equal(agent.audit()[0].status, 200, 'audit() возвращает копию');
+    ws.serverSend({ type: 'audit', entry: null });
+    assert.equal(agent.audit().length, 50, 'некорректная запись аудита пропускается');
+
+    // stop очищает pending, аудит остаётся.
+    agent.stop();
+    assert.deepEqual(agent.pendingApprovals(), []);
+    assert.equal(agent.audit().length, 50);
+
+    // Обрыв сокета тоже очищает pending.
+    FakeWebSocket.reset();
+    const agent2 = new CloudGatewayAgent({
+      home,
+      WebSocketImpl: FakeWebSocket,
+      now: () => NOW,
+      reconnectBaseMs: 60_000,
+      reconnectMaxMs: 60_000,
+    });
+    agent2.start();
+    const ws2 = FakeWebSocket.instances[0];
+    ws2.serverOpen();
+    ws2.serverSend({ type: 'ready' });
+    ws2.serverSend({
+      type: 'approval-request',
+      id: 'ap-close',
+      keyId: 'hub',
+      keyLabel: 'Ключ хаба',
+      client: { ip: '1.2.3.4', userAgent: 'ua', fingerprint: 'fp-close' },
+      method: 'GET',
+      path: '/v1/models',
+    });
+    assert.equal(agent2.pendingApprovals().length, 1);
+    ws2.serverClose();
+    assert.deepEqual(agent2.pendingApprovals(), []);
+    agent2.stop();
+  } finally {
+    agent.stop();
     removeDir(home);
   }
 });

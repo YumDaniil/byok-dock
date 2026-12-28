@@ -325,7 +325,7 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
-    /* v0.21.0: облачный аккаунт и синхронизация через VPS */
+    /* v0.21.1: облачный аккаунт и синхронизация через VPS */
     cloudStatus: null,
     cloudSessions: [],
     cloudError: null,
@@ -336,12 +336,14 @@
     cloudAnalytics: null,
     cloudAnalyticsError: null,
     cloudAnalyticsLoading: false,
-    /* v0.21.0: облачные команды, приглашения и покрытие синхронизации */
+    /* v0.21.1: облачные команды, приглашения и покрытие синхронизации */
     cloudTeams: [],
     cloudTeamsError: null,
     cloudInvite: null,
-    /* v0.21.0: облачный шлюз VPS -> устройство */
+    /* v0.21.1: облачный шлюз VPS -> устройство */
     cloudGateway: null,
+    cloudGatewayTimer: null,
+    cloudGatewayPolling: false,
     /* v0.12.0: коллекция команд и одна связка */
     selectedGroupId: null,
     navGroupCollapsed: null,
@@ -580,7 +582,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.21.0';
+    return '0.21.1';
   }
 
   function activePortNumber() {
@@ -1101,6 +1103,7 @@
     if (view !== 'account') {
       state.cloudRecoveryCodes = [];
       state.cloudInvite = null;
+      stopCloudGatewayPolling();
     }
     if (view !== 'settings') {
       state.logsKind = null;
@@ -1137,7 +1140,7 @@
     loadView(view);
   }
 
-  /* v0.21.0: горячие клавиши — разделы, настройки и масштаб */
+  /* v0.21.1: горячие клавиши — разделы, настройки и масштаб */
   const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
   const UI_ZOOM_MIN = 0.8;
   const UI_ZOOM_MAX = 1.6;
@@ -1592,7 +1595,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.21.0 · токены</p>
+        <p class="eyebrow">v0.21.1 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2215,7 +2218,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.21.0: облачный аккаунт и синхронизация через VPS                */
+  /* v0.21.1: облачный аккаунт и синхронизация через VPS                */
   /* ------------------------------------------------------------------ */
 
   const CLOUD_PREF_KEYS = ['theme', 'accent', 'zoom'];
@@ -2375,7 +2378,7 @@
     const s = state.cloudStatus || {};
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.21.0 · облачный аккаунт</p>
+        <p class="eyebrow">v0.21.1 · облачный аккаунт</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, облачные команды, привязанные устройства и зашифрованные настройки. Локальные аккаунты больше не создаются; без входа приложение работает локально.</p>
       </div>
@@ -2729,37 +2732,314 @@
     </div>`;
   }
 
+  const CLOUD_GATEWAY_POLL_MS = 2800;
+  const CLOUD_GATEWAY_AUDIT_LIMIT = 8;
+  const CLOUD_GATEWAY_APPROVAL_REMEMBER_DAYS = 7;
+
+  function cloudGatewayApprovalsList(g) {
+    return g && Array.isArray(g.approvals) ? g.approvals : [];
+  }
+
+  function cloudGatewayAuditList(g) {
+    return g && Array.isArray(g.audit) ? g.audit : [];
+  }
+
+  function cloudGatewayAvailableKeyList(g) {
+    return g && Array.isArray(g.availableKeys) ? g.availableKeys : [];
+  }
+
+  function cloudGatewayEnabled(g) {
+    const source = g && typeof g === 'object' ? g : (state.cloudGateway || {});
+    const s = state.cloudStatus || {};
+    return Boolean(source.enabled !== undefined ? source.enabled : s.gatewayEnabled);
+  }
+
+  function cloudGatewayBaseUrl(g, s) {
+    const source = g && typeof g === 'object' ? g : {};
+    const status = s && typeof s === 'object' ? s : (state.cloudStatus || {});
+    const base = String(source.serverUrl || status.serverUrl || '').replace(/\/+$/, '');
+    return base ? `${base}/v1` : '/v1';
+  }
+
+  function cloudGatewayKeyAllowed(g, key) {
+    if (!key || !key.keyId) return false;
+    if (typeof key.allowed === 'boolean') return key.allowed;
+    const ids = g && Array.isArray(g.gatewayKeyIds) ? g.gatewayKeyIds : [];
+    return ids.map(String).includes(String(key.keyId));
+  }
+
+  function cloudGatewayKeyKindLabel(key) {
+    const kind = String(key && key.kind ? key.kind : '');
+    if (kind === 'hub') return 'ключ хаба';
+    if (kind === 'team') return 'командный';
+    if (kind === 'personal') return 'личный';
+    if (kind === 'personal-outside') return 'личный вне команды';
+    return kind || 'BYOK-ключ';
+  }
+
+  function cloudGatewayTime(iso) {
+    if (!iso) return 'время не указано';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return 'время не указано';
+    try {
+      return date.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch {
+      return date.toISOString();
+    }
+  }
+
+  function cloudGatewayApprovalsHtml(g, busy = '') {
+    const approvals = cloudGatewayApprovalsList(g);
+    let count = 0;
+    const rows = approvals.map((item) => {
+      if (!item || !item.id) return '';
+      count += 1;
+      const client = item.client && typeof item.client === 'object' ? item.client : {};
+      const keyLabel = item.keyLabel || item.keyId || 'BYOK-ключ';
+      const ip = client.ip || 'адрес не указан';
+      const agent = client.userAgent || 'клиент не указан';
+      const method = String(item.method || 'GET').toUpperCase();
+      const path = item.path || '/';
+      return `<li class="cloud-gateway-approval">
+        <div class="cloud-gateway-approval-info">
+          <div class="cloud-gateway-approval-head">
+            <strong>${esc(keyLabel)}</strong>
+            <span class="cloud-gateway-approval-time">${esc(cloudGatewayTime(item.at))}</span>
+          </div>
+          <div class="cloud-gateway-approval-request"><span class="gw-method">${esc(method)}</span><code>${esc(path)}</code></div>
+          <div class="cloud-gateway-approval-client">IP: <code>${esc(ip)}</code></div>
+          <div class="cloud-gateway-approval-agent">${esc(agent)}</div>
+        </div>
+        <div class="cloud-gateway-approval-actions">
+          <button class="btn btn-small btn-primary" type="button" data-action="cloud-gateway-approve" data-id="${esc(item.id)}" ${busy}>Разрешить</button>
+          <button class="btn btn-small btn-danger-ghost" type="button" data-action="cloud-gateway-deny" data-id="${esc(item.id)}" ${busy}>Отклонить</button>
+        </div>
+      </li>`;
+    }).join('');
+    if (!rows || !count) return '';
+    return `<div class="cloud-gateway-approvals" id="cloudGatewayApprovals">
+      <div class="cloud-gateway-section-head">
+        <h4>Подтверждение клиентов</h4>
+        <span class="badge badge--update">ждут ответа: ${esc(String(count))}</span>
+      </div>
+      <p class="field-hint">Новый клиент обращается к шлюзу с вашим BYOK-ключом. Разрешите, если это ваш клиент (например, Hermes), или отклоните запрос. Разрешение запоминается на ${esc(String(CLOUD_GATEWAY_APPROVAL_REMEMBER_DAYS))} дней.</p>
+      <ul class="cloud-gateway-approval-list">${rows}</ul>
+    </div>`;
+  }
+
+  function cloudGatewayKeysHtml(g, busy = '') {
+    const keys = cloudGatewayAvailableKeyList(g).filter((key) => key && key.keyId);
+    if (!keys.length) return '';
+    let selected = 0;
+    const rows = keys.map((key) => {
+      const allowed = cloudGatewayKeyAllowed(g, key);
+      if (allowed) selected += 1;
+      const label = key.label || 'BYOK-ключ';
+      return `<button class="cloud-gateway-key${allowed ? ' is-allowed' : ''}" type="button" data-action="cloud-gateway-key-toggle" data-key-id="${esc(key.keyId)}" aria-pressed="${allowed ? 'true' : 'false'}" ${busy}>
+        <span class="cloud-gateway-key-box" aria-hidden="true">${allowed ? '✓' : ''}</span>
+        <span class="cloud-gateway-key-text">
+          <span class="cloud-gateway-key-label">${esc(label)}</span>
+          <span class="cloud-gateway-key-kind">${esc(cloudGatewayKeyKindLabel(key))}</span>
+        </span>
+      </button>`;
+    }).join('');
+    return `<div class="cloud-gateway-keys" id="cloudGatewayKeys">
+      <div class="cloud-gateway-section-head">
+        <h4>Ключи для облачного шлюза</h4>
+        <span class="muted">выбрано ${esc(String(selected))} из ${esc(String(keys.length))}</span>
+      </div>
+      <p class="field-hint">По умолчанию разрешён только ключ хаба. Отметьте другие BYOK-ключи, которым можно входить через облачный шлюз; выбор сохраняется сразу.</p>
+      <div class="cloud-gateway-key-list" role="group" aria-label="Ключи для облачного шлюза">${rows}</div>
+    </div>`;
+  }
+
+  function cloudGatewayAuditHtml(g) {
+    const audit = cloudGatewayAuditList(g);
+    const latest = audit.slice(-CLOUD_GATEWAY_AUDIT_LIMIT).reverse();
+    const rows = latest.map((entry) => {
+      if (!entry || typeof entry !== 'object') return '';
+      const statusRaw = entry.status === null || entry.status === undefined || entry.status === '' ? NaN : Number(entry.status);
+      const hasStatus = Number.isFinite(statusRaw);
+      const ok = hasStatus && statusRaw >= 200 && statusRaw < 400;
+      const method = String(entry.method || 'GET').toUpperCase();
+      const path = entry.path || '/';
+      const keyLabel = entry.keyLabel || entry.keyId || 'BYOK-ключ';
+      const ip = entry.ip || 'адрес не указан';
+      const durationRaw = Number(entry.durationMs);
+      const durationText = Number.isFinite(durationRaw) ? `${Math.round(durationRaw)} мс` : 'без замера';
+      const flag = entry.approved === false ? '<span class="cloud-gateway-audit-flag">клиент не подтверждён</span>' : '';
+      return `<li class="cloud-gateway-audit-row${ok ? '' : ' is-failed'}">
+        <span class="cloud-gateway-audit-time">${esc(cloudGatewayTime(entry.at))}</span>
+        <span class="cloud-gateway-audit-key">${esc(keyLabel)}</span>
+        <span class="cloud-gateway-audit-request"><span class="gw-method">${esc(method)}</span><code>${esc(path)}</code></span>
+        <span class="cloud-gateway-audit-ip">${esc(ip)}</span>
+        <span class="cloud-gateway-audit-status">${esc(hasStatus ? String(Math.round(statusRaw)) : 'нет')}</span>
+        <span class="cloud-gateway-audit-duration">${esc(durationText)}</span>
+        ${flag}
+      </li>`;
+    }).join('');
+    if (!rows) {
+      return `<div class="cloud-gateway-audit" id="cloudGatewayAudit">
+        <div class="cloud-gateway-section-head"><h4>Последние запросы</h4></div>
+        <p class="cloud-gateway-audit-empty">Запросов пока нет</p>
+      </div>`;
+    }
+    const shown = latest.filter((entry) => entry && typeof entry === 'object').length;
+    return `<div class="cloud-gateway-audit" id="cloudGatewayAudit">
+      <div class="cloud-gateway-section-head">
+        <h4>Последние запросы</h4>
+        <span class="muted">показаны ${esc(String(shown))} из ${esc(String(audit.length))}</span>
+      </div>
+      <ul class="cloud-gateway-audit-list">${rows}</ul>
+    </div>`;
+  }
+
+  function cloudGatewayDefaultModel() {
+    const groups = state.models && Array.isArray(state.models.groups) ? state.models.groups : [];
+    for (const group of groups) {
+      const models = group && Array.isArray(group.models) ? group.models : [];
+      for (const model of models) {
+        if (model && model.id) return String(model.id);
+      }
+    }
+    const integrationModels = Array.isArray(state.integrationModels) ? state.integrationModels : [];
+    for (const model of integrationModels) {
+      if (model && model.id) return String(model.id);
+    }
+    return 'alias/model';
+  }
+
+  function cloudGatewayCopyText() {
+    const g = state.cloudGateway || {};
+    const s = state.cloudStatus || {};
+    return `Base URL: ${cloudGatewayBaseUrl(g, s)}\nAPI Key: ваш byokdock_...\nModel: ${cloudGatewayDefaultModel()}`;
+  }
+
   function cloudGatewayCardHtml() {
     const g = state.cloudGateway || {};
     const s = state.cloudStatus || {};
-    const enabled = Boolean(g.enabled !== undefined ? g.enabled : s.gatewayEnabled);
+    const enabled = cloudGatewayEnabled(g);
     const connected = Boolean(g.connected);
     const stateLabel = !enabled ? 'выключен' : connected ? 'подключён' : (g.state === 'logged-out' ? 'нет входа' : 'подключается');
     const badgeClass = enabled && connected ? 'badge--success' : '';
-    const base = String(g.serverUrl || s.serverUrl || '').replace(/\/+$/, '');
-    const origin = base ? `${base}/v1` : '/v1';
+    const baseUrl = cloudGatewayBaseUrl(g, s);
+    const busy = state.cloudBusy ? 'disabled' : '';
     const error = g.lastError ? `<div class="callout callout--warning callout--spaced"><span class="callout-icon">${ICONS.warning}</span><div><strong>Облачный шлюз:</strong> ${esc(g.lastError)}</div></div>` : '';
-    return `<div class="card card-pad cloud-gateway-card">
+    const approvals = cloudGatewayApprovalsHtml(g, busy);
+    const keys = cloudGatewayKeysHtml(g, busy);
+    const audit = (enabled || cloudGatewayAuditList(g).length) ? cloudGatewayAuditHtml(g) : '';
+    return `<div class="card card-pad cloud-gateway-card" id="cloudGatewayCard">
       <div class="card-head"><h3>Облачный шлюз</h3><span class="badge ${badgeClass}">${esc(stateLabel)}</span></div>
       <p class="card-text">Принимает запросы на VPS по вашему byok-ключу и передаёт их на это устройство. Ключи провайдеров остаются в локальном vault и используются только вашим шлюзом.</p>
       <p class="field-hint">Устройство должно быть включено и подключено к интернету, чтобы облачный шлюз мог передать запрос вашему локальному BYOK Dock. Тексты запросов и ответов проходят через VPS транзитом; на VPS не хранятся ключи провайдеров и vault.</p>
       <div class="cloud-sync-summary">
         <div><span class="muted">Ключей зарегистрировано</span><strong>${esc(String(g.keys ?? 0))}</strong></div>
         <div><span class="muted">Запросов в работе</span><strong>${esc(String(g.pendingRequests ?? 0))}</strong></div>
-        <div><span class="muted">Вход</span><strong><code>${esc(origin)}</code></strong></div>
+        <div><span class="muted">Вход</span><strong><code>${esc(baseUrl)}</code></strong></div>
       </div>
       ${error}
+      ${approvals}
       <div class="error-actions">
-        <button class="btn btn-small ${enabled ? '' : 'btn-primary'}" type="button" data-action="cloud-gateway-toggle" data-enabled="${enabled ? 'false' : 'true'}" ${state.cloudBusy ? 'disabled' : ''}>${enabled ? 'Выключить облачный шлюз' : 'Включить облачный шлюз'}</button>
-        ${enabled ? `<button class="btn btn-small" type="button" data-action="cloud-gateway-refresh" ${state.cloudBusy ? 'disabled' : ''}>Обновить ключи</button>` : ''}
+        <button class="btn btn-small ${enabled ? '' : 'btn-primary'}" type="button" data-action="cloud-gateway-toggle" data-enabled="${enabled ? 'false' : 'true'}" ${busy}>${enabled ? 'Выключить облачный шлюз' : 'Включить облачный шлюз'}</button>
+        <button class="btn btn-small" type="button" data-action="cloud-gateway-copy" ${busy}>Скопировать настройки для Hermes</button>
+        ${enabled ? `<button class="btn btn-small" type="button" data-action="cloud-gateway-refresh" ${busy}>Обновить ключи</button>` : ''}
       </div>
-      <p class="field-hint">Для Hermes и других клиентов укажите адрес <code>${esc(origin)}</code> и ключ <code>byokdock_...</code>. Запрос идёт только на это устройство; выбрать другое устройство нельзя.</p>
+      ${keys}
+      ${audit}
+      <p class="field-hint">Для Hermes и других клиентов укажите адрес <code>${esc(baseUrl)}</code> и ключ <code>byokdock_...</code>. Запрос идёт только на это устройство; выбрать другое устройство нельзя.</p>
     </div>`;
+  }
+
+  function cloudGatewaySignature(g) {
+    if (!g || typeof g !== 'object') return '';
+    const approvals = cloudGatewayApprovalsList(g).map((item) => (item ? [item.id, item.keyId, item.keyLabel, item.at, item.method, item.path, item.client && item.client.ip, item.client && item.client.userAgent] : null));
+    const audit = cloudGatewayAuditList(g).slice(-CLOUD_GATEWAY_AUDIT_LIMIT).map((item) => (item ? [item.at, item.keyId, item.keyLabel, item.ip, item.method, item.path, item.status, item.durationMs, item.approved] : null));
+    const keys = cloudGatewayAvailableKeyList(g).map((key) => (key ? [key.keyId, key.label, key.kind, key.teamId || null, cloudGatewayKeyAllowed(g, key)] : null));
+    try {
+      return JSON.stringify([
+        cloudGatewayEnabled(g),
+        Boolean(g.connected),
+        g.state || '',
+        g.keys ?? 0,
+        g.pendingRequests ?? 0,
+        g.lastError || '',
+        g.serverUrl || '',
+        approvals,
+        audit,
+        keys,
+        Array.isArray(g.gatewayKeyIds) ? g.gatewayKeyIds : [],
+      ]);
+    } catch {
+      return '';
+    }
+  }
+
+  function stopCloudGatewayPolling() {
+    if (state.cloudGatewayTimer) {
+      clearInterval(state.cloudGatewayTimer);
+      state.cloudGatewayTimer = null;
+    }
+  }
+
+  function cloudGatewayPollingWanted() {
+    if (state.view !== 'account') return false;
+    if (typeof document !== 'undefined' && document.hidden) return false;
+    if (!state.cloudStatus || !state.cloudStatus.loggedIn) return false;
+    return cloudGatewayEnabled();
+  }
+
+  function startCloudGatewayPolling() {
+    if (state.cloudGatewayTimer) return;
+    state.cloudGatewayTimer = setInterval(() => { pollCloudGateway(); }, CLOUD_GATEWAY_POLL_MS);
+  }
+
+  function syncCloudGatewayPolling() {
+    if (cloudGatewayPollingWanted()) startCloudGatewayPolling();
+    else stopCloudGatewayPolling();
+  }
+
+  function renderCloudGatewayCardOnly() {
+    const current = $('cloudGatewayCard');
+    if (!current || state.view !== 'account') return false;
+    const holder = document.createElement('div');
+    holder.innerHTML = cloudGatewayCardHtml();
+    const next = holder.firstElementChild;
+    if (!next) return false;
+    current.replaceWith(next);
+    return true;
+  }
+
+  async function pollCloudGateway() {
+    if (!cloudGatewayPollingWanted()) {
+      stopCloudGatewayPolling();
+      return;
+    }
+    if (state.cloudGatewayPolling || state.cloudBusy) return;
+    state.cloudGatewayPolling = true;
+    try {
+      const started = cloudGatewaySignature(state.cloudGateway);
+      const reply = await cloudAccountApi('/api/cloud/gateway');
+      if (!cloudGatewayPollingWanted()) {
+        stopCloudGatewayPolling();
+        return;
+      }
+      if (!reply || typeof reply !== 'object') return;
+      if (cloudGatewaySignature(state.cloudGateway) !== started) return;
+      const after = cloudGatewaySignature(reply);
+      if (started === after) return;
+      state.cloudGateway = reply;
+      if (!renderCloudGatewayCardOnly()) renderAccount();
+    } catch {
+      // Ошибки фонового опроса не показываем: карточка остаётся с последними данными.
+    } finally {
+      state.cloudGatewayPolling = false;
+    }
   }
 
   function renderAccount() {
     const el = $('accountContent');
     if (!el) return;
+    syncCloudGatewayPolling();
     let html = accountHeadHtml();
     const status = state.cloudStatus;
     if (!status) {
@@ -2904,6 +3184,7 @@
   }
 
   async function accountLogout() {
+    stopCloudGatewayPolling();
     try {
       await cloudAccountApi('/api/cloud/logout', { method: 'POST', body: {} });
     } catch { /* локальную сессию всё равно забываем */ }
@@ -3022,6 +3303,7 @@
       const reply = await cloudAccountApi('/api/cloud/gateway', { method: 'POST', body: { enabled: Boolean(enabled) } });
       state.cloudGateway = reply || null;
       if (state.cloudStatus) state.cloudStatus = { ...state.cloudStatus, gatewayEnabled: Boolean(reply && reply.enabled) };
+      syncCloudGatewayPolling();
       toast(enabled ? 'Облачный шлюз включён' : 'Облачный шлюз выключен', 'success');
       await loadCloud(state.loadToken, state.view, true);
     } catch (err) {
@@ -3048,6 +3330,59 @@
       state.cloudBusy = false;
       renderAccount();
     }
+  }
+
+  async function cloudGatewayDecideApproval(id, approved) {
+    if (!id || state.cloudBusy) return;
+    state.cloudBusy = true;
+    renderAccount();
+    try {
+      const reply = await cloudAccountApi('/api/cloud/gateway/approvals', {
+        method: 'POST',
+        body: { id, approved: Boolean(approved), rememberDays: approved ? CLOUD_GATEWAY_APPROVAL_REMEMBER_DAYS : 0 },
+      });
+      if (reply && typeof reply === 'object' && (reply.approvals || reply.connected !== undefined || reply.state)) {
+        state.cloudGateway = { ...(state.cloudGateway || {}), ...reply };
+      }
+      toast(approved ? 'Доступ клиента разрешён' : 'Запрос клиента отклонён', 'success');
+      await loadCloud(state.loadToken, state.view, true);
+    } catch (err) {
+      toast(cloudErrorMessage(err, approved ? 'Не удалось разрешить клиента.' : 'Не удалось отклонить запрос.'), 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
+  }
+
+  async function cloudGatewayToggleKey(keyId) {
+    if (!keyId || state.cloudBusy) return;
+    const g = state.cloudGateway || {};
+    const keys = cloudGatewayAvailableKeyList(g).filter((key) => key && key.keyId);
+    if (!keys.length) return;
+    const next = new Set();
+    for (const key of keys) {
+      const on = cloudGatewayKeyAllowed(g, key);
+      const selected = String(key.keyId) === String(keyId) ? !on : on;
+      if (selected) next.add(String(key.keyId));
+    }
+    const keyIds = keys.filter((key) => next.has(String(key.keyId))).map((key) => key.keyId);
+    state.cloudBusy = true;
+    renderAccount();
+    try {
+      const reply = await cloudAccountApi('/api/cloud/gateway/keys', { method: 'POST', body: { keyIds } });
+      if (reply && typeof reply === 'object') state.cloudGateway = { ...(state.cloudGateway || {}), ...reply };
+      toast('Ключи облачного шлюза обновлены', 'success');
+      await loadCloud(state.loadToken, state.view, true);
+    } catch (err) {
+      toast(cloudErrorMessage(err, 'Не удалось сохранить выбор ключей.'), 'error');
+    } finally {
+      state.cloudBusy = false;
+      renderAccount();
+    }
+  }
+
+  function cloudGatewayCopySettings() {
+    copyText(cloudGatewayCopyText(), 'Настройки скопированы');
   }
 
   function cloudBindDevice() {
@@ -4830,9 +5165,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.21.0')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.21.1')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.21.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.21.1')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -5292,7 +5627,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.21.0')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.21.1')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">${esc(team.label)}</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -6414,7 +6749,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.21.0')}
+          ${localityCardHtml('0.21.1')}
         </div>
       </div>`;
       return;
@@ -6423,7 +6758,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.21.0';
+    const version = state.summary && state.summary.version ? state.summary.version : '0.21.1';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;
@@ -6951,6 +7286,14 @@ hermes config set model.base_url ""</pre>`;
       cloudSetGateway(actionEl.dataset.enabled === 'true');
     } else if (action === 'cloud-gateway-refresh') {
       cloudRefreshGatewayKeys();
+    } else if (action === 'cloud-gateway-approve') {
+      cloudGatewayDecideApproval(actionEl.dataset.id || '', true);
+    } else if (action === 'cloud-gateway-deny') {
+      cloudGatewayDecideApproval(actionEl.dataset.id || '', false);
+    } else if (action === 'cloud-gateway-key-toggle') {
+      cloudGatewayToggleKey(actionEl.dataset.keyId || '');
+    } else if (action === 'cloud-gateway-copy') {
+      cloudGatewayCopySettings();
     } else if (action === 'cloud-team-invite') {
       cloudCreateTeamInvite(actionEl.dataset.cloudTeamId || '', actionEl.dataset.teamName || '');
     } else if (action === 'cloud-copy-invite') {
@@ -7167,6 +7510,14 @@ hermes config set model.base_url ""</pre>`;
     window.addEventListener('hashchange', () => {
       const view = viewFromHash();
       if (view !== state.view) navigate(view, { updateHash: false });
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      syncCloudGatewayPolling();
+    });
+
+    window.addEventListener('pagehide', () => {
+      stopCloudGatewayPolling();
     });
   }
 
