@@ -18,9 +18,9 @@ import {
 import { APP_BUILD, APP_VERSION, SettingsStore, dataDirectory, defaultSettings, profileTarget } from '../src/settings-store.mjs';
 import { MemoryCredentials, SafeStorageCredentials } from '../src/credentials.mjs';
 
-test('windows: версия и настройки 0.20.1', () => {
-  assert.equal(APP_VERSION, '0.20.1');
-  assert.equal(APP_BUILD, '22');
+test('windows: версия и настройки 0.20.2', () => {
+  assert.equal(APP_VERSION, '0.20.2');
+  assert.equal(APP_BUILD, '23');
   const def = defaultSettings();
   assert.equal(def.port, 8787);
   assert.equal(def.mode, 'local');

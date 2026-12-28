@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.20.2
+
+**Иконка приложения с логотипом сайта на всех платформах.**
+
+- macOS: `scripts/refresh-macos-icon-cache.sh` (touch, lsregister, `--restart-dock`),
+  вызов после установки, сверка sha256 `AppIcon.icns` в проверке бандла.
+- Windows: многоразмерный `windows/assets/icon.ico`, `win.icon` → `.ico`,
+  окно и трей используют общий `appIconPath()`.
+- Linux: `linux.icon` → `assets/icon.png`, запись `.desktop`.
+- Проверки логотипа: `scripts/check-brand-icons.mjs`, `test/icons.test.mjs`.
+- Версия 0.20.2, macOS build 23.
+
 ## v0.20.1
 
 **Единый логотип приложения и сайта.**

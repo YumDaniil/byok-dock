@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-export const VERSION = '0.20.1';
+export const VERSION = '0.20.2';
 export const DEFAULT_PORT = 8787;
 
 /** Каталог данных: $BYOKDOCK_HOME или ~/.config/byokdock. */

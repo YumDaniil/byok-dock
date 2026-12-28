@@ -65,7 +65,7 @@ function writeJson(file, value, { mtimeMs = null, mode = 0o600, raw = null } = {
 
 function baseConfig({ providers = {}, modelDisplayMode = 'plain' } = {}) {
   return {
-    version: '0.20.1',
+    version: '0.20.2',
     createdAt: '2026-12-28T07:00:00.000Z',
     // Секреты хаба: не должны попадать в снимок.
     keyHash: '9'.repeat(64),

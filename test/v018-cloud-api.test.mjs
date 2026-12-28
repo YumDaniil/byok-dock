@@ -14,7 +14,7 @@ async function startCloud() {
 
 async function startDock(home, hubKey) {
   return startGateway({
-    config: { version: '0.20.1', providers: {} },
+    config: { version: '0.20.2', providers: {} },
     keys: {},
     authRecord: createHubKeyRecord(hubKey),
     usageHome: home,
