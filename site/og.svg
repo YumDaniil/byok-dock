@@ -18,8 +18,8 @@
     <circle cx="29" cy="44" r="3.6" fill="#0b0e08"/>
     <text x="78" y="38" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="29" font-weight="700" fill="#f2f5ec" letter-spacing="-0.5">BYOK Dock</text>
   </g>
-  <text x="84" y="276" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="92" font-weight="750" fill="#f2f5ec" letter-spacing="-4">Ключи — у вас.</text>
-  <text x="84" y="378" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="92" font-weight="750" fill="#d7ff73" letter-spacing="-4">Весь AI — в доке.</text>
+  <text x="84" y="276" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="92" font-weight="750" fill="#f2f5ec" letter-spacing="-4">Ключи - у вас</text>
+  <text x="84" y="378" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="92" font-weight="750" fill="#d7ff73" letter-spacing="-4">Весь AI - в доке</text>
   <text x="88" y="442" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="23" fill="#9aa39b">Локальный OpenAI-совместимый шлюз для ваших API-ключей</text>
   <g transform="translate(84 512)">
     <rect width="252" height="48" rx="24" fill="#d7ff73"/>
