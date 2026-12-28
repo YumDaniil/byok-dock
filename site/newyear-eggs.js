@@ -528,9 +528,9 @@
 
   function apiFireworks(x, y, opts) {
     try {
-      if (typeof W.BYOKNewYear?.fireworks === 'function') {
-        W.BYOKNewYear.fireworks?.(x, y, opts || {});
-        return true;
+      if (typeof window.BYOKNewYear?.fireworks === 'function') {
+        const handled = window.BYOKNewYear?.fireworks?.(x, y, opts || {});
+        return handled !== false;
       }
     } catch (_) { /* fallback ниже */ }
     return false;
@@ -538,9 +538,9 @@
 
   function apiSnowBurst(x, y, count) {
     try {
-      if (typeof W.BYOKNewYear?.snowBurst === 'function') {
-        W.BYOKNewYear.snowBurst?.(x, y, count);
-        return true;
+      if (typeof window.BYOKNewYear?.snowBurst === 'function') {
+        const handled = window.BYOKNewYear?.snowBurst?.(x, y, count);
+        return handled !== false;
       }
     } catch (_) { /* fallback ниже */ }
     return false;
@@ -548,9 +548,9 @@
 
   function apiSantaSleigh() {
     try {
-      if (typeof W.BYOKNewYear?.santaSleigh === 'function') {
-        W.BYOKNewYear.santaSleigh?.();
-        return true;
+      if (typeof window.BYOKNewYear?.santaSleigh === 'function') {
+        const handled = window.BYOKNewYear?.santaSleigh?.();
+        return handled !== false;
       }
     } catch (_) { /* без саней */ }
     return false;
@@ -558,9 +558,9 @@
 
   function apiBlizzard(ms) {
     try {
-      if (typeof W.BYOKNewYear?.blizzard === 'function') {
-        W.BYOKNewYear.blizzard?.(ms);
-        return true;
+      if (typeof window.BYOKNewYear?.blizzard === 'function') {
+        const handled = window.BYOKNewYear?.blizzard?.(ms);
+        return handled !== false;
       }
     } catch (_) { /* fallback ниже */ }
     return false;
@@ -568,9 +568,9 @@
 
   function apiTreeSparkle() {
     try {
-      if (typeof W.BYOKNewYear?.treeSparkle === 'function') {
-        W.BYOKNewYear.treeSparkle?.();
-        return true;
+      if (typeof window.BYOKNewYear?.treeSparkle === 'function') {
+        const handled = window.BYOKNewYear?.treeSparkle?.();
+        return handled !== false;
       }
     } catch (_) { /* без искр */ }
     return false;
@@ -578,9 +578,9 @@
 
   function apiToast(text, opts) {
     try {
-      if (typeof W.BYOKNewYear?.toast === 'function') {
-        W.BYOKNewYear.toast?.(text, opts);
-        return true;
+      if (typeof window.BYOKNewYear?.toast === 'function') {
+        const handled = window.BYOKNewYear?.toast?.(text, opts);
+        return handled !== false;
       }
     } catch (_) { /* fallback ниже */ }
     return false;
@@ -588,9 +588,9 @@
 
   function apiBanner(title, subtitle) {
     try {
-      if (typeof W.BYOKNewYear?.banner === 'function') {
-        W.BYOKNewYear.banner?.(title, subtitle);
-        return true;
+      if (typeof window.BYOKNewYear?.banner === 'function') {
+        const handled = window.BYOKNewYear?.banner?.(title, subtitle);
+        return handled !== false;
       }
     } catch (_) { /* fallback ниже */ }
     return false;
@@ -598,8 +598,8 @@
 
   function apiLightsMode(on) {
     try {
-      if (typeof W.BYOKNewYear?.lightsMode === 'function') {
-        W.BYOKNewYear.lightsMode?.(on);
+      if (typeof window.BYOKNewYear?.lightsMode === 'function') {
+        window.BYOKNewYear?.lightsMode?.(on);
         return true;
       }
     } catch (_) { /* свой режим ниже */ }
@@ -701,10 +701,7 @@
   }
 
   function triggerBrand(brand) {
-    const { x, y } = centerOf(brand);
     flashClass(brand, 'ny-egg-brand-pop', 850);
-    void x;
-    void y;
     apiSantaSleigh();
     playBanner('С Новым годом!', 'Санта уже паркует сани у вашего дока.');
   }
