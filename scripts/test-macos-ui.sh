@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-тесты оболочки v0.16.0:
+# Self-тесты оболочки v0.17.0:
 #   1) структурные проверки исходников (локальный UI, мост, удаление нативной шапки/настроек);
 #   2) NativeThemeSelfTest (палитры/контраст/геометрия/JS-мост темы);
 #   3) AppBridgeSelfTest (команды моста, локальная схема, офлайн-состояния, пароль).
@@ -34,7 +34,7 @@ not_contains() {
   if grep -R -qE -- "$pattern" "$SRC_DIR" 2>/dev/null; then fail "$label"; else pass "$label"; fi
 }
 
-echo "Структурные проверки оболочки v0.16.0 (локальный UI + мост + интеграции + устройства + аналитика + команды)"
+echo "Структурные проверки оболочки v0.17.0 (локальный UI + мост + интеграции + устройства + аналитика + команды)"
 
 # --- Файлы оболочки ---
 for file in LocalUISchemeHandler.swift AppBridge.swift WebView.swift RootView.swift AppState.swift MenuBarController.swift ThemeSync.swift NativeTheme.swift ServerController.swift RemoteServerController.swift WindowAccessor.swift ServerConfig.swift BYOKDockApp.swift IntegrationFormats.swift IntegrationWriter.swift IntegrationBuilders.swift DeviceAgentController.swift; do
@@ -171,7 +171,7 @@ contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
 contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
 not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
 contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
-contains "index.html: версия 0.16.0" "$UI_DIR/index.html" 'v0.16.0'
+contains "index.html: версия 0.17.0" "$UI_DIR/index.html" 'v0.17.0'
 contains "ui.css: .vote-overlay" "$UICSS" '.vote-overlay {'
 contains "ui.css: .vote-panel" "$UICSS" '.vote-panel {'
 contains "ui.css: .vote-actions" "$UICSS" '.vote-actions {'
@@ -384,7 +384,7 @@ contains "Node: relay-config.mjs" "$ROOT/src/relay-config.mjs" 'export function 
 contains "Node: CLI account" "$ROOT/src/cli.mjs" "command === 'account'"
 contains "Node: CLI relay" "$ROOT/src/cli.mjs" "command === 'relay'"
 not_contains_file "ui.js: пароль не выводится" "$UIJS" 'esc(password)'
-contains "AppBridge: fallback версии 0.16.0" "$SRC_DIR/AppBridge.swift" '"0.16.0"'
+contains "AppBridge: fallback версии 0.17.0" "$SRC_DIR/AppBridge.swift" '"0.17.0"'
 
 # v0.12.0: открытый визуал A+B, коллекция команд/связок, сворачиваемые группы, названия
 contains "ui.js: коллекция команд/связок" "$UIJS" 'function renderSidebarGroups'
@@ -433,7 +433,7 @@ contains "Swift: allowlist team.activate" "$SRC_DIR/DeviceAgentController.swift"
 contains "Swift: teamId в парсере" "$SRC_DIR/DeviceAgentController.swift" 'func teamId('
 contains "Swift: имя команды до 40" "$SRC_DIR/DeviceAgentController.swift" 'maxLength: 40, required: false'
 
-# v0.16.0: три типа BYOK-ключей, личный ключ вне команды, группы и лимиты
+# v0.17.0: три типа BYOK-ключей, личный ключ вне команды, группы и лимиты
 contains "Node: personal-keys.mjs" "$ROOT/src/personal-keys.mjs" 'export class PersonalKeyStore'
 contains "Node: personal-outside тип" "$ROOT/src/personal-keys.mjs" "PERSONAL_OUTSIDE_TYPE = 'personal-outside'"
 contains "ui.js: ключ вне команды" "$UIJS" 'function accountPersonalKeyCardHtml'
@@ -459,12 +459,12 @@ contains "Node: usage-access personal-outside" "$ROOT/src/usage-access.mjs" 'lim
 contains "Node: тест v0.13" "$ROOT/test/v013-keys-limits.test.mjs" 'v0.13 personal-outside'
 
 # --- Версии ---
-check "Info.plist: версия 0.16.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.16.0'"
-check "Info.plist: build 17" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '17'"
-check "project.yml: MARKETING_VERSION 0.16.0" bash -c "grep -q 'MARKETING_VERSION: \"0.16.0\"' '$ROOT/macos/project.yml'"
-check "project.yml: CURRENT_PROJECT_VERSION 17" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"17\"' '$ROOT/macos/project.yml'"
-check "verify-macos-bundle.sh: ожидает 0.16.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.16.0' '$ROOT/scripts/verify-macos-bundle.sh'"
-check "build-macos.sh: VERSION 0.16.0" bash -c "grep -q '^VERSION=\"0.16.0\"' '$ROOT/scripts/build-macos.sh'"
+check "Info.plist: версия 0.17.0" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$ROOT/macos/Info.plist' | grep -qx '0.17.0'"
+check "Info.plist: build 18" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' '$ROOT/macos/Info.plist' | grep -qx '18'"
+check "project.yml: MARKETING_VERSION 0.17.0" bash -c "grep -q 'MARKETING_VERSION: \"0.17.0\"' '$ROOT/macos/project.yml'"
+check "project.yml: CURRENT_PROJECT_VERSION 18" bash -c "grep -q 'CURRENT_PROJECT_VERSION: \"18\"' '$ROOT/macos/project.yml'"
+check "verify-macos-bundle.sh: ожидает 0.17.0" bash -c "grep -q 'BYOKDOCK_VERSION:-0.17.0' '$ROOT/scripts/verify-macos-bundle.sh'"
+check "build-macos.sh: VERSION 0.17.0" bash -c "grep -q '^VERSION=\"0.17.0\"' '$ROOT/scripts/build-macos.sh'"
 not_contains "нет ссылок на AppHeaderView" 'AppHeaderView'
 not_contains "нет ссылок на SettingsView" 'SettingsView'
 not_contains "нет ссылок на NativeControls" 'NativeControls'

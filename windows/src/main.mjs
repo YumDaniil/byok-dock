@@ -50,6 +50,7 @@ let mainWindow = null;
 let tray = null;
 let isQuitting = false;
 let lastTrayState = '';
+let trayAvailable = false;
 
 function resolvePaths() {
   const packaged = app.isPackaged;
@@ -250,10 +251,17 @@ function updateTray(force = false) {
 }
 
 function createTray() {
-  tray = new Tray(trayIcon());
-  tray.on('double-click', () => showWindow());
-  updateTray(true);
-  setInterval(() => updateTray(false), 1500).unref();
+  try {
+    tray = new Tray(trayIcon());
+    tray.on('double-click', () => showWindow());
+    trayAvailable = true;
+    updateTray(true);
+    setInterval(() => updateTray(false), 1500).unref();
+  } catch (err) {
+    trayAvailable = false;
+    tray = null;
+    console.warn(`Трей недоступен: ${err && err.message ? err.message : err}`);
+  }
 }
 
 function showWindow() {
@@ -283,7 +291,7 @@ function createWindow(publicDir, startUrl) {
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('close', (event) => {
-    if (!isQuitting) {
+    if (!isQuitting && (process.platform !== 'linux' || trayAvailable)) {
       event.preventDefault();
       mainWindow.hide();
     }
@@ -348,7 +356,9 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  // Окно скрывается в трей; приложение продолжает работать.
+  // Окно скрывается в трей; если трея нет (например, в Linux без индикатора),
+  // закрытие окна завершает приложение, чтобы не оставить его без доступа.
+  if (process.platform !== 'darwin' && !trayAvailable) app.quit();
 });
 
 app.on('before-quit', (event) => {

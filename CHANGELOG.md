@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.17.0
+
+**Windows, Linux и веб-версия.** Функции ядра не менялись; macOS и Windows
+пересобраны с новым номером.
+
+- **Linux 0.17.0** — Electron-оболочка `windows/` теперь общая для Windows и
+  Linux (`npm run dist:linux`, цель `dir`, `byok-dock`). Сборка в GitHub
+  Actions на Ubuntu, ZIP с `start-linux.sh`, smoke-тест под Xvfb. Трей — при
+  поддержке окружения; без трея закрытие окна завершает приложение.
+- **Веб-версия 0.17.0** — `BYOK Dock-0.17.0-web.zip` (`npm run build:web`):
+  `bin/`, `src/`, `public/`, `start.sh`, `start.command`, `start.bat`,
+  `README.md`. Нужен Node.js 22+; открывается на `http://127.0.0.1:8787`.
+  Это не SaaS; устройства LAN, связки и команды — только в настольных
+  приложениях.
+- **Windows 0.17.0** — пересборка 0.16.0 с новым номером.
+- **macOS 0.17.0 (build 18)** — пересборка без изменений функций.
+- Тесты: Node 166/166 (новый `test/web.test.mjs`), Windows 7/7, UI 421 PASS,
+  устройства 175+70+30, macOS-бандл 69 PASS; веб-ZIP распакован и проверен
+  запуском (`/health` → 0.17.0).
+- Релиз **BYOK Dock v0.17.0** — только четыре ZIP: macOS, Windows, Linux, веб.
+
 ## v0.16.0
 
 **Базовые горячие клавиши (macOS и Windows).** Функции, API и данные не менялись.

@@ -1,7 +1,7 @@
-# BYOK Dock для Windows (v0.16.0)
+# BYOK Dock для Windows и Linux (v0.17.0)
 
-Windows-оболочка на Electron: то же локальное веб-приложение и встроенный
-Node.js-сервер, что на macOS.
+Electron-оболочка для Windows и Linux: то же локальное веб-приложение и
+встроенный Node.js-сервер, что на macOS.
 
 ## Что умеет
 
@@ -33,21 +33,26 @@ Node.js-сервер, что на macOS.
   возвращает сообщение о недоступности; локальный режим работает.
 - Сборка не подписана сертификатом Windows: при первом запуске возможен
   SmartScreen «Неизвестный издатель».
-- Linux-версия в 0.14.0 не входит.
+- На Linux нет подписи и автообновления; запускайте `start-linux.sh` (он
+  добавляет `--no-sandbox` для переносимого ZIP). Если в системе нет
+  хранилища секретов (libsecret), пароль vault вводится при каждом запуске.
+  Трей зависит от окружения; без него закрытие окна завершает приложение.
 
 ## Сборка (GitHub Actions)
 
 Workflow `.github/workflows/release.yml`:
 
-1.   `windows-latest`: готовит `windows/runtime/app` из `bin/ src/ public/`,
-   скачивает официальный Node 26.13.0 win-x64 (`node.exe`), ставит зависимости
-   Electron, запускает тесты (`npm test` в `windows/`), собирает только
-   портативный ZIP (`npm run dist`), проверяет PE-сигнатуру и делает
-   smoke-тест `BYOK Dock.exe --smoke-test` на временном `BYOKDOCK_HOME`.
-2. `macos-15`: запускает Swift/структурные тесты, собирает macOS 0.14.0 и
-   пакует `.app` в ZIP.
-3. `ubuntu-latest`: `npm run check` и `npm test` основного проекта.
-4. Release job прикрепляет ZIP-архивы к релизу **BYOK Dock v0.14.0**.
+1. `windows-latest`: готовит `windows/runtime/app`, скачивает Node 26.13.0
+   win-x64 (`node.exe`), ставит зависимости Electron, запускает тесты,
+   собирает портативный ZIP (`npm run dist`), проверяет PE-сигнатуру и делает
+   smoke-тест `BYOK Dock.exe --smoke-test`.
+2. `ubuntu-latest` (Linux): готовит runtime, скачивает Node 26.13.0 linux-x64,
+   собирает `npm run dist:linux` (`byok-dock`), пакует ZIP со
+   `start-linux.sh` и делает smoke-тест под Xvfb.
+3. `ubuntu-latest` (Web): `npm run build:web` → `BYOK Dock-0.17.0-web.zip`.
+4. `macos-15`: Swift/структурные тесты, сборка macOS 0.17.0 (build 18) и ZIP.
+5. Release job прикрепляет четыре ZIP-архива к релизу **BYOK Dock v0.17.0**:
+   macOS, Windows, Linux, веб-версия.
 
 ## Локальные тесты оболочки
 

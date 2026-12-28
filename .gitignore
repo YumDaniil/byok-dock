@@ -32,3 +32,6 @@ windows/node_modules/
 windows/runtime/
 windows/dist/
 windows/.cache/
+
+# Готовые архивы веб-версии и общий dist
+dist/
