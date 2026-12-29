@@ -37,6 +37,7 @@ import { runDeviceCli } from './device-cli.mjs';
 import { TeamStore } from './team.mjs';
 import { readTeamKeyAuthRecords } from './team-keys.mjs';
 import { readPersonalKeyAuthRecords } from './personal-keys.mjs';
+import { readCloudTeamKeyAuthRecords } from './cloud-team-keys.mjs';
 import { AccountStore } from './accounts.mjs';
 import { RelayAgent, RELAY_WARNING, createRelayServer } from './relay.mjs';
 import {
@@ -1125,7 +1126,11 @@ async function cmdServe(args, options = {}) {
     // сразу, без перезапуска сервера. Командные/личные BYOK-ключи читаются из
     // team-keys.json при каждом запросе и принимаются наравне с ключом хаба.
     getAuthRecord: () => loadConfig(home),
-    getExtraAuthRecords: () => [...readTeamKeyAuthRecords(home), ...readPersonalKeyAuthRecords(home)],
+    getExtraAuthRecords: () => [
+      ...readTeamKeyAuthRecords(home),
+      ...readPersonalKeyAuthRecords(home),
+      ...readCloudTeamKeyAuthRecords(home),
+    ],
     // v0.10.0: usage-ledger и лимиты — отдельно от vault, в $BYOKDOCK_HOME/usage/.
     usageHome: home,
     canDeleteProviderDirectly: () => {

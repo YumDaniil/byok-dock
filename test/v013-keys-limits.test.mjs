@@ -238,7 +238,7 @@ test('v0.13 auth: шлюз принимает три типа ключей; ли
     const outside = personal.createKey({ label: 'Вне команды', actorId: local.deviceId });
 
     const gateway = await startGateway({
-      config: { version: '0.23.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
+      config: { version: '0.23.1', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
       keys: { mock: MOCK_KEY },
       authRecord: createHubKeyRecord(HUB_KEY),
       getExtraAuthRecords: () => [...readTeamKeyAuthRecords(home), ...readPersonalKeyAuthRecords(home)],
@@ -472,7 +472,7 @@ test('v0.13 API/шлюз: лимиты групп и ключей, запрет 
     const group = store.createMemberGroup({ name: 'Своя', devices: [owner], actorId: owner });
 
     const gateway = await startGateway({
-      config: { version: '0.23.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
+      config: { version: '0.23.1', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
       keys: { mock: MOCK_KEY },
       authRecord: createHubKeyRecord(HUB_KEY),
       getExtraAuthRecords: () => [...readTeamKeyAuthRecords(home), ...readPersonalKeyAuthRecords(home)],

@@ -146,7 +146,7 @@ test('analytics sync v0.19: два устройства через облако,
 
     // Локальный API шлюза: /api/cloud/analytics.
     gateway = await startGateway({
-      config: { version: '0.23.0', providers: {} }, keys: {}, authRecord: createHubKeyRecord(hubKey), usageHome: homeA,
+      config: { version: '0.23.1', providers: {} }, keys: {}, authRecord: createHubKeyRecord(hubKey), usageHome: homeA,
     });
     const apiReport = await requestJson(`${gateway.url}/api/cloud/analytics?preset=7d`, { token: hubKey });
     assert.equal(apiReport.status, 200);

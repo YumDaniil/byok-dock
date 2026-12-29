@@ -157,7 +157,7 @@ test('v0.11 relay туннель на loopback: агент ↔ relay ↔ кли�
   const hubKey = generateHubKey();
   const mock = await startMockProvider({ key: MOCK_KEY, models: ['alpha'] });
   const gateway = await startGateway({
-    config: { version: '0.23.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
+    config: { version: '0.23.1', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
     keys: { mock: MOCK_KEY },
     authRecord: createHubKeyRecord(hubKey),
     usageHome: home,
@@ -199,12 +199,12 @@ test('v0.11 relay туннель на loopback: агент ↔ relay ↔ кли�
     const tunnelHealth = await client.requestJson({ method: 'GET', path: '/health' });
     assert.equal(tunnelHealth.status, 200);
     assert.equal(tunnelHealth.json.ok, true);
-    assert.equal(tunnelHealth.json.version, '0.23.0');
+    assert.equal(tunnelHealth.json.version, '0.23.1');
 
     // GET /api/summary с ключом хаба (ключ идёт только внутри E2E-кадра).
     const summary = await client.requestJson({ method: 'GET', path: '/api/summary', headers: { Authorization: `Bearer ${hubKey}` } });
     assert.equal(summary.status, 200);
-    assert.equal(summary.json.version, '0.23.0');
+    assert.equal(summary.json.version, '0.23.1');
     assert.equal(summary.body.toString('utf8').includes(hubKey), false);
 
     // POST /v1/chat/completions через туннель (обычный ответ, без SSE).
@@ -274,7 +274,7 @@ test('v0.11 relay API: настройки интернет-режима толь
   const home = makeTempHome();
   const hubKey = generateHubKey();
   const gateway = await startGateway({
-    config: { version: '0.23.0', providers: {} },
+    config: { version: '0.23.1', providers: {} },
     keys: {},
     authRecord: createHubKeyRecord(hubKey),
     usageHome: home,

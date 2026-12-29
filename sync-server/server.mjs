@@ -7,9 +7,9 @@ import { CloudError } from './validate.mjs';
 import { createCloudGateway } from './gateway.mjs';
 import { createWebApi } from './web-api.mjs';
 
-/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.23.0). */
+/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.23.1). */
 
-export const CLOUD_SERVER_VERSION = '0.23.0';
+export const CLOUD_SERVER_VERSION = '0.23.1';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_AUTH_BODY = 64 * 1024;
 
@@ -105,13 +105,13 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null,
     const reply = (code, payload) => { status = code; sendJson(res, code, payload); };
 
     try {
-      // Веб-версия v0.23.0: /work-api/* и статика /work/* (cookie-сессия + CSRF,
+      // Веб-версия v0.23.1: /work-api/* и статика /work/* (cookie-сессия + CSRF,
       // без hub-key и Bearer). Обрабатывается до общей авторизации и rate-limit.
       if (webApi.handleHttp(req, res, { pathname, method, url: req.url })) {
         status = res.statusCode;
         return;
       }
-      // Облачный шлюз v0.23.0: /v1/models и /v1/chat/completions (Bearer byokdock_...).
+      // Облачный шлюз v0.23.1: /v1/models и /v1/chat/completions (Bearer byokdock_...).
       // Обрабатывается до общей авторизации аккаунта и rate-limit синхронизации.
       if (gateway.handleHttp(req, res, { pathname, method, url: req.url })) {
         status = res.statusCode;
@@ -122,6 +122,32 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null,
 
       if (method === 'GET' && pathname === '/health') {
         reply(200, { ok: true, service: 'byok-dock-sync', version: CLOUD_SERVER_VERSION });
+        return;
+      }
+
+      // v0.23.x: устройство получает только scrypt-хеши веб-командных ключей
+      // своих команд (сырые ключи не передаются). Авторизация — облачный токен.
+      if (pathname === '/api/cloud/team-keys' && method === 'GET') {
+        const auth = store.auth(bearer(req));
+        const teamsResult = store.listTeams(auth.account.id);
+        const teams = teamsResult && Array.isArray(teamsResult.teams) ? teamsResult.teams : [];
+        const keys = [];
+        for (const team of teams) {
+          if (!team || typeof team.id !== 'string') continue;
+          try {
+            for (const verifier of store.listTeamKeyVerifiers(team.id)) {
+              keys.push({
+                keyId: verifier.keyId,
+                teamId: verifier.teamId,
+                label: 'Командный ключ',
+                hash: { keyHash: verifier.keyHash, keySalt: verifier.keySalt, keyKdf: verifier.keyKdf },
+              });
+            }
+          } catch {
+            // команду могли удалить/покинуть — пропускаем
+          }
+        }
+        reply(200, { ok: true, keys });
         return;
       }
 

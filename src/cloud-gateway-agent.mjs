@@ -3,10 +3,11 @@ import path from 'node:path';
 import { TeamStore } from './team.mjs';
 import { readTeamKeyAuthRecords } from './team-keys.mjs';
 import { readPersonalKeyAuthRecords } from './personal-keys.mjs';
+import { readCloudTeamKeyAuthRecords, writeCloudTeamKeyAuthRecords } from './cloud-team-keys.mjs';
 import { DEFAULT_CLOUD_URL } from './cloud-client.mjs';
 
 /**
- * Агент облачного шлюза на устройстве (v0.23.0).
+ * Агент облачного шлюза на устройстве (v0.23.1).
  *
  * Держит исходящий WSS-туннель к VPS (`/v1/gateway/ws`), регистрирует только
  * scrypt-хеши BYOK-ключей (без сырых ключей и vault) и пересылает запросы
@@ -181,6 +182,22 @@ function collectAllGatewayKeyVerifiers(home) {
     // повреждён personal-keys.json — пропускаем
   }
 
+  // Веб-командные ключи: VPS присылает только scrypt-хеши, сырой ключ не
+  // покидает VPS. Локальный шлюз проверяет его через cloud-team-keys.json.
+  try {
+    const records = readCloudTeamKeyAuthRecords(home);
+    for (const record of Array.isArray(records) ? records : []) {
+      if (!record || typeof record !== 'object') continue;
+      push(record.keyId, 'team', record.label, record.teamId, {
+        keyHash: record.keyHash,
+        keySalt: record.keySalt,
+        keyKdf: record.keyKdf,
+      });
+    }
+  } catch {
+    // повреждён cloud-team-keys.json — пропускаем
+  }
+
   return out;
 }
 
@@ -313,6 +330,8 @@ export class CloudGatewayAgent {
     this._socketSeq = 0;
     this._reconnectAttempt = 0;
     this._reconnectTimer = null;
+    this._teamKeysTimer = null;
+    this._teamKeysRefreshing = false;
     this._pending = new Map();
     this._approvals = new Map();
     this._audit = [];
@@ -402,6 +421,12 @@ export class CloudGatewayAgent {
       return this.status();
     }
     this._connectNow();
+    if (!this._teamKeysTimer) {
+      this._teamKeysTimer = setInterval(() => {
+        if (this._ready) void this.refreshCloudTeamKeys();
+      }, 30_000);
+      this._teamKeysTimer.unref?.();
+    }
     return this.status();
   }
 
@@ -412,6 +437,10 @@ export class CloudGatewayAgent {
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
+    }
+    if (this._teamKeysTimer) {
+      clearInterval(this._teamKeysTimer);
+      this._teamKeysTimer = null;
     }
     this._socketSeq += 1;
     const ws = this._ws;
@@ -443,6 +472,42 @@ export class CloudGatewayAgent {
       sent = this._send({ type: 'keys', keys });
     }
     return { ok: true, sent, count: keys.length, keys };
+  }
+
+  /**
+   * Получить с VPS хеши командных ключей, созданных в веб-версии, записать их
+   * в cloud-team-keys.json и переотправить список ключей облачному шлюзу.
+   * Сырые ключи не передаются; ошибки сети не ломают туннель.
+   */
+  async refreshCloudTeamKeys() {
+    if (this._teamKeysRefreshing) return { ok: false, skipped: true };
+    const cloud = this._readCloud();
+    if (!cloud.token) return { ok: false, count: 0 };
+    this._teamKeysRefreshing = true;
+    try {
+      const base = String(cloud.serverUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
+      const response = await this.fetchImpl(`${base}/api/cloud/team-keys`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${cloud.token}`, Accept: 'application/json' },
+      });
+      if (!response || !response.ok) return { ok: false, status: response ? response.status : 0 };
+      let body = null;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+      const records = body && Array.isArray(body.keys) ? body.keys : [];
+      const saved = writeCloudTeamKeyAuthRecords(this.home, records, { now: this.now });
+      const keys = collectGatewayKeyVerifiers({ home: this.home, now: this.now });
+      let sent = false;
+      if (this._ready) sent = this._send({ type: 'keys', keys });
+      return { ok: Boolean(saved.ok), count: saved.count, sent };
+    } catch {
+      return { ok: false, count: 0 };
+    } finally {
+      this._teamKeysRefreshing = false;
+    }
   }
 
   // MARK: подтверждения клиентов и аудит
@@ -698,6 +763,7 @@ export class CloudGatewayAgent {
           this._state = 'online';
           this._lastError = null;
           this._log({ level: 'info', alias: 'cloud-gateway', path: GATEWAY_WS_PATH, status: 101 });
+          void this.refreshCloudTeamKeys();
         }
         break;
       }
@@ -719,6 +785,7 @@ export class CloudGatewayAgent {
         break;
       }
       case 'keys': {
+        void this.refreshCloudTeamKeys();
         const keys = collectGatewayKeyVerifiers({ home: this.home, now: this.now });
         this._send({ type: 'keys', keys });
         break;
