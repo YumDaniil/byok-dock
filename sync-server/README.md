@@ -1,4 +1,4 @@
-# BYOK Dock Cloud — сервер аккаунтов и синхронизации (v0.23.1)
+# BYOK Dock Cloud — сервер аккаунтов и синхронизации (v0.23.2)
 
 Отдельный Node.js-сервер без runtime-зависимостей (Node 22+, проверено на 26.13.0).
 Живёт на VPS в `/home/byok-dock/`, данные — в `/home/byok-dock/data/sync.db`

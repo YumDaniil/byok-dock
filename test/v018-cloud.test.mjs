@@ -50,7 +50,7 @@ test('cloud v0.18: ник и пароль — запрет почтоподоб�
     const health = await api(base, 'GET', '/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.service, 'byok-dock-sync');
-    assert.equal(health.data.version, '0.23.1');
+    assert.equal(health.data.version, '0.23.2');
 
     for (const bad of ['test@example.com', 'a@b.c', 'mail@x', 'user@mail.ru', 'admin', 'byokdock', 'ab', 'a'.repeat(33), 'bad nick', '.nick', 'nick.', 'a..b']) {
       const res = await api(base, 'POST', '/v1/account/register', { body: { nick: bad, password: 'correct-horse-1' } });

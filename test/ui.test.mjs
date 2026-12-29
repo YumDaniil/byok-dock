@@ -166,7 +166,7 @@ test('ui: /api/* без ключа и с неверным ключом — 401, 
 
   const summary = await requestJson(`${gateway.url}/api/summary`, { token: HUB_KEY });
   assert.equal(summary.status, 200);
-  assert.equal(summary.json.version, '0.23.1');
+  assert.equal(summary.json.version, '0.23.2');
 });
 
 test('ui: HTML содержит основные экраны и элементы управления (v0.10.0, 18 интеграций + устройства + аналитика)', () => {
@@ -330,10 +330,10 @@ test('ui: HTML содержит основные экраны и элемент�
   assert.ok(!/Claude Code|Codex CLI/.test(files.html), 'Claude Code/Codex CLI не упомянуты в HTML');
 });
 
-test('ui v0.23.1: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
+test('ui v0.23.2: облачный аккаунт — ник и пароль, без локальных аккаунтов, синхронизация', () => {
   const html = files.html;
   const js = files.js;
-  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.23.1']) {
+  for (const text of ['Аккаунт', 'data-action="nav" data-view="account"', 'id="view-account"', 'id="accountContent"', 'v0.23.2']) {
     assert.ok(html.includes(text), `в HTML нет: ${text}`);
   }
   assert.ok(html.includes('id="view-account" data-view="account"'));
@@ -399,7 +399,7 @@ test('ui v0.23.1: облачный аккаунт — ник и пароль, б
   assert.ok(files.css.includes('.cloud-recovery-codes'));
 });
 
-test('ui v0.23.1: облачные команды и честное покрытие синхронизации', () => {
+test('ui v0.23.2: облачные команды и честное покрытие синхронизации', () => {
   const js = files.js;
   const css = files.css;
   for (const text of [
@@ -439,7 +439,7 @@ test('ui v0.23.1: облачные команды и честное покрыт
     'участник',
     'cloudTeamsCardHtml()',
     'cloudInviteHtml()',
-    'v0.23.1 · облачный аккаунт',
+    'v0.23.2 · облачный аккаунт',
     'Что синхронизируется',
     'Аккаунт и устройства',
     'Тема, акцент и масштаб',
@@ -462,13 +462,13 @@ test('ui v0.23.1: облачные команды и честное покрыт
     assert.ok(js.includes(`action === '${action}'`), `нет обработчика data-action: ${action}`);
   }
   for (const needle of ['.cloud-teams-card', '.cloud-invite-card', '.cloud-invite-code', '.cloud-sync-coverage', '.cloud-not-synced']) {
-    assert.ok(css.includes(needle), `в ui.css нет v0.23.1-стиля: ${needle}`);
+    assert.ok(css.includes(needle), `в ui.css нет v0.23.2-стиля: ${needle}`);
   }
   // Покрытие синхронизации перечислено честно: исключения перечислены отдельной строкой.
   assert.ok(js.includes("calloutHtml('warning', '<strong>Не отправляется:</strong>"), 'исключения синхронизации выделены предупреждением');
 });
 
-test('ui v0.23.1: открытый визуал A+B, 12 колонок, меню команд без «Связок», экраны и названия', () => {
+test('ui v0.23.2: открытый визуал A+B, 12 колонок, меню команд без «Связок», экраны и названия', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -555,7 +555,7 @@ test('ui v0.23.1: открытый визуал A+B, 12 колонок, меню
   assert.ok(css.includes('.group-sections'));
 });
 
-test('ui v0.23.1: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
+test('ui v0.23.2: три типа BYOK-ключей, группы команды, лимиты пользователей/групп, ключ вне команды', () => {
   const html = files.html;
   const js = files.js;
   for (const text of [
@@ -600,12 +600,12 @@ test('ui v0.23.1: три типа BYOK-ключей, группы команды
     assert.ok(js.includes(text), `в ui.js нет v0.13-строки: ${text}`);
   }
   assert.ok(!/innerHTML\s*=\s*[^;]*personalKey\.secret/.test(js), 'личный ключ не выводится без esc()');
-  assert.ok(html.includes('v0.23.1'));
+  assert.ok(html.includes('v0.23.2'));
 });
 
 
 
-test('ui v0.23.1: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
+test('ui v0.23.2: стиль Quiet Dock — спокойные панели, токены, типографика и доступность', () => {
   const html = files.html;
   const css = files.css;
   assert.ok(html.includes('private key dock'));
@@ -629,7 +629,7 @@ test('ui v0.23.1: стиль Quiet Dock — спокойные панели, т�
 });
 
 
-test('ui v0.23.1: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
+test('ui v0.23.2: горячие клавиши — разделы 1–9, настройки, масштаб', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -653,7 +653,7 @@ test('ui v0.23.1: горячие клавиши — разделы 1–9, нас
   assert.ok(css.includes('.hotkey-hint'));
 });
 
-test('ui v0.23.1: выбор удалённого устройства убран, данные remote не ломаются, есть заметка облачного шлюза', () => {
+test('ui v0.23.2: выбор удалённого устройства убран, данные remote не ломаются, есть заметка облачного шлюза', () => {
   const js = files.js;
   const html = files.html;
   const css = files.css;
@@ -709,7 +709,7 @@ test('ui v0.23.1: выбор удалённого устройства убра�
   assert.ok(css.includes('.cloud-gateway-card'), 'нет стиля карточки облачного шлюза');
 });
 
-test('ui v0.23.1: облачный шлюз - подтверждения клиентов, выбор ключей, аудит и настройки Hermes', () => {
+test('ui v0.23.2: облачный шлюз - подтверждения клиентов, выбор ключей, аудит и настройки Hermes', () => {
   const js = files.js;
   const css = files.css;
   const start = js.indexOf('const CLOUD_GATEWAY_POLL_MS');
@@ -825,12 +825,12 @@ test('ui v0.23.1: облачный шлюз - подтверждения кли�
   ]) {
     assert.ok(css.includes(needle), `в ui.css нет стиля шлюза: ${needle}`);
   }
-  const cssStart = css.indexOf('/* v0.23.1: облачный шлюз - подтверждения');
+  const cssStart = css.indexOf('/* v0.23.2: облачный шлюз - подтверждения');
   assert.ok(cssStart > 0, 'нет блока стилей облачного шлюза');
   assert.ok(!/[—–]/.test(css.slice(cssStart)), 'в стилях шлюза не должно быть длинных тире');
 });
 
-test('ui v0.23.1: ключи облачного шлюза - при gatewayKeyIds null разрешены все активные', () => {
+test('ui v0.23.2: ключи облачного шлюза - при gatewayKeyIds null разрешены все активные', () => {
   const js = files.js;
   const start = js.indexOf('function cloudGatewayKeyAllowed(');
   const end = js.indexOf('function cloudGatewayKeyKindLabel(', start);
@@ -857,7 +857,7 @@ test('ui v0.23.1: ключи облачного шлюза - при gatewayKeyId
   assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: null }, null), false);
 });
 
-test('ui v0.23.1: раздел «API-ключи» — две вкладки Личные и Командные, команды keys.outside/keys.create и заметные бейджи', () => {
+test('ui v0.23.2: раздел «API-ключи» — две вкладки Личные и Командные, команды keys.outside/keys.create и заметные бейджи', () => {
   const html = files.html;
   const js = files.js;
   const css = files.css;
@@ -872,7 +872,7 @@ test('ui v0.23.1: раздел «API-ключи» — две вкладки Ли
   ]) {
     assert.ok(html.includes(needle), `в HTML нет раздела API-ключей: ${needle}`);
   }
-  assert.ok(html.includes('v0.23.1'), 'index.html должен показывать версию v0.23.1');
+  assert.ok(html.includes('v0.23.2'), 'index.html должен показывать версию v0.23.2');
 
   for (const needle of [
     'const KEYS_TABS = [',
@@ -1037,7 +1037,7 @@ test('ui v0.23.1: раздел «API-ключи» — две вкладки Ли
   assert.ok(js.includes("if (digit === 8) {\n      navigate('api-keys');"), '⌘8 открывает API-ключи');
 });
 
-test('ui v0.23.1: обязательный облачный аккаунт - гейт разделов, офлайн-режим и вход', () => {
+test('ui v0.23.2: обязательный облачный аккаунт - гейт разделов, офлайн-режим и вход', () => {
   const html = files.html;
   const css = files.css;
   const js = files.js;
@@ -1117,7 +1117,7 @@ test('ui v0.23.1: обязательный облачный аккаунт - г�
   }
 
   // Навигация: без входа любой hash/клик ведёт в «Аккаунт».
-  const navigateBlock = js.slice(js.indexOf('function navigate('), js.indexOf('/* v0.23.1: горячие клавиши'));
+  const navigateBlock = js.slice(js.indexOf('function navigate('), js.indexOf('/* v0.23.2: горячие клавиши'));
   assert.ok(navigateBlock.includes('const gatePhase = applyCloudGate();'));
   assert.ok(navigateBlock.includes("view = 'account';"));
   assert.ok(navigateBlock.includes('forceHash = true;'));
