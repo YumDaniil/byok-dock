@@ -3259,6 +3259,10 @@
   function renderAccount() {
     const el = $('accountContent');
     if (!el) return;
+    if (!state.key) {
+      el.innerHTML = accountHeadHtml() + keyGateHtml('account');
+      return;
+    }
     syncCloudGatewayPolling();
     const phase = cloudGatePhase();
     let html = accountHeadHtml();
