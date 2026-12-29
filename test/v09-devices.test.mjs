@@ -112,19 +112,16 @@ test('v0.9 devices: командный ключ и личный ключ дру�
     const denied = await member.handleCommand('keys.create', { type: 'team', label: 'Нельзя' }).then(() => null, (e) => e);
     assert.equal(denied.code, 'KEY_FORBIDDEN');
 
-    // Владелец создаёт личный ключ для member: доставка по каналу (keys.deliver.push),
-    // запись ключа приходит через keys.sync, значение можно показать один раз.
-    const forMember = await owner.handleCommand('keys.create', { type: 'personal', label: 'Личный member', deviceId: memberId });
-    assert.equal(forMember.key.deviceId, memberId);
-    assert.equal(forMember.key.type, 'personal');
-    assert.equal(member.agent.keys.get(forMember.key.id) !== null, true);
+    // Личный-командный тип убран: keys.create personal отклоняется, ключ не создаётся и не доставляется.
+    const forMemberError = await owner.handleCommand('keys.create', { type: 'personal', label: 'Личный member', deviceId: memberId })
+      .then(() => null, (e) => e);
+    assert.equal(forMemberError.code, 'KEY_TYPE_REMOVED');
     const memberStatusAfter = await member.handleCommand('device.status');
-    assert.equal(memberStatusAfter.keys.personal.revealAvailable, true);
-    const revealed = await member.handleCommand('keys.reveal', { keyId: forMember.key.id });
-    assert.equal(revealed.reveal.secretKey, forMember.secretKey);
-    const revealAgain = await member.handleCommand('keys.reveal', { keyId: forMember.key.id }).then(() => null, (e) => e);
-    assert.equal(revealAgain.code, 'KEY_NO_REVEAL');
-    assert.equal(verifyHubKey(forMember.secretKey, member.agent.keys.localAuthRecords().find((r) => r.keyId === forMember.key.id)), true);
+    assert.equal(memberStatusAfter.keys.personal.active, false);
+    assert.equal(memberStatusAfter.keys.personal.record, null);
+    assert.deepEqual(memberStatusAfter.keys.personal.records, []);
+    assert.deepEqual(memberStatusAfter.keys.personalRecords, []);
+    assert.equal(memberStatusAfter.keys.records.some((record) => record.type === 'personal'), false);
     // keys.receive (если устройство само спрашивает) не ломается и не возвращает ключей дважды.
     const receive = await member.handleCommand('keys.receive', {});
     assert.equal(receive.ok, true);
@@ -142,19 +139,17 @@ test('v0.9 devices: командный ключ и личный ключ дру�
       true,
     );
 
-    // Заменить свой ключ (member → свой личный).
+    // Ручное задание своего личного-командного ключа тоже убрано.
     const own = 'byokdock_member_chosen_key_0123456789abcdef';
-    const setOwn = await member.handleCommand('keys.personal.set', { value: own, label: 'Свой' });
-    assert.equal(setOwn.secretKey, own);
-    await owner.handleCommand('sync.now');
-    assert.equal(owner.agent.keys.get(setOwn.key.id) !== null, true);
-    assert.equal(verifyHubKey(own, owner.agent.keys.localAuthRecords().find((r) => r.keyId === setOwn.key.id)), true);
+    const setOwnError = await member.handleCommand('keys.personal.set', { value: own, label: 'Свой' })
+      .then(() => null, (e) => e);
+    assert.equal(setOwnError.code, 'KEY_TYPE_REMOVED');
+    assert.equal(member.agent.keys.activePersonalKeysFor(memberId).length, 0);
 
     // В логах нет секретов и пароля.
     const logText = logs.join('\n');
     assert.equal(logText.includes(PASSWORD), false);
     assert.equal(logText.includes(created.secretKey), false);
-    assert.equal(logText.includes(forMember.secretKey), false);
     assert.equal(logText.includes(own), false);
   } finally {
     await owner.close();

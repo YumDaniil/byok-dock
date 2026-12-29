@@ -50,7 +50,7 @@
     'api-keys': {
       eyebrow: 'Доступ',
       title: 'API-ключи',
-      subtitle: 'Личные ключи, обще-командные ключи и личные ключи в командах',
+      subtitle: 'Личные ключи вне команды и обще-командные ключи',
     },
     account: {
       eyebrow: 'Профиль',
@@ -346,10 +346,10 @@
     cloudGateway: null,
     cloudGatewayTimer: null,
     cloudGatewayPolling: false,
-    /* v0.22.0: раздел API-ключи — три вкладки и черновики форм */
+    /* v0.22.0: раздел API-ключи — две вкладки и черновики форм */
     apiKeysTab: 'personal',
     apiKeysOutsideList: null,
-    apiKeysDraft: { outsideLabel: '', teamId: '', teamLabel: '', personalTeamId: '', personalLabel: '' },
+    apiKeysDraft: { outsideLabel: '', teamId: '', teamLabel: '' },
     /* v0.12.0: коллекция команд */
     selectedGroupId: null,
     navGroupCollapsed: null,
@@ -361,7 +361,6 @@
   const KEYS_TABS = [
     { id: 'personal', label: 'Личные' },
     { id: 'team', label: 'Командные' },
-    { id: 'personal-team', label: 'Личные в командах' },
   ];
 
   class ApiError extends Error {
@@ -1551,7 +1550,6 @@
   const ANALYTICS_KEY_TYPE_LABELS = {
     hub: 'Ключ хаба',
     team: 'Командный ключ',
-    personal: 'Личный ключ в команде',
     'personal-outside': 'Личный ключ вне команды',
     unknown: 'Ключ',
   };
@@ -1899,7 +1897,7 @@
         <div class="field-block">
           <label class="field" for="analyticsLimitKey"><span>Ключ</span></label>
           <select id="analyticsLimitKey" class="input" name="keyId">${keyOptions}</select>
-          <p class="field-hint">Лимиты — только на BYOK-ключи (командный и личный в команде). На изначальные API-ключи и на полностью личный BYOK-ключ вне команды лимит поставить нельзя.</p>
+          <p class="field-hint">Лимиты доступны только для обще-командных BYOK-ключей. На изначальные API-ключи и на полностью личный BYOK-ключ вне команды лимит поставить нельзя.</p>
         </div>
         ${subjectOptions}
         <div class="field-block">
@@ -2944,7 +2942,7 @@
     const busy = state.deviceBusy.keys ? 'disabled' : '';
     return `<div class="card card-pad account-keys-link-card">
       <div class="card-head"><h3>API-ключи</h3><span class="badge">отдельный раздел</span></div>
-      <p class="card-text">Личные BYOK-ключи вне команды, обще-командные ключи и личные ключи в командах собраны в разделе «API-ключи». Там же можно создать ключ с названием и отозвать ненужный; значение показывается один раз.</p>
+      <p class="card-text">Личные BYOK-ключи вне команды и обще-командные ключи собраны в разделе «API-ключи». Там же можно создать ключ с названием и отозвать ненужный; значение показывается один раз.</p>
       <p class="card-text">Активных личных ключей вне команды: <strong>${esc(String(records.length))}</strong>.</p>
       <div class="auth-actions">
         <button class="btn btn-primary btn-small" type="button" data-action="nav" data-view="api-keys" ${busy}>Открыть API-ключи</button>
@@ -3663,12 +3661,12 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.22.0: раздел API-ключи — три вкладки и заметные типы ключей      */
+  /* v0.22.0: раздел API-ключи — две вкладки и заметные типы ключей      */
   /* ------------------------------------------------------------------ */
 
   function apiKeysDraft() {
     if (!state.apiKeysDraft || typeof state.apiKeysDraft !== 'object') {
-      state.apiKeysDraft = { outsideLabel: '', teamId: '', teamLabel: '', personalTeamId: '', personalLabel: '' };
+      state.apiKeysDraft = { outsideLabel: '', teamId: '', teamLabel: '' };
     }
     return state.apiKeysDraft;
   }
@@ -3867,79 +3865,17 @@
     </section>`;
   }
 
-  function apiKeysPersonalTeamPanelHtml() {
-    const ds = state.deviceStatus || {};
-    const teams = deviceTeamsList();
-    const draft = apiKeysDraft();
-    const selectedTeamId = apiKeysDefaultTeamId(teams, draft.personalTeamId);
-    const records = teamKeysRecords().filter((record) => record && record.type === 'personal');
-    const keysState = ds.keys && typeof ds.keys === 'object' ? ds.keys : {};
-    const personalState = keysState.personal && typeof keysState.personal === 'object' ? keysState.personal : {};
-    const caps = keysState.capabilities || ds.capabilities || {};
-    const busy = state.deviceBusy.keys ? 'disabled' : '';
-    const rows = records.map((record) => {
-      if (!record) return '';
-      const id = record.id ? String(record.id) : '';
-      const label = record.label || 'Личный ключ в команде';
-      const revoked = Boolean(record.revoked);
-      const dateText = formatVoteTime(record.createdAt) || 'дата не указана';
-      const teamId = record.teamId || (ds.team && ds.team.id) || '';
-      const teamName = teamNameById(teamId);
-      const ownerName = record.deviceName || record.deviceId || record.createdByName || 'устройство не указано';
-      const ownerSuffix = record.isLocal ? ' (это устройство)' : '';
-      const canReveal = !revoked && record.isLocal && personalState.revealAvailable === true
-        && (!personalState.revealKeyId || personalState.revealKeyId === id);
-      const canRevoke = !revoked && (record.isLocal || caps.canManageKeys === true);
-      const actions = [
-        canReveal ? `<button class="btn btn-small" type="button" data-action="keys-reveal" data-key-id="${esc(id)}" ${busy}>Показать ключ</button>` : '',
-        canRevoke ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="keys-personal-team-revoke" data-key-id="${esc(id)}" data-team-id="${esc(teamId)}" ${busy}>Отозвать</button>` : '',
-      ].filter(Boolean).join('');
-      return `<div class="key-row api-key-row api-key-row--personal-team${revoked ? ' is-revoked' : ''}" data-key-type="personal">
-        <div class="key-info">
-          <strong>${esc(label)}</strong>
-          <span class="badge key-type-badge key-type-badge--personal-team">ЛИЧНЫЙ-КОМАНДНЫЙ</span>
-          <span class="badge ${revoked ? 'badge--prune' : 'badge--success'}">${esc(revoked ? 'отозван' : 'активен')}</span>
-          <div class="member-meta">${esc(teamName)} · устройство: ${esc(ownerName)}${esc(ownerSuffix)} · создан ${esc(dateText)} · id …${esc(keyIdTail(id))}</div>
-        </div>
-        ${actions ? `<div class="key-row-actions">${actions}</div>` : ''}
-      </div>`;
-    }).join('');
-    const listHtml = records.length
-      ? `<div class="key-list keys-list">${rows}</div>`
-      : '<div class="keys-empty-state"><p class="keys-empty-title">Личных ключей в командах пока нет</p><p class="field-hint">Личный ключ в команде создаётся для конкретного устройства участника.</p></div>';
-    return `<section class="card card-pad keys-panel keys-panel--personal-team" role="tabpanel" aria-label="Личные ключи в командах">
-      <div class="keys-panel-head">
-        <div>
-          <p class="eyebrow keys-eyebrow keys-eyebrow--personal-team">Конкретное устройство</p>
-          <h3>Личные ключи в командах</h3>
-        </div>
-        <span class="badge key-type-badge key-type-badge--personal-team">ЛИЧНЫЙ-КОМАНДНЫЙ</span>
-      </div>
-      <p class="card-text">Личные ключи в командах принадлежат конкретному устройству и действуют только в своей команде. Устройство видит кнопку показа только для своего ключа; остальные ключи можно отозвать при наличии права <code>keys.manage</code>.</p>
-      ${listHtml}
-      <form id="keysPersonalTeamCreateForm" class="inline-form keys-create-form" novalidate>
-        ${teams.length ? apiKeysTeamSelectHtml('keysPersonalTeamCreateTeam', selectedTeamId, 'Команда') : '<p class="field-hint">Команда ещё не создана.</p>'}
-        <div class="field-block">
-          <label class="field" for="keysPersonalTeamCreateLabel"><span>Название личного ключа</span></label>
-          <input id="keysPersonalTeamCreateLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="Например, Ключ для этого Mac" value="${esc(draft.personalLabel || '')}">
-        </div>
-        <button class="btn btn-primary btn-small" type="submit" ${!teams.length || busy ? 'disabled' : ''}>Создать личный ключ в команде</button>
-      </form>
-      <p class="field-hint">Значение нового ключа показывается один раз и не попадает в разметку списка. Чужие ключи в списке не показывают кнопку «Показать ключ».</p>
-    </section>`;
-  }
-
   function renderApiKeys() {
     const el = $('apiKeysContent');
     if (!el) return;
     if (!isApp) {
-      el.innerHTML = appOnlyScreen('API-ключи', 'API-ключи доступны в приложении BYOK Dock: личные и командные BYOK-ключи создаются на этом Mac.');
+      el.innerHTML = appOnlyScreen('API-ключи', 'API-ключи доступны в приложении BYOK Dock: личные и обще-командные BYOK-ключи создаются на этом Mac.');
       return;
     }
     const ds = state.deviceStatus;
     if (!ds || !ds.device) {
       el.innerHTML = `<div class="section-head keys-head">
-        <div><p class="eyebrow">Доступ</p><h2>API-ключи</h2><p class="section-sub">Личные, обще-командные и личные ключи в командах.</p></div>
+        <div><p class="eyebrow">Доступ</p><h2>API-ключи</h2><p class="section-sub">Личные ключи вне команды и обще-командные ключи.</p></div>
       </div>
       <div class="card card-pad"><p class="card-text">${state.deviceStatusError ? esc(state.deviceStatusError) : 'Загружаем ключи…'}</p>${state.deviceStatusError ? '<div class="auth-actions"><button class="btn btn-small" type="button" data-action="device-refresh">Повторить</button></div>' : ''}</div>`;
       return;
@@ -3949,13 +3885,12 @@
     const tabButtons = KEYS_TABS.map((tab) => `<button class="keys-tab keys-tab--${tab.id} ${tab.id === current ? 'is-active' : ''}" type="button" role="tab" aria-selected="${tab.id === current}" aria-controls="keysPanel-${tab.id}" data-action="keys-tab" data-tab="${tab.id}">${esc(tab.label)}</button>`).join('');
     let panel = '';
     if (current === 'team') panel = apiKeysTeamPanelHtml();
-    else if (current === 'personal-team') panel = apiKeysPersonalTeamPanelHtml();
     else panel = apiKeysPersonalPanelHtml();
     el.innerHTML = `<div class="section-head keys-head">
       <div>
         <p class="eyebrow">Доступ</p>
         <h2>API-ключи</h2>
-        <p class="section-sub">Личные ключи вне команды, обще-командные ключи и личные ключи в командах. Значение ключа показывается один раз при создании.</p>
+        <p class="section-sub">Личные ключи вне команды и обще-командные ключи. Значение ключа показывается один раз при создании.</p>
       </div>
     </div>
     <div class="keys-tabs" role="tablist" aria-label="Типы API-ключей">${tabButtons}</div>
@@ -6423,52 +6358,29 @@ hermes config set model.base_url ""</pre>`;
     const team = ds.team;
     if (!team) {
       return `<div class="card card-pad">
-        <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные в команде</span></div>
-        <p class="card-text">Создайте команду, чтобы выпускать командные и личные в команде BYOK-ключи. Личный ключ создаётся при вступлении устройства; обязательность можно отключить для команды или выбранных участников. Полностью личный ключ вне команды — в разделе «API-ключи».</p>
+        <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">обще-командные</span></div>
+        <p class="card-text">Создайте команду, чтобы выпускать обще-командные BYOK-ключи. Личный ключ вне команды доступен в разделе «API-ключи».</p>
       </div>`;
     }
-    const personal = keys.personal || {};
-    const records = Array.isArray(keys.records) ? keys.records : [];
-    const settings = keys.settings || { personalRequired: true, personalOptionalFor: [] };
-    const personalRecord = personal.record || null;
-    const activeMembers = team.members.filter((m) => !m.revoked && !m.isOwner);
+    const records = (Array.isArray(keys.records) ? keys.records : [])
+      .filter((record) => record && record.type === 'team');
     const busy = state.deviceBusy.keys ? 'disabled' : '';
-    const personalStatus = personalRecord
-      ? `<strong>${esc(personalRecord.label)}</strong> <code>${esc(personalRecord.id)}</code>`
-      : (personal.required ? '<span class="badge badge--danger">обязателен</span> ещё не создан' : 'не обязателен для этого устройства');
-    const personalButtons = [
-      personal.revealAvailable ? `<button class="btn btn-small" type="button" data-action="keys-reveal" ${busy}>Показать ключ</button>` : '',
-      caps.canCreateSelf ? `<button class="btn btn-small" type="button" data-action="keys-create-self" ${busy}>Заменить мой ключ</button>` : '',
-    ].filter(Boolean).join('');
     const rows = records.length
       ? records.map((record) => {
-        const isTeamKey = record.type === 'team';
-        const typeLabel = isTeamKey ? 'ОБЩЕ-КОМАНДНЫЙ' : 'ЛИЧНЫЙ-КОМАНДНЫЙ';
-        const typeBadgeClass = isTeamKey ? 'key-type-badge--team' : 'key-type-badge--personal-team';
-        const target = record.type === 'personal'
-          ? (record.deviceName || record.deviceId || '—')
-          : 'все устройства команды';
-        const owner = record.isLocal ? ' · это устройство' : '';
-        const canRevokePersonal = !isTeamKey && (record.isLocal || caps.canManageKeys === true);
         const actionHtml = record.revoked
           ? ''
-          : (isTeamKey
-            ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="vote-request" data-kind="byok" data-key-id="${esc(record.id)}" data-key-label="${esc(record.label)}" ${busy}>Удалить (голосование)</button>`
-            : (canRevokePersonal
-              ? `<button class="btn btn-danger-ghost btn-small" type="button" data-action="keys-personal-team-revoke" data-key-id="${esc(record.id)}" data-team-id="${esc(record.teamId || team.id)}" ${busy}>Отозвать</button>`
-              : ''));
-        const rowClass = isTeamKey ? 'api-key-row--team' : 'api-key-row--personal-team';
-        return `<div class="key-row api-key-row ${rowClass} ${record.revoked ? 'is-revoked' : ''}" data-key-type="${isTeamKey ? 'team' : 'personal'}">
+          : `<button class="btn btn-danger-ghost btn-small" type="button" data-action="vote-request" data-kind="byok" data-key-id="${esc(record.id)}" data-key-label="${esc(record.label)}" ${busy}>Удалить (голосование)</button>`;
+        return `<div class="key-row api-key-row api-key-row--team${record.revoked ? ' is-revoked' : ''}" data-key-type="team">
           <div class="key-info">
             <strong>${esc(record.label)}</strong>
-            <span class="badge key-type-badge ${typeBadgeClass}">${esc(typeLabel)}</span>
+            <span class="badge key-type-badge key-type-badge--team">ОБЩЕ-КОМАНДНЫЙ</span>
             ${record.revoked ? '<span class="badge badge--prune">отозван</span>' : ''}
-            <div class="member-meta"><code>…${esc(String(record.id || '').slice(-4))}</code> · ${esc(target)}${esc(owner)} · ${esc(record.createdByName || '—')} · ${esc(formatVoteTime(record.createdAt))}</div>
+            <div class="member-meta"><code>…${esc(String(record.id || '').slice(-4))}</code> · все устройства команды · ${esc(record.createdByName || 'не указан')} · ${esc(formatVoteTime(record.createdAt))}</div>
           </div>
           ${actionHtml ? `<div class="key-row-actions">${actionHtml}</div>` : ''}
         </div>`;
       }).join('')
-      : '<p class="field-hint">BYOK-ключей пока нет. Создайте командный ключ или личный ключ для устройства.</p>';
+      : '<p class="field-hint">Обще-командных BYOK-ключей пока нет. Создайте первый командный ключ.</p>';
     const teamForm = caps.canManageKeys
       ? `<form id="keysTeamForm" class="inline-form device-team-form" novalidate>
           <div class="field-block">
@@ -6477,58 +6389,13 @@ hermes config set model.base_url ""</pre>`;
           </div>
           <button class="btn btn-small" type="submit" ${busy}>Создать командный ключ</button>
         </form>`
-      : '<p class="field-hint">Создавать командные ключи может владелец или устройство с правом <code>keys.manage</code>.</p>';
-    const forForm = caps.canCreateForOthers && activeMembers.length
-      ? `<form id="keysPersonalForForm" class="inline-form device-team-form" novalidate>
-          <div class="field-block">
-            <label class="field" for="keysPersonalForDevice"><span>Личный ключ другому устройству</span></label>
-            <select id="keysPersonalForDevice" class="select">
-              ${activeMembers.map((m) => `<option value="${esc(m.deviceId)}">${esc(m.name)} · ${esc(roleDisplayLabel(m.role, m.roleLabel))}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field-block">
-            <label class="field" for="keysPersonalForLabel"><span>Название</span></label>
-            <input id="keysPersonalForLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="необязательно">
-          </div>
-          <button class="btn btn-small" type="submit" ${busy}>Создать личный ключ другому</button>
-        </form>`
-      : '';
-    const settingsBlock = caps.canManageSettings
-      ? `<div class="keys-settings">
-          <label class="checkbox-row">
-            <input type="checkbox" id="keysPersonalRequired" ${settings.personalRequired ? 'checked' : ''} ${busy}>
-            <span>Требовать личный ключ при вступлении (для всей команды)</span>
-          </label>
-          ${activeMembers.length ? `<p class="field-hint">Не требовать личный ключ у выбранных устройств:</p>
-          <div class="perm-grid">${activeMembers.map((m) => `<label class="checkbox-row perm-row">
-            <input type="checkbox" data-key-exempt="${esc(m.deviceId)}" ${(settings.personalOptionalFor || []).includes(m.deviceId) ? 'checked' : ''} ${busy}>
-            <span>${esc(m.name)}</span>
-          </label>`).join('')}</div>` : ''}
-        </div>`
-      : `<p class="field-hint">Обязательность личного ключа: ${settings.personalRequired ? 'включена' : 'отключена для команды'}${(settings.personalOptionalFor || []).length ? ` · исключения: ${esc((settings.personalOptionalFor || []).length)}` : ''}.</p>`;
+      : '<p class="field-hint">Создавать обще-командные ключи может владелец или устройство с правом <code>keys.manage</code>.</p>';
     return `<div class="card card-pad">
-      <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">командные и личные в команде</span></div>
-      <p class="card-text">Командных и личных в команде BYOK-ключей может быть сколько угодно. Личный ключ создаётся при вступлении, его можно заменить или задать свой — в каждой команде он свой. Значение нового ключа показывается один раз и не хранится на диске. Полностью личный ключ вне команды — в разделе «API-ключи».</p>
-      <div class="key-personal">
-        <p class="card-text"><strong>Мой личный ключ в этой команде:</strong> ${personalStatus}</p>
-        ${personalButtons ? `<div class="auth-actions">${personalButtons}</div>` : ''}
-        <form id="keysPersonalForm" class="inline-form device-team-form" novalidate>
-          <div class="field-block">
-            <label class="field" for="keysPersonalValue"><span>Задать свой byokdock_-ключ</span></label>
-            <input id="keysPersonalValue" class="input" type="password" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="byokdock_...">
-          </div>
-          <div class="field-block">
-            <label class="field" for="keysPersonalLabel"><span>Название</span></label>
-            <input id="keysPersonalLabel" class="input" type="text" maxlength="48" autocomplete="off" placeholder="необязательно">
-          </div>
-          <button class="btn btn-small" type="submit" ${busy}>Задать свой ключ</button>
-        </form>
-      </div>
+      <div class="card-head"><h3>BYOK-ключи</h3><span class="badge">обще-командные</span></div>
+      <p class="card-text">Обще-командные BYOK-ключи принадлежат всей команде и подходят всем её устройствам. Значение нового ключа показывается один раз и не хранится на диске. Личный ключ вне команды доступен в разделе «API-ключи».</p>
       <div class="key-list">${rows}</div>
       ${teamForm}
-      ${forForm}
-      ${settingsBlock}
-      <p class="field-hint">Удаление командного BYOK-ключа, как и изначального ключа, возможно только через голосование устройств команды. Личный ключ в команде можно отозвать. Лимиты на командный ключ и личный ключ в команде задаются в разделе «Аналитика»; на изначальные ключи и полностью личный ключ вне команды лимитов нет.</p>
+      <p class="field-hint">Удаление обще-командного BYOK-ключа возможно только через голосование устройств команды. Лимиты на командный ключ задаются в разделе «Аналитика»; на изначальные ключи и полностью личный ключ вне команды лимитов нет.</p>
     </div>`;
   }
 
@@ -7213,16 +7080,6 @@ hermes config set model.base_url ""</pre>`;
     renderVoteOverlay();
   }
 
-  async function revealKeyFromUI(keyId) {
-    try {
-      const payload = keyId ? { keyId } : {};
-      const reply = await bridgeCall('keys.reveal', payload);
-      if (reply && reply.reveal) showSecretOnce(reply.reveal);
-    } catch (err) {
-      toast(err && err.message ? err.message : 'Ключ уже недоступен для показа', 'error');
-    }
-  }
-
   async function createKeyFromUI(payload) {
     if (state.deviceBusy.keys) return null;
     state.deviceBusy.keys = true;
@@ -7278,97 +7135,6 @@ hermes config set model.base_url ""</pre>`;
     draft.teamId = teamId;
     await createKeyFromUI({ type: 'team', label, teamId });
     if (state.view === 'api-keys') renderApiKeys();
-  }
-
-  async function handleKeysPersonalTeamCreateSubmit(event) {
-    event.preventDefault();
-    if (state.deviceBusy.keys) return;
-    const teamEl = $('keysPersonalTeamCreateTeam');
-    const labelEl = $('keysPersonalTeamCreateLabel');
-    const teamId = String(teamEl ? teamEl.value : '').trim();
-    const label = String(labelEl ? labelEl.value : '').trim();
-    if (!teamId) {
-      toast('Сначала создайте команду', 'error');
-      return;
-    }
-    if (!label) {
-      toast('Укажите название личного ключа в команде', 'error');
-      if (labelEl) labelEl.focus();
-      return;
-    }
-    const draft = apiKeysDraft();
-    draft.personalLabel = '';
-    draft.personalTeamId = teamId;
-    await createKeyFromUI({ type: 'personal', label, teamId });
-    if (state.view === 'api-keys') renderApiKeys();
-  }
-
-  async function revokePersonalTeamKeyFromUI(keyId, teamId) {
-    if (!keyId || state.deviceBusy.keys) return;
-    openConfirm({
-      title: 'Отозвать личный ключ в команде?',
-      bodyHtml: `<p>Личный ключ <code>…${esc(keyIdTail(keyId))}</code> перестанет работать в команде. Командные ключи отзываются только голосованием.</p>`,
-      confirmLabel: 'Отозвать',
-      danger: true,
-      onConfirm: async () => {
-        state.deviceBusy.keys = true;
-        try {
-          await bridgeCall('keys.personal.revoke', { keyId, teamId: teamId || null });
-          toast('Личный ключ в команде отозван', 'success');
-        } catch (err) {
-          toast(err && err.message ? err.message : 'Не удалось отозвать личный ключ', 'error');
-        }
-        state.deviceBusy.keys = false;
-        await refreshDeviceStatus({ force: true });
-        if (state.view === 'api-keys') renderApiKeys();
-        else if (state.view === 'team') renderGroupView(state.view);
-      },
-    });
-  }
-
-  async function handleKeysPersonalSubmit(event) {
-    event.preventDefault();
-    const valueEl = $('keysPersonalValue');
-    const labelEl = $('keysPersonalLabel');
-    const value = String(valueEl ? valueEl.value : '').trim();
-    const label = String(labelEl ? labelEl.value : '').trim();
-    if (!value) {
-      toast('Введите byokdock_-ключ.', 'error');
-      if (valueEl) valueEl.focus();
-      return;
-    }
-    state.deviceBusy.keys = true;
-    try {
-      const reply = await bridgeCall('keys.personal.set', { value, label: label || null });
-      if (valueEl) valueEl.value = '';
-      if (labelEl) labelEl.value = '';
-      if (reply && reply.secretKey) {
-        showSecretOnce({ keyId: reply.key ? reply.key.id : null, secretKey: reply.secretKey, label: reply.key ? reply.key.label : '' });
-      }
-      toast('Личный ключ задан', 'success');
-    } catch (err) {
-      toast(err && err.message ? err.message : 'Не удалось задать ключ', 'error');
-    }
-    state.deviceBusy.keys = false;
-    await refreshDeviceStatus({ force: true });
-  }
-
-  async function handleKeysPersonalForSubmit(event) {
-    event.preventDefault();
-    const deviceEl = $('keysPersonalForDevice');
-    const labelEl = $('keysPersonalForLabel');
-    const deviceId = deviceEl ? deviceEl.value : '';
-    if (!deviceId) {
-      toast('Выберите устройство.', 'error');
-      return;
-    }
-    const label = String(labelEl ? labelEl.value : '').trim();
-    const teamId = state.deviceStatus && state.deviceStatus.team && state.deviceStatus.team.kind !== 'link'
-      ? state.deviceStatus.team.id
-      : null;
-    const payload = { type: 'personal', deviceId, label: label || null };
-    if (teamId) payload.teamId = teamId;
-    await createKeyFromUI(payload);
   }
 
   async function handleVoteSettingsSubmit(event) {
@@ -7910,15 +7676,6 @@ hermes config set model.base_url ""</pre>`;
       });
     } else if (action === 'vote-cast') {
       castVoteFromUI(actionEl.dataset.proposalId || '', actionEl.dataset.choice || '');
-    } else if (action === 'keys-reveal') {
-      revealKeyFromUI(actionEl.dataset.keyId || null);
-    } else if (action === 'keys-create-self') {
-      const teamId = state.deviceStatus && state.deviceStatus.team && state.deviceStatus.team.kind !== 'link'
-        ? state.deviceStatus.team.id
-        : null;
-      const payload = { type: 'personal', label: 'Мой личный ключ' };
-      if (teamId) payload.teamId = teamId;
-      createKeyFromUI(payload);
     } else if (action === 'keys-tab') {
       const tab = actionEl.dataset.tab || 'personal';
       if (KEYS_TABS.some((item) => item.id === tab)) {
@@ -7927,8 +7684,6 @@ hermes config set model.base_url ""</pre>`;
       }
     } else if (action === 'keys-outside-revoke') {
       revokeOutsideKeyFromUI(actionEl.dataset.keyId || '');
-    } else if (action === 'keys-personal-team-revoke') {
-      revokePersonalTeamKeyFromUI(actionEl.dataset.keyId || '', actionEl.dataset.teamId || null);
     } else if (action === 'team-group-delete') {
       deleteTeamGroupConfirm(actionEl.dataset.groupId || '', actionEl.dataset.groupName || '');
     } else if (action === 'keys-outside-create') {
@@ -8049,13 +7804,10 @@ hermes config set model.base_url ""</pre>`;
       else if (form.id === 'groupRenameForm') handleGroupRenameSubmit(event);
       else if (form.id === 'devicePairForm') handleDevicePairSubmit(event);
       else if (form.id === 'keysTeamForm') handleKeysTeamSubmit(event);
-      else if (form.id === 'keysPersonalForm') handleKeysPersonalSubmit(event);
-      else if (form.id === 'keysPersonalForForm') handleKeysPersonalForSubmit(event);
       else if (form.id === 'teamGroupForm') handleTeamGroupSubmit(event);
       else if (form.id === 'keysOutsideCreateForm') handleKeysOutsideCreateSubmit(event);
       else if (form.id === 'keysOutsideSetForm') handleKeysOutsideSubmit(event);
       else if (form.id === 'keysTeamCreateForm') handleKeysTeamCreateSubmit(event);
-      else if (form.id === 'keysPersonalTeamCreateForm') handleKeysPersonalTeamCreateSubmit(event);
       else if (form.id === 'voteSettingsForm') handleVoteSettingsSubmit(event);
       else if (form.id === 'voteStartForm') { event.preventDefault(); handleModalConfirm(); }
       else if (form.id === 'analyticsLimitForm') handleAnalyticsLimitSubmit(event);
@@ -8100,16 +7852,6 @@ hermes config set model.base_url ""</pre>`;
         }
         return;
       }
-      if (target.dataset && target.dataset.keyExempt) {
-        const deviceId = target.dataset.keyExempt;
-        const exempt = Boolean(target.checked);
-        bridgeCall('keys.settings.set', { deviceId, exempt }).then(() => {
-          toast(exempt ? 'Личный ключ для устройства не обязателен' : 'Личный ключ снова обязателен', 'success');
-        }).catch((err) => {
-          toast(err && err.message ? err.message : 'Не удалось сохранить настройку', 'error');
-        }).finally(() => refreshDeviceStatus({ force: true }));
-        return;
-      }
       if (!target.id) return;
       if (target.id === 'analyticsLimitKey') {
         const draft = state.analyticsLimit || { period: 'day', tokenLimit: '', behavior: 'hard', enabled: true };
@@ -8126,24 +7868,14 @@ hermes config set model.base_url ""</pre>`;
           : { ...draft, subjectKind: raw.slice(0, idx), subjectId: raw.slice(idx + 1) };
         return;
       }
-      if (target.id === 'keysPersonalRequired') {
-        const personalRequired = Boolean(target.checked);
-        bridgeCall('keys.settings.set', { personalRequired }).then(() => {
-          toast(personalRequired ? 'Личный ключ обязателен для команды' : 'Обязательность личного ключа отключена', 'success');
-        }).catch((err) => {
-          toast(err && err.message ? err.message : 'Не удалось сохранить настройку', 'error');
-        }).finally(() => refreshDeviceStatus({ force: true }));
-        return;
-      }
       if (target.id === 'voteDeadlineKind') {
         const block = $('voteDeadlineAtBlock');
         if (block) block.hidden = target.value !== 'datetime';
         return;
       }
-      if (target.id === 'keysTeamCreateTeam' || target.id === 'keysPersonalTeamCreateTeam') {
+      if (target.id === 'keysTeamCreateTeam') {
         const draft = apiKeysDraft();
-        if (target.id === 'keysTeamCreateTeam') draft.teamId = target.value;
-        else draft.personalTeamId = target.value;
+        draft.teamId = target.value;
         return;
       }
       if (target.id === 'pairRoleSelect') {
@@ -8181,11 +7913,10 @@ hermes config set model.base_url ""</pre>`;
         state.teamDraft = draft;
         return;
       }
-      if (target.id === 'keysOutsideCreateLabel' || target.id === 'keysTeamCreateLabel' || target.id === 'keysPersonalTeamCreateLabel') {
+      if (target.id === 'keysOutsideCreateLabel' || target.id === 'keysTeamCreateLabel') {
         const draft = apiKeysDraft();
         if (target.id === 'keysOutsideCreateLabel') draft.outsideLabel = target.value || '';
-        else if (target.id === 'keysTeamCreateLabel') draft.teamLabel = target.value || '';
-        else draft.personalLabel = target.value || '';
+        else draft.teamLabel = target.value || '';
         return;
       }
       if (['pairHostInput', 'pairPortInput', 'pairCodeInput', 'pairRoleSelect'].includes(target.id)) {

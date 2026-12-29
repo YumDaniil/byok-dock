@@ -6,6 +6,7 @@ import { pairWithDevice, PairingError } from './device-pairing.mjs';
 import { RemoteDeviceSession, LocalUiProxy } from './device-client.mjs';
 import { ChannelError } from './device-channel.mjs';
 import { TeamError, TeamStore, TEAM_LABELS } from './team.mjs';
+import { KEY_TYPE_REMOVED_MESSAGE } from './team-keys.mjs';
 
 /**
  * Локальный контроллер устройства и команды: объединяет агента, спаривание,
@@ -477,37 +478,25 @@ export class DeviceController extends EventEmitter {
         const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
         const deviceId = this._field(payload.deviceId, 64) || null;
         const teamId = this._teamId(payload.teamId, { required: false });
-        // v0.22: ручное создание личного-командного ключа не отзывает прежние —
-        // активных личных-командных ключей у устройства может быть несколько.
-        const result = type === 'personal'
-          ? this.agent.keys.createPersonalKey({
-            label,
-            deviceId: deviceId || null,
-            actorId: localId,
-            teamId,
-          })
-          : this.agent.keys.createKey({
-            type: 'team',
-            label,
-            deviceId: null,
-            actorId: localId,
-            teamId,
-          });
-        if (type === 'personal' && deviceId && deviceId !== localId) {
-          this.agent.queueKeyDelivery(deviceId, {
-            keyId: result.record.id,
-            key: result.secretKey,
-            label: result.record.label,
-          });
+        // v0.22: личный-командный тип убран; остаются личный вне команды
+        // (keys.outside.*) и обще-командный (keys.create type:'team').
+        if (type === 'personal') {
+          throw new TeamError(KEY_TYPE_REMOVED_MESSAGE, 'KEY_TYPE_REMOVED');
         }
+        const result = this.agent.keys.createKey({
+          type: 'team',
+          label,
+          deviceId: null,
+          actorId: localId,
+          teamId,
+        });
         await this.syncKeysToAll();
-        if (type === 'personal' && deviceId && deviceId !== localId) {
-          await this.flushDeliveriesTo(deviceId);
-        }
         return { ok: true, key: result.record, secretKey: result.secretKey, status: await this.agent.getLocalStatus() };
       }
 
       case 'keys.personal.set': {
+        // Совместимость вызова: создание личного-командного ключа убрано,
+        // TeamKeyStore.setPersonalKey отвечает KEY_TYPE_REMOVED.
         const localId = this.store.ensureIdentity().deviceId;
         const value = typeof payload.value === 'string' ? payload.value.trim() : '';
         const label = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
@@ -587,6 +576,9 @@ export class DeviceController extends EventEmitter {
         } else if (this.store.getTeam()) {
           team = this.agent.keys.publicRecords();
         }
+        // Старый личный-командный тип не предлагается как рабочий: в списке
+        // только обще-командные ключи; личные — в personal (personal-outside).
+        team = team.filter((record) => record.type === 'team');
         return { ok: true, personal, team, status: await this.agent.getLocalStatus() };
       }
 

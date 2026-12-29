@@ -138,15 +138,13 @@ test('windows bridge: запуск встроенного Node-сервера, A
     assert.equal(revokedOutside.ok, true, JSON.stringify(revokedOutside));
     assert.equal(revokedOutside.key.revoked, true);
     const createdPersonal = await bridge.handle({ command: 'keys.create', type: 'personal', label: 'Личный командный' });
-    assert.equal(createdPersonal.ok, true, JSON.stringify(createdPersonal));
-    const revokedPersonal = await bridge.handle({ command: 'keys.personal.revoke', keyId: createdPersonal.key.id });
-    assert.equal(revokedPersonal.ok, true, JSON.stringify(revokedPersonal));
-    assert.equal(revokedPersonal.key.revoked, true);
+    assert.equal(createdPersonal.ok, false, JSON.stringify(createdPersonal));
+    assert.equal(createdPersonal.code, 'KEY_TYPE_REMOVED');
     const badRevoke = await bridge.handle({ command: 'keys.outside.revoke', keyId: 'bad' });
     assert.equal(badRevoke.ok, false);
     const extraSecret = await bridge.handle({
       command: 'keys.personal.revoke',
-      keyId: createdPersonal.key.id,
+      keyId: outside.key.id,
       value: 'byokdock_secret_0123456789abcdef',
     });
     assert.equal(extraSecret.ok, false);

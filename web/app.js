@@ -36,6 +36,12 @@
     pending: new Set(),
     teamsRequest: 0,
     teamsLoading: false,
+    keysTeamId: '',
+    keysItems: [],
+    keysLoading: false,
+    keysRequest: 0,
+    secret: null,
+    secretReturnFocus: null,
     loggingOut: false,
     sessionId: 0,
     toastTimer: null,
@@ -118,12 +124,42 @@
       teamsListLoading: 'teams-list-loading',
       teamsList: 'teams-list',
       teamsEmpty: 'teams-empty',
+      keysStatus: 'keys-status',
+      keysError: 'keys-error',
+      keysNoTeam: 'keys-no-team',
+      keysNoTeamTitle: 'keys-no-team-title',
+      keysNoTeamText: 'keys-no-team-text',
+      keysContent: 'keys-content',
+      keysTeamSelect: 'keys-team-select',
+      keysRefresh: 'keys-refresh',
+      keysRoleNote: 'keys-role-note',
+      keyCreateForm: 'key-create-form',
+      keyLabel: 'key-label',
+      keyCreateError: 'key-create-error',
+      keyCreateSubmit: 'key-create-submit',
+      keysCount: 'keys-count',
+      keysListErrorBox: 'keys-list-error-box',
+      keysListError: 'keys-list-error',
+      keysRetry: 'keys-retry',
+      keysLoading: 'keys-loading',
+      keysList: 'keys-list',
+      keysEmpty: 'keys-empty',
+      keysEmptyText: 'keys-empty-text',
       settingsNick: 'settings-nick',
       settingsLogout: 'settings-logout',
       confirmDialog: 'confirm-dialog',
       confirmTitle: 'confirm-title',
       confirmText: 'confirm-text',
       confirmAccept: 'confirm-accept',
+      secretDialog: 'secret-dialog',
+      secretTitle: 'secret-title',
+      secretKeyLabel: 'secret-key-label',
+      secretNote: 'secret-note',
+      secretValue: 'secret-value',
+      secretCopy: 'secret-copy',
+      secretClose: 'secret-close',
+      secretError: 'secret-error',
+      secretStatus: 'secret-status',
       toast: 'toast',
     };
 
@@ -299,6 +335,27 @@
     leaveTeam(teamId) {
       return request('/teams/leave', { method: 'POST', body: { teamId } });
     },
+    teamKeys(teamId) {
+      return request('/teams/' + encodeURIComponent(teamId) + '/keys?includeRevoked=1');
+    },
+    createTeamKey(teamId, label) {
+      return request('/teams/' + encodeURIComponent(teamId) + '/keys', {
+        method: 'POST',
+        body: { label },
+      });
+    },
+    revealTeamKey(teamId, keyId) {
+      return request(
+        '/teams/' + encodeURIComponent(teamId) + '/keys/' + encodeURIComponent(keyId) + '/reveal',
+        { method: 'POST', body: {} }
+      );
+    },
+    revokeTeamKey(teamId, keyId) {
+      return request(
+        '/teams/' + encodeURIComponent(teamId) + '/keys/' + encodeURIComponent(keyId) + '/revoke',
+        { method: 'POST', body: {} }
+      );
+    },
   };
 
   /* ------------------------------------------------------------------------
@@ -338,6 +395,54 @@
     return result;
   }
 
+  function keyIdOf(raw) {
+    if (!raw || typeof raw !== 'object') return '';
+    const candidates = [raw.id, raw.keyId];
+    for (const value of candidates) {
+      if (typeof value === 'string' && value.trim()) return value.trim();
+      if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    }
+    return '';
+  }
+
+  function scalarText(value) {
+    if (typeof value === 'string') return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    return '';
+  }
+
+  function normalizeKey(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = keyIdOf(raw);
+    if (!id) return null;
+    const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : 'Без названия';
+    return {
+      id,
+      label,
+      createdBy: scalarText(raw.createdBy),
+      createdAt: raw.createdAt === undefined ? null : raw.createdAt,
+      revokedAt: raw.revokedAt === undefined ? null : raw.revokedAt,
+    };
+  }
+
+  function normalizeKeys(rawKeys) {
+    if (!Array.isArray(rawKeys)) return [];
+    const result = [];
+    const seen = new Set();
+    for (const raw of rawKeys) {
+      const key = normalizeKey(raw);
+      if (!key) continue;
+      if (seen.has(key.id)) continue;
+      seen.add(key.id);
+      result.push(key);
+    }
+    return result;
+  }
+
+  function isRevokedKey(key) {
+    return !!key && key.revokedAt !== null && key.revokedAt !== undefined && key.revokedAt !== '';
+  }
+
   function rawNick() {
     if (!state.account || typeof state.account !== 'object') return '';
     return typeof state.account.nick === 'string' ? state.account.nick.trim() : '';
@@ -349,6 +454,7 @@
     state.teams = normalizeTeams(payload.teams);
     renderAccount();
     renderTeamsViews();
+    renderKeysView();
   }
 
   /* ------------------------------------------------------------------------
@@ -375,6 +481,10 @@
 
   function countText(count) {
     return count === 0 ? 'Пока нет команд' : 'Команд: ' + count;
+  }
+
+  function countTextKeys(count) {
+    return count === 0 ? 'Ключей пока нет' : 'Ключей: ' + count;
   }
 
   function buildTeamRow(team) {
@@ -458,6 +568,33 @@
     }
   }
 
+  function formatDateTime(value) {
+    if (value === null || value === undefined || value === '') return '';
+    let date;
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      date = new Date(value < 1e12 ? value * 1000 : value);
+    } else if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return '';
+      date = new Date(trimmed);
+      if (Number.isNaN(date.getTime())) return trimmed;
+    } else {
+      return '';
+    }
+    if (Number.isNaN(date.getTime())) return '';
+    try {
+      return new Intl.DateTimeFormat('ru-RU', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(date);
+    } catch (_) {
+      return date.toLocaleString('ru-RU');
+    }
+  }
+
   function renderInvitePanel() {
     const invite = state.invite;
     if (!invite) {
@@ -516,6 +653,159 @@
     el.teamsListLoading.hidden = !loading;
 
     renderInvitePanel();
+  }
+
+  function buildKeyRow(team, key) {
+    const revoked = isRevokedKey(key);
+    const item = document.createElement('li');
+    item.className = 'key-card' + (revoked ? ' is-revoked' : '');
+
+    const main = document.createElement('div');
+    main.className = 'key-card__main';
+
+    const head = document.createElement('div');
+    head.className = 'key-card__head';
+
+    const label = document.createElement('h3');
+    label.className = 'key-card__label';
+    label.textContent = key.label;
+    head.append(label);
+
+    const status = document.createElement('span');
+    status.className = 'key-status ' + (revoked ? 'key-status--revoked' : 'key-status--active');
+    status.textContent = revoked ? 'Отозван' : 'Активен';
+    head.append(status);
+    main.append(head);
+
+    const metaParts = [];
+    const createdText = formatDateTime(key.createdAt);
+    if (createdText) metaParts.push('Создан: ' + createdText);
+    if (key.createdBy) metaParts.push('Создал: ' + key.createdBy);
+    if (revoked) {
+      const revokedText = formatDateTime(key.revokedAt);
+      metaParts.push(revokedText ? 'Отозван: ' + revokedText : 'Отозван');
+    }
+
+    if (metaParts.length > 0) {
+      const meta = document.createElement('p');
+      meta.className = 'key-card__meta';
+      meta.textContent = metaParts.join(' · ');
+      main.append(meta);
+    }
+
+    item.append(main);
+
+    const actions = document.createElement('div');
+    actions.className = 'key-card__actions';
+
+    if (!revoked) {
+      const showButton = document.createElement('button');
+      showButton.type = 'button';
+      showButton.className = 'btn btn-quiet btn-sm';
+      showButton.textContent = 'Показать';
+      showButton.setAttribute('aria-label', 'Показать секрет ключа «' + key.label + '»');
+      showButton.addEventListener('click', () => {
+        revealKey(team, key, { copy: false, button: showButton });
+      });
+      actions.append(showButton);
+
+      const copyButton = document.createElement('button');
+      copyButton.type = 'button';
+      copyButton.className = 'btn btn-quiet btn-sm';
+      copyButton.textContent = 'Скопировать';
+      copyButton.setAttribute('aria-label', 'Скопировать ключ «' + key.label + '»');
+      copyButton.addEventListener('click', () => {
+        revealKey(team, key, { copy: true, button: copyButton });
+      });
+      actions.append(copyButton);
+    }
+
+    if (!revoked && team.role === 'owner') {
+      const revokeButton = document.createElement('button');
+      revokeButton.type = 'button';
+      revokeButton.className = 'btn btn-danger btn-sm';
+      revokeButton.textContent = 'Отозвать';
+      revokeButton.setAttribute('aria-label', 'Отозвать ключ «' + key.label + '»');
+      revokeButton.addEventListener('click', () => {
+        revokeKey(team, key, revokeButton);
+      });
+      actions.append(revokeButton);
+    }
+
+    if (actions.childElementCount > 0) item.append(actions);
+    return item;
+  }
+
+  function renderKeysView() {
+    ensureKeysSelection();
+
+    const selectable = state.teams.filter((team) => team.id);
+    const hasTeams = selectable.length > 0;
+
+    el.keysNoTeam.hidden = hasTeams;
+    el.keysContent.hidden = !hasTeams;
+
+    if (!hasTeams) {
+      el.keysTeamSelect.replaceChildren();
+      el.keysList.replaceChildren();
+      el.keysList.hidden = true;
+      el.keysEmpty.hidden = true;
+      el.keysLoading.hidden = true;
+      el.keysListErrorBox.hidden = true;
+      el.keysListError.textContent = '';
+      el.keysCount.textContent = 'Ключей пока нет';
+      el.keysRefresh.disabled = true;
+      el.keysRoleNote.textContent = '';
+      el.keysRoleNote.hidden = true;
+      el.keyCreateForm.hidden = true;
+      if (state.teams.length > 0) {
+        el.keysNoTeamTitle.textContent = 'Не удалось определить команду';
+        el.keysNoTeamText.textContent = 'Список команд пришёл без идентификаторов. Обновите страницу или откройте раздел «Команды».';
+      } else {
+        el.keysNoTeamTitle.textContent = 'Команд пока нет';
+        el.keysNoTeamText.textContent = 'Чтобы создать командный ключ, сначала создайте команду или вступите в неё по коду приглашения.';
+      }
+      return;
+    }
+
+    el.keysTeamSelect.replaceChildren();
+    for (const team of selectable) {
+      const option = document.createElement('option');
+      option.value = team.id;
+      let suffix = '';
+      if (team.role === 'owner') suffix = ' — владелец';
+      else if (team.role === 'member') suffix = ' — участник';
+      option.textContent = team.name + suffix;
+      el.keysTeamSelect.append(option);
+    }
+    el.keysTeamSelect.value = state.keysTeamId;
+
+    const team = selectedKeysTeam();
+    const isOwner = !!team && team.role === 'owner';
+    const loading = state.keysLoading;
+    const count = state.keysItems.length;
+
+    el.keyCreateForm.hidden = !isOwner;
+    el.keysRoleNote.hidden = isOwner || !team;
+    el.keysRoleNote.textContent = !isOwner && team
+      ? 'Создавать и отзывать командные ключи может только владелец команды. Показать и скопировать секрет может любой участник.'
+      : '';
+
+    el.keysRefresh.disabled = loading;
+    el.keysList.setAttribute('aria-busy', loading ? 'true' : 'false');
+    el.keysLoading.hidden = !loading;
+    el.keysCount.textContent = loading && count === 0 ? 'Загружаем...' : countTextKeys(count);
+
+    el.keysList.replaceChildren();
+    if (team) {
+      for (const key of state.keysItems) el.keysList.append(buildKeyRow(team, key));
+    }
+    const hasListError = !el.keysListErrorBox.hidden;
+    el.keysList.hidden = count === 0;
+    el.keysEmpty.hidden = !(count === 0 && !loading && !hasListError);
+    el.keysEmptyText.textContent = isOwner
+      ? 'Создайте первый командный ключ в форме выше — его секрет увидят все участники команды.'
+      : 'В команде пока нет ключей. Создать ключ может владелец команды.';
   }
 
   /* ------------------------------------------------------------------------
@@ -604,6 +894,13 @@
       clearTeamsActionMessages();
       renderTeamsViews();
       refreshTeams();
+      return;
+    }
+    if (id === 'keys') {
+      clearKeysActionMessages();
+      ensureKeysSelection();
+      renderKeysView();
+      if (selectedKeysTeam()) refreshKeys();
     }
   }
 
@@ -618,6 +915,8 @@
     }
 
     state.section = id;
+
+    if (id !== 'keys') closeSecretDialog({ silent: true });
 
     for (const link of el.navLinks) {
       if (link.getAttribute('data-section') === id) link.setAttribute('aria-current', 'page');
@@ -747,15 +1046,20 @@
   function resetSessionData() {
     state.sessionId += 1;
     state.teamsRequest += 1;
+    state.keysRequest += 1;
     state.account = null;
     state.teams = [];
     state.invite = null;
     state.section = DEFAULT_SECTION;
     state.teamsLoading = false;
+    state.keysTeamId = '';
+    state.keysItems = [];
+    state.keysLoading = false;
     state.loggingOut = false;
     state.pending.clear();
 
     if (el.confirmDialog.open) el.confirmDialog.close('cancel');
+    closeSecretDialog({ silent: true });
     if (state.toastTimer) {
       window.clearTimeout(state.toastTimer);
       state.toastTimer = null;
@@ -764,23 +1068,32 @@
 
     clearAuthForms();
     clearTeamForms();
+    clearKeyForms();
     clearTeamsActionMessages();
+    clearKeysActionMessages();
     el.teamsRefresh.disabled = false;
     el.teamsList.setAttribute('aria-busy', 'false');
+    el.keysRefresh.disabled = false;
+    el.keysList.setAttribute('aria-busy', 'false');
 
     renderAccount();
     renderTeamsViews();
+    renderKeysView();
   }
 
   function enterApp() {
     state.teamsLoading = false;
+    state.keysLoading = false;
     state.invite = null;
     state.loggingOut = false;
     clearAuthForms();
     clearTeamForms();
+    clearKeyForms();
     clearTeamsActionMessages();
+    clearKeysActionMessages();
     renderAccount();
     renderTeamsViews();
+    renderKeysView();
     showView('app');
     handleRoute({ focus: true, scroll: true });
   }
@@ -1207,6 +1520,397 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+     Командные BYOK-ключи
+     ------------------------------------------------------------------------ */
+
+  function selectedKeysTeam() {
+    return state.teams.find((team) => team.id && team.id === state.keysTeamId) || null;
+  }
+
+  function selectKeysTeam(teamId) {
+    if (state.keysTeamId === teamId) return;
+    state.keysTeamId = teamId;
+    state.keysRequest += 1;
+    state.keysItems = [];
+    state.keysLoading = false;
+    closeSecretDialog({ silent: true });
+    clearKeysActionMessages();
+    clearFormError(el.keyCreateError, [el.keyLabel]);
+  }
+
+  function ensureKeysSelection() {
+    const selectable = state.teams.filter((team) => team.id);
+    if (selectable.length === 0) {
+      if (state.keysTeamId) selectKeysTeam('');
+      return;
+    }
+    if (!selectable.some((team) => team.id === state.keysTeamId)) {
+      selectKeysTeam(selectable[0].id);
+    }
+  }
+
+  function clearKeysActionMessages() {
+    el.keysStatus.textContent = '';
+    el.keysStatus.hidden = true;
+    el.keysError.textContent = '';
+    el.keysError.hidden = true;
+    el.keysListError.textContent = '';
+    el.keysListErrorBox.hidden = true;
+    el.keysRetry.disabled = false;
+  }
+
+  function setKeysStatus(message) {
+    el.keysError.textContent = '';
+    el.keysError.hidden = true;
+    el.keysStatus.textContent = message;
+    el.keysStatus.hidden = false;
+  }
+
+  function showKeysActionError(message) {
+    el.keysStatus.textContent = '';
+    el.keysStatus.hidden = true;
+    el.keysError.textContent = message;
+    el.keysError.hidden = false;
+  }
+
+  function clearKeyForms() {
+    el.keyCreateForm.reset();
+    clearFormError(el.keyCreateError, [el.keyLabel]);
+    el.keyCreateForm.removeAttribute('aria-busy');
+    setButtonBusy(el.keyCreateSubmit, false, 'Создать командный ключ');
+    state.pending.delete('create-key');
+  }
+
+  async function refreshKeys() {
+    const team = selectedKeysTeam();
+    if (!team || !team.id) {
+      state.keysLoading = false;
+      renderKeysView();
+      return;
+    }
+
+    const requestId = ++state.keysRequest;
+    const sessionId = state.sessionId;
+    state.keysLoading = true;
+    el.keysListError.textContent = '';
+    el.keysListErrorBox.hidden = true;
+    el.keysRetry.disabled = false;
+    renderKeysView();
+
+    try {
+      const data = await api.teamKeys(team.id);
+      if (requestId !== state.keysRequest || sessionId !== state.sessionId) return;
+      if (state.keysTeamId !== team.id) return;
+      state.keysItems = normalizeKeys(data && data.keys);
+      state.keysLoading = false;
+      renderKeysView();
+    } catch (error) {
+      if (requestId !== state.keysRequest || sessionId !== state.sessionId) return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      state.keysLoading = false;
+      el.keysListError.textContent = errMessage(error);
+      el.keysListErrorBox.hidden = false;
+      el.keysRetry.disabled = false;
+      renderKeysView();
+    }
+  }
+
+  async function revealKey(team, key, options) {
+    if (!team || !team.id || !key || !key.id) {
+      showKeysActionError('Не удалось определить ключ. Обновите список и попробуйте снова.');
+      return;
+    }
+    const pendingKey = 'reveal:' + team.id + ':' + key.id;
+    if (state.pending.has(pendingKey)) return;
+
+    const sessionId = state.sessionId;
+    const button = options && options.button ? options.button : null;
+    const originalLabel = button ? button.textContent : '';
+    const shouldCopy = !!(options && options.copy);
+
+    state.pending.add(pendingKey);
+    if (button) {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.textContent = shouldCopy ? 'Копируем...' : 'Открываем...';
+    }
+
+    try {
+      const data = await api.revealTeamKey(team.id, key.id);
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (state.keysTeamId !== team.id) return;
+
+      const secretKey = data && typeof data.secretKey === 'string' ? data.secretKey.trim() : '';
+      if (!secretKey) throw new ApiError('Сервер не вернул значение ключа.', 0, 'bad_response');
+
+      openSecretDialog({
+        title: 'Секрет ключа',
+        keyLabel: key.label,
+        secretKey,
+        note: 'Секрет открыт по запросу. Закройте окно, когда скопируете ключ.',
+        returnFocus: button,
+      });
+
+      if (shouldCopy) {
+        const copied = await copyText(secretKey);
+        if (!state.secret) return;
+        if (copied) {
+          setSecretStatus('Ключ скопирован в буфер обмена.');
+        } else {
+          setSecretError('Не удалось скопировать ключ автоматически. Выделите его и скопируйте вручную.');
+        }
+        el.secretCopy.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showKeysActionError(errMessage(error));
+    } finally {
+      state.pending.delete(pendingKey);
+      if (button && button.isConnected) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.textContent = originalLabel;
+      }
+    }
+  }
+
+  async function handleCreateKey(event) {
+    event.preventDefault();
+    if (state.pending.has('create-key')) return;
+
+    const team = selectedKeysTeam();
+    const label = el.keyLabel.value.trim();
+    const inputs = [el.keyLabel];
+    clearFormError(el.keyCreateError, inputs);
+    clearKeysActionMessages();
+
+    if (!team || !team.id) {
+      showFormError(el.keyCreateError, 'Выберите команду.', inputs, null);
+      return;
+    }
+    if (team.role !== 'owner') {
+      showFormError(el.keyCreateError, 'Создавать командные ключи может только владелец команды.', inputs, null);
+      return;
+    }
+    if (!label) {
+      showFormError(el.keyCreateError, 'Введите название ключа.', inputs, el.keyLabel);
+      return;
+    }
+
+    const teamId = team.id;
+    const sessionId = state.sessionId;
+    state.pending.add('create-key');
+    el.keyCreateForm.setAttribute('aria-busy', 'true');
+    setButtonBusy(el.keyCreateSubmit, true, 'Создаём...');
+
+    try {
+      const data = await api.createTeamKey(teamId, label);
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (state.keysTeamId !== teamId) return;
+
+      const secretKey = data && typeof data.secretKey === 'string' ? data.secretKey.trim() : '';
+      const createdKey = data && data.key ? normalizeKey(data.key) : null;
+      const displayLabel = createdKey ? createdKey.label : label;
+
+      el.keyCreateForm.reset();
+      clearFormError(el.keyCreateError, inputs);
+
+      if (createdKey && !state.keysItems.some((item) => item.id === createdKey.id)) {
+        state.keysItems = state.keysItems.concat([createdKey]);
+        renderKeysView();
+      }
+
+      if (secretKey) {
+        openSecretDialog({
+          title: 'Ключ создан',
+          keyLabel: displayLabel,
+          secretKey,
+          note: 'Скопируйте секрет сейчас: при создании он показывается один раз. Позже ключ можно открыть кнопкой «Показать».',
+          returnFocus: el.keyCreateSubmit,
+        });
+        setKeysStatus('Командный ключ «' + displayLabel + '» создан.');
+      } else {
+        showKeysActionError('Ключ создан, но сервер не вернул секрет. Обновите список и откройте ключ кнопкой «Показать».');
+      }
+
+      await refreshKeys();
+    } catch (error) {
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showFormError(el.keyCreateError, errMessage(error), inputs, null);
+    } finally {
+      state.pending.delete('create-key');
+      setButtonBusy(el.keyCreateSubmit, false, 'Создать командный ключ');
+      el.keyCreateForm.removeAttribute('aria-busy');
+    }
+  }
+
+  async function revokeKey(team, key, button) {
+    if (!team || !team.id || !key || !key.id) {
+      showKeysActionError('Не удалось определить ключ. Обновите список и попробуйте снова.');
+      return;
+    }
+    if (team.role !== 'owner') {
+      showKeysActionError('Отзывать командные ключи может только владелец команды.');
+      return;
+    }
+    const pendingKey = 'revoke:' + team.id + ':' + key.id;
+    if (state.pending.has(pendingKey)) return;
+
+    clearKeysActionMessages();
+    const confirmed = await confirmAction(
+      'Отозвать ключ?',
+      'Ключ «' + key.label + '» перестанет работать. Отменить отзыв нельзя.',
+      'Отозвать'
+    );
+    if (!confirmed || state.view !== 'app' || state.section !== 'keys') return;
+    if (state.keysTeamId !== team.id) return;
+    if (state.pending.has(pendingKey)) return;
+
+    const sessionId = state.sessionId;
+    state.pending.add(pendingKey);
+    if (button && button.isConnected) {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+    }
+
+    try {
+      const data = await api.revokeTeamKey(team.id, key.id);
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (state.keysTeamId !== team.id) return;
+
+      const updated = data && data.key ? normalizeKey(data.key) : null;
+      if (updated) {
+        state.keysItems = state.keysItems.map((item) => (item.id === key.id ? updated : item));
+        renderKeysView();
+      }
+      setKeysStatus('Ключ «' + key.label + '» отозван.');
+      await refreshKeys();
+    } catch (error) {
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showKeysActionError(errMessage(error));
+    } finally {
+      state.pending.delete(pendingKey);
+      if (button && button.isConnected) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  function clearSecretMessages() {
+    el.secretError.textContent = '';
+    el.secretError.hidden = true;
+    el.secretStatus.textContent = '';
+    el.secretStatus.hidden = true;
+  }
+
+  function setSecretStatus(message) {
+    el.secretError.textContent = '';
+    el.secretError.hidden = true;
+    el.secretStatus.textContent = message;
+    el.secretStatus.hidden = false;
+  }
+
+  function setSecretError(message) {
+    el.secretStatus.textContent = '';
+    el.secretStatus.hidden = true;
+    el.secretError.textContent = message;
+    el.secretError.hidden = false;
+  }
+
+  function clearSecretContents() {
+    state.secret = null;
+    el.secretValue.textContent = '';
+    el.secretTitle.textContent = 'Секрет ключа';
+    el.secretKeyLabel.textContent = '';
+    el.secretKeyLabel.hidden = true;
+    el.secretNote.textContent = '';
+    el.secretNote.hidden = true;
+    clearSecretMessages();
+    el.secretCopy.disabled = false;
+    el.secretCopy.textContent = 'Скопировать';
+  }
+
+  function openSecretDialog(options) {
+    const secretKey = options && typeof options.secretKey === 'string' ? options.secretKey : '';
+    if (!secretKey) return;
+
+    state.secret = { secretKey };
+    state.secretReturnFocus = options.returnFocus && options.returnFocus.isConnected
+      ? options.returnFocus
+      : null;
+
+    el.secretTitle.textContent = options.title || 'Секрет ключа';
+    const keyLabel = options.keyLabel ? 'Ключ «' + options.keyLabel + '»' : '';
+    el.secretKeyLabel.textContent = keyLabel;
+    el.secretKeyLabel.hidden = !keyLabel;
+    const note = options.note || '';
+    el.secretNote.textContent = note;
+    el.secretNote.hidden = !note;
+    el.secretValue.textContent = secretKey;
+    clearSecretMessages();
+    el.secretCopy.disabled = false;
+    el.secretCopy.textContent = 'Скопировать';
+
+    if (!el.secretDialog.open && !el.secretDialog.hasAttribute('open')) {
+      if (typeof el.secretDialog.showModal === 'function') {
+        el.secretDialog.showModal();
+      } else {
+        el.secretDialog.setAttribute('open', '');
+        el.secretDialog.classList.add('is-fallback');
+      }
+    }
+
+    el.secretCopy.focus({ preventScroll: true });
+  }
+
+  function closeSecretDialog(options = {}) {
+    const dialog = el.secretDialog;
+    const wasOpen = dialog.open || dialog.hasAttribute('open');
+    const target = state.secretReturnFocus;
+    state.secretReturnFocus = null;
+
+    if (dialog.open) {
+      if (typeof dialog.close === 'function') dialog.close('close');
+      else dialog.removeAttribute('open');
+    }
+    dialog.classList.remove('is-fallback');
+    clearSecretContents();
+
+    if (!wasOpen) return;
+    if (!options.silent && state.view === 'app' && target && target.isConnected && typeof target.focus === 'function') {
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  async function handleCopySecret() {
+    if (!state.secret || typeof state.secret.secretKey !== 'string' || !state.secret.secretKey) return;
+    const copied = await copyText(state.secret.secretKey);
+    if (!state.secret) return;
+    if (copied) {
+      setSecretStatus('Ключ скопирован в буфер обмена.');
+    } else {
+      setSecretError('Не удалось скопировать ключ. Выделите его и скопируйте вручную.');
+      el.secretValue.focus({ preventScroll: true });
+    }
+  }
+
   async function copyText(text) {
     try {
       if (navigator.clipboard && window.isSecureContext) {
@@ -1309,6 +2013,40 @@
     el.inviteCopy.addEventListener('click', handleCopyInvite);
     el.inviteClose.addEventListener('click', closeInvite);
 
+    el.keysTeamSelect.addEventListener('change', () => {
+      const nextTeamId = el.keysTeamSelect.value;
+      if (!nextTeamId || nextTeamId === state.keysTeamId) return;
+      selectKeysTeam(nextTeamId);
+      renderKeysView();
+      refreshKeys();
+    });
+    el.keysRefresh.addEventListener('click', () => {
+      clearKeysActionMessages();
+      refreshKeys();
+    });
+    el.keysRetry.addEventListener('click', () => {
+      refreshKeys();
+    });
+    el.keyCreateForm.addEventListener('submit', handleCreateKey);
+    el.secretCopy.addEventListener('click', handleCopySecret);
+    el.secretClose.addEventListener('click', () => {
+      closeSecretDialog();
+    });
+    el.secretDialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeSecretDialog();
+    });
+    el.secretDialog.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeSecretDialog();
+      }
+    });
+    el.secretDialog.addEventListener('close', () => {
+      el.secretDialog.classList.remove('is-fallback');
+      clearSecretContents();
+    });
+
     bindClearOnInput(el.loginNick, el.loginError, [el.loginNick, el.loginPassword]);
     bindClearOnInput(el.loginPassword, el.loginError, [el.loginNick, el.loginPassword]);
     bindClearOnInput(el.registerNick, el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
@@ -1316,6 +2054,7 @@
     bindClearOnInput(el.registerPasswordConfirm, el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
     bindClearOnInput(el.createTeamName, el.createTeamError, [el.createTeamName]);
     bindClearOnInput(el.joinTeamCode, el.joinTeamError, [el.joinTeamCode]);
+    bindClearOnInput(el.keyLabel, el.keyCreateError, [el.keyLabel]);
   }
 
   function init() {

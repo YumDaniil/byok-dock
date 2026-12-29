@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#07090a">
   <meta name="description" content="Рабочая веб-версия BYOK Dock: облачный аккаунт, команды и управление доступом.">
-  <title>BYOK Dock - рабочая веб-версия</title>
+  <title>BYOK Dock work - beta</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
@@ -81,9 +81,11 @@
             <use href="#brand-mark-symbol"></use>
           </svg>
           <span class="brand-name">BYOK Dock</span>
+          <span class="brand-tag">work</span>
+          <span class="brand-tag brand-tag--beta" title="Бета-версия: изначальные ключи провайдеров пока добавляются в приложении">beta</span>
         </div>
         <div class="auth-hero__copy">
-          <p class="eyebrow">Рабочая веб-версия</p>
+          <p class="eyebrow">Рабочая веб-версия · beta</p>
           <h1 class="auth-hero__title" id="auth-hero-title">Команды и доступ в браузере</h1>
           <p class="auth-hero__lead">Войдите в облачный аккаунт, чтобы управлять командами и приглашениями.</p>
         </div>
@@ -154,6 +156,7 @@
         </svg>
         <span class="brand-name">BYOK Dock</span>
         <span class="brand-tag">work</span>
+        <span class="brand-tag brand-tag--beta" title="Бета-версия: изначальные ключи провайдеров пока добавляются в приложении">beta</span>
       </div>
       <div class="topbar__account">
         <span class="avatar" id="header-avatar" aria-hidden="true">B</span>
@@ -216,7 +219,7 @@
             <div>
               <p class="eyebrow">Обзор</p>
               <h1 class="h1" id="overview-title" tabindex="-1">Здравствуйте</h1>
-              <p class="lead">Это рабочая веб-версия BYOK Dock для команд и общего доступа.</p>
+              <p class="lead">Это beta-версия рабочей веб-версии BYOK Dock для команд и общего доступа.</p>
             </div>
           </div>
 
@@ -227,7 +230,8 @@
               </div>
               <div>
                 <h2 class="card-title">Как устроена веб-версия</h2>
-                <p class="card-text">Веб-версия управляет командными ключами, приглашениями и доступом. Запросы к провайдерам выполняет онлайн-устройство команды.</p>
+                <p class="card-text">Веб-версия управляет командными BYOK-ключами: создаёт, показывает и отзывает их, а также ведёт приглашения и доступ. Запросы к провайдерам выполняет онлайн-устройство команды.</p>
+                <p class="card-text">Это beta: пока нет основного устройства для записи изначальных API-ключей провайдеров - они добавляются в приложении BYOK Dock. В вебе доступны аккаунт, команды и командные BYOK-ключи.</p>
                 <p class="card-text">Если ни одно устройство команды не в сети, запросы не выполняются. Личные ключи, локальный vault и мост устройств в веб-версии недоступны.</p>
               </div>
             </article>
@@ -330,21 +334,74 @@
           <div class="section-head">
             <div>
               <p class="eyebrow">API-ключи</p>
-              <h1 class="h1" id="keys-title">API-ключи</h1>
-              <p class="lead">Командные ключи и доступ к провайдерам.</p>
+              <h1 class="h1" id="keys-title" tabindex="-1">API-ключи</h1>
+              <p class="lead">Командные BYOK-ключи: создание, показ и отзыв. Запросы к провайдерам выполняет онлайн-устройство команды.</p>
             </div>
           </div>
-          <article class="card stub-card">
-            <div class="stub-card__top">
-              <span class="badge">Раздел в разработке</span>
-              <span class="stub-card__icon" aria-hidden="true">
-                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-key"></use></svg>
-              </span>
+
+          <div class="keys-tabs" role="tablist" aria-label="Разделы API-ключей">
+            <button type="button" class="tab keys-tab" id="keys-tab-team" role="tab" aria-selected="true" aria-controls="keys-team-panel">Командные</button>
+          </div>
+
+          <div id="keys-team-panel" role="tabpanel" aria-labelledby="keys-tab-team">
+            <p class="status-note keys-message" id="keys-status" role="status" hidden></p>
+            <p class="form-error keys-message" id="keys-error" role="alert" hidden></p>
+
+            <article class="card keys-no-team" id="keys-no-team">
+              <div class="empty-state empty-state--compact">
+                <p class="empty-state__title" id="keys-no-team-title">Команд пока нет</p>
+                <p class="empty-state__text" id="keys-no-team-text">Чтобы создать командный ключ, сначала создайте команду или вступите в неё по коду приглашения.</p>
+                <a class="btn btn-quiet btn-sm keys-no-team__link" href="#/teams">Перейти в «Команды»</a>
+              </div>
+            </article>
+
+            <div class="keys-content" id="keys-content" hidden>
+              <div class="card keys-toolbar">
+                <div class="field keys-team-field">
+                  <label for="keys-team-select">Команда</label>
+                  <select class="input select" id="keys-team-select"></select>
+                </div>
+                <div class="keys-toolbar__actions">
+                  <button type="button" class="btn btn-quiet btn-sm" id="keys-refresh" aria-label="Обновить список ключей команды">Обновить</button>
+                </div>
+              </div>
+
+              <p class="keys-role-note" id="keys-role-note" hidden></p>
+
+              <form class="card form-card keys-create" id="key-create-form" novalidate>
+                <div>
+                  <h2 class="card-title">Новый командный ключ</h2>
+                  <p class="card-sub">Название поможет понять, для чего ключ. Секрет показывается один раз при создании.</p>
+                </div>
+                <div class="field">
+                  <label for="key-label">Название ключа</label>
+                  <input class="input" id="key-label" name="label" type="text" autocomplete="off" maxlength="60" required aria-describedby="key-create-error">
+                </div>
+                <p class="form-error" id="key-create-error" role="alert" hidden></p>
+                <button type="submit" class="btn btn-primary keys-create__submit" id="key-create-submit">Создать командный ключ</button>
+              </form>
+
+              <article class="card keys-card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Ключи команды</h2>
+                    <p class="card-sub" id="keys-count">Ключей пока нет</p>
+                  </div>
+                </div>
+                <p class="keys-hint">Секрет ключа виден всем участникам команды. Создавать и отзывать ключи может только владелец.</p>
+                <div class="inline-error" id="keys-list-error-box" hidden>
+                  <p class="form-error" id="keys-list-error" role="alert"></p>
+                  <button type="button" class="btn btn-quiet btn-sm" id="keys-retry" aria-label="Повторить загрузку ключей">Повторить</button>
+                </div>
+                <p class="muted-line" id="keys-loading" hidden>Загружаем ключи...</p>
+                <ul class="key-list" id="keys-list" hidden></ul>
+                <div class="empty-state" id="keys-empty" hidden>
+                  <p class="empty-state__title">Ключей пока нет</p>
+                  <p class="empty-state__text" id="keys-empty-text">Создайте первый командный ключ в форме выше — его секрет увидят все участники команды.</p>
+                </div>
+              </article>
             </div>
-            <h2 class="card-title">Ключи команды</h2>
-            <p class="card-text">Здесь появится управление обще-командными ключами и ключами провайдеров: создание, отзыв и права доступа.</p>
-            <p class="card-text">Сырые значения ключей в веб-версии не показываются. Личные и лично-командные ключи в веб-версии недоступны.</p>
-          </article>
+          </div>
         </section>
 
         <section class="section" id="section-analytics" data-section="analytics" aria-labelledby="analytics-title" hidden>
@@ -384,7 +441,7 @@
               </span>
             </div>
             <h2 class="card-title">Облачный шлюз</h2>
-            <p class="card-text">Здесь появятся статус облачного шлюза, подтверждение новых клиентов и журнал аудита.</p>
+            <p class="card-text">Здесь появятся статус облачного шлюза, подтверждение новых клиентов и журнал аудита. Статус шлюза и подключённые устройства станут доступны после того, как облачный шлюз подключат к командным ключам.</p>
             <p class="card-text">Запросы выполняет онлайн-устройство команды с синхронизацией ключей. Если устройство не в сети, запросы не выполняются.</p>
           </article>
         </section>
@@ -442,6 +499,24 @@
         <button type="submit" class="btn btn-danger" id="confirm-accept" value="confirm">Подтвердить</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="dialog dialog--secret" id="secret-dialog" aria-labelledby="secret-title" aria-describedby="secret-warning secret-note">
+    <div class="dialog__body">
+      <h2 class="dialog__title" id="secret-title">Секрет ключа</h2>
+      <p class="secret-key-label" id="secret-key-label" hidden></p>
+      <p class="secret-note" id="secret-note" hidden></p>
+      <p class="secret-warning" id="secret-warning">Секрет ключа виден всем участникам команды. Не пересылайте его за пределы команды.</p>
+      <div class="secret-field">
+        <code class="secret-value" id="secret-value" tabindex="0" aria-label="Секрет ключа"></code>
+        <button type="button" class="btn btn-primary btn-sm" id="secret-copy" aria-label="Скопировать секрет ключа в буфер обмена">Скопировать</button>
+      </div>
+      <p class="status-note secret-status" id="secret-status" role="status" hidden></p>
+      <p class="form-error" id="secret-error" role="alert" hidden></p>
+    </div>
+    <div class="dialog__actions">
+      <button type="button" class="btn btn-ghost" id="secret-close">Закрыть</button>
+    </div>
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

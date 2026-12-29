@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomic } from './config.mjs';
 import { TeamStore } from './team.mjs';
 import { PersonalKeyStore } from './personal-keys.mjs';
 
@@ -223,7 +224,7 @@ function readTeamLinks(home) {
 
 /** Прочитать team-keys.json (schemaVersion 1 и 2), не изменяя файл. */
 function readTeamKeys(home, activeGroupId) {
-  const fail = (issue) => ({ ok: false, issue, records: [], legacy: false, legacyTeamId: null });
+  const fail = (issue) => ({ ok: false, issue, records: [], legacy: false, legacyTeamId: null, parsed: null });
   let raw;
   try {
     raw = fs.readFileSync(path.join(home, 'team-keys.json'), 'utf8');
@@ -241,7 +242,7 @@ function readTeamKeys(home, activeGroupId) {
   if (schema !== undefined && schema !== 1 && schema !== 2) return fail('team-keys-invalid');
   const legacy = schema === 1;
   const records = Object.entries(parsed.keys).map(([mapId, value]) => ({ mapId, raw: value }));
-  return { ok: true, issue: null, records, legacy, legacyTeamId: legacy ? activeGroupId : null };
+  return { ok: true, issue: null, records, legacy, legacyTeamId: legacy ? activeGroupId : null, parsed };
 }
 
 /** Название личного ключа: сохранить исходное, иначе «Связка: <имя>». */
@@ -370,4 +371,133 @@ export function migrateLegacyLinks({ home, teamStore = null, personalKeyStore = 
     }
   }
   return { links, linkIds, migratedKeys, skipped };
+}
+
+/**
+ * v0.22: убрать старый личный-командный тип ключа.
+ *
+ * Активные personal-записи из team-keys.json переносятся в personal-keys.json
+ * как личные ключи вне команды (тот же хеш, label, deviceId, createdAt; без
+ * открытого секрета). После успешного импорта/обнаружения того же хеша в
+ * personal-keys.json старая запись в team-keys.json помечается revoked с
+ * revokedReason='type-removed'. Командные (type='team') записи не изменяются;
+ * team.json не читается и не изменяется; файлы не удаляются.
+ *
+ * Идемпотентно: повторный вызов не создаёт дублей; уже отозванные записи
+ * попадают в skipped с reason 'revoked', уже импортированные — с
+ * 'already-imported' и existingId. Если personal-keys.json недоступен/битый,
+ * старые записи не отзываются (миграция повторится позже).
+ *
+ * Возвращает { migratedKeys: [{ fromKeyId, toKeyId, label }],
+ *            skipped: [{ keyId, reason, existingId? }] }.
+ * При отсутствии/поломке team-keys.json добавляется skippedReason, а списки
+ * пусты. Секреты и хеши не возвращаются и не логируются.
+ */
+export function migratePersonalTeamKeys({ home, teamStore = null, personalKeyStore = null, now = () => Date.now() } = {}) {
+  assertHome(home);
+  const keysInfo = readTeamKeys(home, null);
+  if (!keysInfo.ok) {
+    return { migratedKeys: [], skipped: [], skippedReason: keysInfo.issue };
+  }
+
+  const skipped = [];
+  const pending = [];
+
+  for (const entry of keysInfo.records) {
+    const raw = entry.raw;
+    const keyId = entry.mapId;
+    if (!isPlainObject(raw)) continue;
+    // Командные и любые другие записи не трогаем.
+    if (raw.type !== 'personal') continue;
+
+    if (raw.revokedAt) {
+      skipped.push({ keyId, reason: 'revoked' });
+      continue;
+    }
+    if (typeof raw.id !== 'string' || raw.id !== keyId || !KEY_ID_RE.test(keyId)) {
+      skipped.push({ keyId, reason: 'invalid' });
+      continue;
+    }
+    if (typeof raw.deviceId !== 'string' || !DEVICE_ID_RE.test(raw.deviceId)) {
+      skipped.push({ keyId, reason: 'invalid' });
+      continue;
+    }
+    if (!validHashRecord(raw.hash)) {
+      skipped.push({ keyId, reason: 'invalid' });
+      continue;
+    }
+    const rawLabel = typeof raw.label === 'string' ? raw.label.trim() : '';
+    if (!rawLabel || rawLabel.length > MAX_LABEL || CONTROL_RE.test(rawLabel)) {
+      skipped.push({ keyId, reason: 'invalid' });
+      continue;
+    }
+    pending.push({
+      keyId,
+      raw,
+      hashRecord: { keyHash: raw.hash.keyHash, keySalt: raw.hash.keySalt, keyKdf: { ...raw.hash.keyKdf } },
+      label: rawLabel,
+      deviceId: raw.deviceId,
+      createdAt: typeof raw.createdAt === 'string' && !Number.isNaN(Date.parse(raw.createdAt))
+        ? raw.createdAt
+        : null,
+    });
+  }
+
+  if (!pending.length) return { migratedKeys: [], skipped };
+
+  let store = personalKeyStore;
+  let index;
+  try {
+    if (!store) {
+      const target = teamStore || new TeamStore({ home, now });
+      store = new PersonalKeyStore({ home, teamStore: target, now });
+    }
+    index = buildPersonalHashIndex(store);
+  } catch (err) {
+    const reason = storeErrorReason(err);
+    for (const item of pending) skipped.push({ keyId: item.keyId, reason });
+    return { migratedKeys: [], skipped };
+  }
+
+  const migratedKeys = [];
+  let changed = false;
+  const iso = new Date(typeof now === 'function' ? now() : Date.now()).toISOString();
+  for (const item of pending) {
+    const hashKey = item.hashRecord.keyHash.toLowerCase();
+    let existingId = index.get(hashKey);
+    if (existingId) {
+      skipped.push({ keyId: item.keyId, reason: 'already-imported', existingId });
+    } else {
+      try {
+        const record = store.importLegacyHubKey({
+          hubRecord: item.hashRecord,
+          label: item.label,
+          deviceId: item.deviceId,
+          createdAt: item.createdAt,
+        });
+        index.set(hashKey, record.id);
+        existingId = record.id;
+        migratedKeys.push({ fromKeyId: item.keyId, toKeyId: record.id, label: record.label });
+      } catch (err) {
+        skipped.push({ keyId: item.keyId, reason: storeErrorReason(err) });
+        continue;
+      }
+    }
+    // Хеш уже есть в personal-keys.json — старую запись больше не считаем активной.
+    item.raw.revokedAt = iso;
+    item.raw.revokedByVote = null;
+    item.raw.revokedReason = 'type-removed';
+    item.raw.replacedBy = null;
+    item.raw.version = Number.isInteger(item.raw.version) ? item.raw.version + 1 : 1;
+    changed = true;
+  }
+
+  if (changed) {
+    try {
+      writeFileAtomic(path.join(home, 'team-keys.json'), `${JSON.stringify(keysInfo.parsed, null, 2)}\n`, 0o600);
+    } catch {
+      return { migratedKeys, skipped, skippedReason: 'team-keys-write-failed' };
+    }
+  }
+  return { migratedKeys, skipped };
 }

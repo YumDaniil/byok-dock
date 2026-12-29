@@ -175,7 +175,7 @@ contains "ui.js: bridgeCall keys.create" "$UIJS" "bridgeCall('keys.create'"
 contains "ui.js: bridgeCall vote.cast" "$UIJS" "bridgeCall('vote.cast'"
 contains "ui.js: bridgeCall vote.start" "$UIJS" "bridgeCall('vote.start'"
 contains "ui.js: bridgeCall sync.now" "$UIJS" "bridgeCall('sync.now'"
-contains "ui.js: bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
+not_contains_file "ui.js: нет bridgeCall keys.settings.set" "$UIJS" "bridgeCall('keys.settings.set'"
 not_contains_file "ui.js: не показывает keyHash" "$UIJS" 'keyHash'
 contains "index.html: оверлей голосования" "$UI_DIR/index.html" 'id="voteOverlay"'
 contains "index.html: версия 0.22.0" "$UI_DIR/index.html" 'v0.22.0'
@@ -493,43 +493,46 @@ contains "Node: usage-limits субъектные" "$ROOT/src/usage-limits.mjs" 
 contains "Node: usage-access personal-outside" "$ROOT/src/usage-access.mjs" 'limitTargetInfo'
 contains "Node: тест v0.13" "$ROOT/test/v013-keys-limits.test.mjs" 'v0.13 personal-outside'
 
-# v0.22.0: раздел API-ключи — три вкладки, личные/командные/личные-командные, без связок и ключа хаба
+# v0.22.0: раздел API-ключи — две вкладки (Личные и Командные), без лично-командных ключей, связок и ключа хаба
 contains "index.html: пункт меню API-ключи" "$UI_DIR/index.html" 'data-action="nav" data-view="api-keys"'
 contains "index.html: экран API-ключи" "$UI_DIR/index.html" 'id="view-api-keys"'
 contains "index.html: контент API-ключи" "$UI_DIR/index.html" 'id="apiKeysContent"'
 contains "ui.js: вкладки API-ключей" "$UIJS" 'const KEYS_TABS = ['
 contains "ui.js: вкладка Личные" "$UIJS" "label: 'Личные'"
 contains "ui.js: вкладка Командные" "$UIJS" "label: 'Командные'"
-contains "ui.js: вкладка Личные в командах" "$UIJS" "label: 'Личные в командах'"
+not_contains_file "ui.js: нет вкладки Личные в командах" "$UIJS" 'Личные в командах'
+not_contains_file "ui.js: нет id вкладки personal-team" "$UIJS" "id: 'personal-team'"
 contains "ui.js: рендер API-ключей" "$UIJS" 'function renderApiKeys'
 contains "ui.js: личная вкладка" "$UIJS" 'function apiKeysPersonalPanelHtml'
 contains "ui.js: командная вкладка" "$UIJS" 'function apiKeysTeamPanelHtml'
-contains "ui.js: личные в командах вкладка" "$UIJS" 'function apiKeysPersonalTeamPanelHtml'
+not_contains_file "ui.js: нет панели личных в командах" "$UIJS" 'apiKeysPersonalTeamPanelHtml'
 contains "ui.js: загрузка API-ключей" "$UIJS" 'function loadApiKeysView'
 contains "ui.js: форма создания личного ключа" "$UIJS" 'keysOutsideCreateForm'
 contains "ui.js: форма создания командного ключа" "$UIJS" 'keysTeamCreateForm'
-contains "ui.js: форма создания личного-командного ключа" "$UIJS" 'keysPersonalTeamCreateForm'
+not_contains_file "ui.js: нет формы лично-командного ключа" "$UIJS" 'keysPersonalTeamCreateForm'
 contains "ui.js: выбор команды для командного ключа" "$UIJS" 'keysTeamCreateTeam'
-contains "ui.js: выбор команды для личного-командного ключа" "$UIJS" 'keysPersonalTeamCreateTeam'
+not_contains_file "ui.js: нет выбора команды для лично-командного ключа" "$UIJS" 'keysPersonalTeamCreateTeam'
 contains "ui.js: кнопка создать личный ключ" "$UIJS" 'Создать личный ключ'
 contains "ui.js: пустое состояние личных ключей" "$UIJS" 'Личных ключей пока нет'
 contains "ui.js: бейдж обще-командного ключа" "$UIJS" 'ОБЩЕ-КОМАНДНЫЙ'
-contains "ui.js: бейдж лично-командного ключа" "$UIJS" 'ЛИЧНЫЙ-КОМАНДНЫЙ'
+not_contains_file "ui.js: нет бейджа лично-командного ключа" "$UIJS" 'ЛИЧНЫЙ-КОМАНДНЫЙ'
 contains "ui.js: вкладки data-action keys-tab" "$UIJS" 'data-action="keys-tab"'
 contains "ui.js: отзыв личного ключа" "$UIJS" 'data-action="keys-outside-revoke"'
-contains "ui.js: отзыв личного-командного ключа" "$UIJS" 'data-action="keys-personal-team-revoke"'
+not_contains_file "ui.js: нет отзыва лично-командного ключа" "$UIJS" 'data-action="keys-personal-team-revoke"'
 contains "ui.js: показ личного ключа" "$UIJS" 'data-action="keys-outside-reveal"'
 contains "ui.js: bridgeCall keys.outside.create" "$UIJS" "bridgeCall('keys.outside.create'"
 contains "ui.js: bridgeCall keys.outside.revoke" "$UIJS" "bridgeCall('keys.outside.revoke'"
 contains "ui.js: bridgeCall keys.outside.list" "$UIJS" "bridgeCall('keys.outside.list'"
-contains "ui.js: bridgeCall keys.personal.revoke" "$UIJS" "bridgeCall('keys.personal.revoke'"
+not_contains_file "ui.js: нет bridgeCall keys.personal.revoke" "$UIJS" "keys.personal.revoke"
+not_contains_file "ui.js: нет bridgeCall keys.personal.set" "$UIJS" "keys.personal.set"
+not_contains_file "ui.js: нет вызовов keys.personal." "$UIJS" "keys.personal."
 contains "ui.js: bridgeCall keys.create" "$UIJS" "bridgeCall('keys.create'"
 contains "ui.js: keys.create type team" "$UIJS" "type: 'team'"
-contains "ui.js: keys.create type personal" "$UIJS" "type: 'personal'"
+not_contains_file "ui.js: keys.create type personal" "$UIJS" "type: 'personal'"
 contains "ui.js: showSecretOnce для новых ключей" "$UIJS" 'showSecretOnce({ keyId:'
 contains "ui.js: чужие личные ключи без показа" "$UIJS" 'const canReveal = !revoked && record.isLocal'
 contains "ui.js: фильтр командных ключей" "$UIJS" "record.type === 'team'"
-contains "ui.js: фильтр личных-командных ключей" "$UIJS" "record.type === 'personal'"
+not_contains_file "ui.js: нет фильтра лично-командных ключей" "$UIJS" "record.type === 'personal'"
 contains "ui.js: карточка ключей на экране команды" "$UIJS" 'deviceKeysCardHtml(scopedDs)'
 contains "ui.js: миграция активной группы link" "$UIJS" 'function migrateActiveLinkGroup'
 contains "ui.js: проверка активной группы link" "$UIJS" "status.activeKind !== 'link'"
@@ -557,11 +560,12 @@ not_contains_file "index.html: нет secretKey" "$UI_DIR/index.html" 'secretKey
 contains "ui.css: вкладки API-ключей" "$UICSS" '.keys-tabs {'
 contains "ui.css: личная панель ключей" "$UICSS" '.keys-panel--personal'
 contains "ui.css: командная панель ключей" "$UICSS" '.keys-panel--team'
-contains "ui.css: лично-командная панель ключей" "$UICSS" '.keys-panel--personal-team'
+not_contains_file "ui.css: нет лично-командной панели ключей" "$UICSS" '.keys-panel--personal-team'
 contains "ui.css: бейдж командного ключа" "$UICSS" '.key-type-badge--team'
-contains "ui.css: бейдж лично-командного ключа" "$UICSS" '.key-type-badge--personal-team'
+not_contains_file "ui.css: нет бейджа лично-командного ключа" "$UICSS" '.key-type-badge--personal-team'
 contains "ui.css: строка командного ключа" "$UICSS" '.api-key-row--team'
-contains "ui.css: строка лично-командного ключа" "$UICSS" '.api-key-row--personal-team'
+not_contains_file "ui.css: нет строки лично-командного ключа" "$UICSS" '.api-key-row--personal-team'
+not_contains_file "ui.css: нет вкладки лично-командного ключа" "$UICSS" '.keys-tab--personal-team'
 
 # v0.23.0: обязательный облачный аккаунт - гейт разделов, офлайн-режим, без автосоздания ключей
 contains "index.html: стартовый cloud-gate" "$UI_DIR/index.html" 'data-cloud-gate="loading"'

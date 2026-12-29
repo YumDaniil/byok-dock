@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeTempHome, removeDir } from './helpers.mjs';
 import { TeamStore, TeamError } from '../src/team.mjs';
 import { TeamKeyStore, isValidByokKey } from '../src/team-keys.mjs';
-import { verifyHubKey } from '../src/auth.mjs';
+import { createHubKeyRecord, generateHubKey, verifyHubKey } from '../src/auth.mjs';
 import { generateDeviceKeys, deviceIdFromPublicKey } from '../src/device-identity.mjs';
 
 function fakeDevice(name) {
@@ -37,6 +38,38 @@ function expectCode(fn, code) {
   assert.throws(fn, (err) => err instanceof TeamError && err.code === code);
 }
 
+/** Старая personal-запись (тип убран в v0.22) в team-keys.json — для тестов чтения/синка. */
+function seedLegacyPersonal(home, { teamId, deviceId, label, createdBy = deviceId }) {
+  const secret = generateHubKey();
+  const id = `key_${crypto.randomBytes(8).toString('hex')}`;
+  const file = path.join(home, 'team-keys.json');
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    data = { schemaVersion: 2, keys: {} };
+  }
+  if (!data.keys) data.keys = {};
+  data.schemaVersion = 2;
+  data.keys[id] = {
+    id,
+    teamId,
+    type: 'personal',
+    label,
+    deviceId,
+    createdBy,
+    createdAt: '2026-12-20T10:00:00.000Z',
+    version: 1,
+    revokedAt: null,
+    revokedByVote: null,
+    revokedReason: null,
+    replacedBy: null,
+    hash: createHubKeyRecord(secret),
+  };
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  return { record: { id, teamId, type: 'personal', label, deviceId, createdBy }, secretKey: secret };
+}
+
 test('v0.9 keys: командные и личные BYOK-ключи, права и замена своего ключа', () => {
   const { home, store, keys, owner, main, member } = setup();
   try {
@@ -59,89 +92,57 @@ test('v0.9 keys: командные и личные BYOK-ключи, права 
     assert.notEqual(second.record.id, teamKey.record.id);
     assert.equal(keys.publicRecords().filter((r) => r.type === 'team').length, 2);
 
-    // Участник без keys.manage не создаёт командный ключ и ключ другому.
+    // Участник без keys.manage не создаёт командный ключ.
     expectCode(() => keys.createKey({ type: 'team', label: 'Хак', actorId: member.deviceId }), 'KEY_FORBIDDEN');
-    expectCode(() => keys.createKey({ type: 'personal', deviceId: main.deviceId, actorId: member.deviceId }), 'KEY_FORBIDDEN');
-    // Но свой личный ключ участник может создать сам.
-    const memberPersonal = keys.createKey({ type: 'personal', label: 'Мой', actorId: member.deviceId });
-    assert.equal(memberPersonal.record.type, 'personal');
-    assert.equal(memberPersonal.record.deviceId, member.deviceId);
+    // Личный-командный тип убран: создание отклоняется с KEY_TYPE_REMOVED (и себе, и другому).
+    expectCode(() => keys.createKey({ type: 'personal', deviceId: main.deviceId, actorId: member.deviceId }), 'KEY_TYPE_REMOVED');
+    expectCode(() => keys.createKey({ type: 'personal', label: 'Мой', actorId: member.deviceId }), 'KEY_TYPE_REMOVED');
 
-    // Владелец выдаёт member keys.manage — тот может создавать ключи другим.
+    // Владелец выдаёт member keys.manage — тот может создавать командные ключи.
     store.setPermission({ deviceId: member.deviceId, permission: 'keys.manage', enabled: true, actorId: owner });
-    const forMain = keys.createKey({ type: 'personal', label: 'Ноутбук', deviceId: main.deviceId, actorId: member.deviceId });
-    assert.equal(forMain.record.deviceId, main.deviceId);
+    expectCode(() => keys.createKey({ type: 'personal', label: 'Ноутбук', deviceId: main.deviceId, actorId: member.deviceId }), 'KEY_TYPE_REMOVED');
     const teamByMember = keys.createKey({ type: 'team', label: 'От участника', actorId: member.deviceId });
     assert.equal(teamByMember.record.type, 'team');
 
-    // Замена своего личного ключа: старый помечается replaced, новый активен, работает только новый.
-    const oldPersonal = keys.activePersonalFor(member.deviceId);
-    const replaced = keys.createKey({ type: 'personal', label: 'Новый личный', actorId: member.deviceId });
-    const oldRecord = keys.get(oldPersonal.id);
-    assert.equal(oldRecord.revokedReason, 'replaced');
-    assert.equal(oldRecord.replacedBy, replaced.record.id);
-    assert.equal(keys.activePersonalFor(member.deviceId).id, replaced.record.id);
-    assert.equal(keys.localAuthRecords().some((r) => r.keyId === oldPersonal.id), false);
-    assert.equal(keys.localAuthRecords().some((r) => r.keyId === replaced.record.id), true);
-
-    // Задать свой ключ вручную.
+    // Ручное задание/замена своего ключа тоже убраны.
     const chosen = 'byokdock_my_own_key_0123456789abcdefghijklmnop';
-    const set = keys.setPersonalKey({ value: chosen, label: 'Свой ключ', actorId: main.deviceId });
-    assert.equal(set.secretKey, chosen);
-    assert.equal(verifyHubKey(chosen, keys.localAuthRecords().find((r) => r.keyId === set.record.id)), true);
-    expectCode(() => keys.setPersonalKey({ value: 'not-a-key', actorId: main.deviceId }), 'KEY_BAD_VALUE');
-    // Дубликат ключа отклоняется.
-    expectCode(() => keys.setPersonalKey({ value: chosen, actorId: member.deviceId }), 'KEY_DUPLICATE');
+    expectCode(() => keys.setPersonalKey({ value: chosen, label: 'Свой ключ', actorId: main.deviceId }), 'KEY_TYPE_REMOVED');
+    expectCode(() => keys.setPersonalKey({ value: 'not-a-key', actorId: main.deviceId }), 'KEY_TYPE_REMOVED');
 
-    // Публичное состояние не содержит хешей и открытых ключей.
+    // Публичное состояние не содержит хешей и открытых ключей; личных-командных нет.
     const pub = keys.publicState({ deviceId: member.deviceId });
     const pubJson = JSON.stringify(pub);
     assert.equal(pubJson.includes(teamKey.secretKey), false);
     assert.equal(pubJson.includes('keyHash'), false);
-    assert.equal(pub.personal.active, true);
+    assert.equal(pub.personal.active, false);
+    assert.equal(pub.personal.record, null);
+    assert.equal(pub.records.every((record) => record.type === 'team'), true);
     assert.equal(pub.capabilities.canManageKeys, true);
   } finally {
     removeDir(home);
   }
 });
 
-test('v0.9 keys: обязательный личный ключ при вступлении и отключение для команды/участника', () => {
+test('v0.9 keys: авто-создание личного ключа убрано (KEY_TYPE_REMOVED), настройки personalRequired сохраняются', () => {
   const { home, store, keys, owner, main, member } = setup();
   try {
-    // Участник при вступлении получает личный ключ (создаётся при ensurePersonalKey).
-    const created = keys.ensurePersonalKey(member.deviceId);
-    assert.equal(created.created, true);
-    assert.equal(isValidByokKey(created.secretKey), true);
-    assert.equal(keys.activePersonalFor(member.deviceId).id, created.record.id);
-    // Повторно не создаётся.
-    const again = keys.ensurePersonalKey(member.deviceId);
-    assert.equal(again.created, false);
-    // Владелец не получает автоматический личный ключ.
-    const ownerAuto = keys.ensurePersonalKey(owner);
-    assert.equal(ownerAuto.created, false);
-    assert.equal(ownerAuto.skipped, true);
-    // Основное устройство при вступлении тоже получает личный ключ.
-    const mainCreated = keys.ensurePersonalKey(main.deviceId);
-    assert.equal(mainCreated.created, true);
+    // Участник при вступлении больше не получает личный-командный ключ.
+    expectCode(() => keys.ensurePersonalKey(member.deviceId), 'KEY_TYPE_REMOVED');
+    expectCode(() => keys.ensurePersonalKey(owner), 'KEY_TYPE_REMOVED');
+    expectCode(() => keys.ensurePersonalKey(main.deviceId), 'KEY_TYPE_REMOVED');
+    assert.equal(keys.activePersonalFor(member.deviceId), null);
+    assert.equal(keys.activePersonalKeysFor(member.deviceId).length, 0);
 
-    // Отключение для всей команды: новый участник без личного ключа.
+    // Настройки personalRequired по-прежнему доступны и сохраняются (совместимость данных).
     const member2 = fakeDevice('Второй участник');
     store.addPairedDevice({ device: member2, role: 'member', pin: member2.pin, address: member2.address });
     store.updateKeySettings({ personalRequired: false, actorId: owner });
-    const skipped = keys.ensurePersonalKey(member2.deviceId);
-    assert.equal(skipped.created, false);
-    assert.equal(skipped.skipped, true);
-    assert.equal(skipped.reason, 'optional');
-
-    // Включаем обратно и отключаем только для выбранного участника.
+    expectCode(() => keys.ensurePersonalKey(member2.deviceId), 'KEY_TYPE_REMOVED');
     store.updateKeySettings({ personalRequired: true, actorId: owner });
     store.updateKeySettings({ deviceId: member2.deviceId, exempt: true, actorId: owner });
-    const exempt = keys.ensurePersonalKey(member2.deviceId);
-    assert.equal(exempt.created, false);
+    expectCode(() => keys.ensurePersonalKey(member2.deviceId), 'KEY_TYPE_REMOVED');
     assert.equal(store.getSettings().key.personalOptionalFor.includes(member2.deviceId), true);
     store.updateKeySettings({ deviceId: member2.deviceId, exempt: false, actorId: owner });
-    const required = keys.ensurePersonalKey(member2.deviceId);
-    assert.equal(required.created, true);
 
     // Чужие права: участник без keys.manage не меняет настройки.
     expectCode(() => store.updateKeySettings({ personalRequired: false, actorId: member.deviceId }), 'TEAM_FORBIDDEN');
@@ -170,14 +171,15 @@ test('v0.9 keys: union по id, удаление BYOK-ключа только с
       main: { ...ownerInfo, platform: ownerInfo.platform },
       ownRole: 'main',
     });
-    const bKeys = new TeamKeyStore({ home: bHome, teamStore: bStore });
     const bLocal = bStore.ensureIdentity().deviceId;
     // B — реальное устройство команды A (main); добавляем его в состав A для проверки прав.
     a.store.addPairedDevice({ device: bStore.publicDevice(), role: 'main', pin: 'e'.repeat(64), address: { host: '127.0.0.1', port: 8788 } });
 
-    // A создаёт командный ключ; B создаёт свой личный ключ офлайн.
+    // A создаёт командный ключ; у B — старая personal-запись (тип убран, читается для sync).
     const teamKey = a.keys.createKey({ type: 'team', label: 'Общий', actorId: a.owner });
-    const bPersonal = bKeys.createKey({ type: 'personal', label: 'B личный', actorId: bLocal });
+    const bPersonal = seedLegacyPersonal(bHome, { teamId: team.id, deviceId: bLocal, label: 'B личный' });
+    const bKeys = new TeamKeyStore({ home: bHome, teamStore: bStore });
+    expectCode(() => bKeys.createKey({ type: 'personal', label: 'Нельзя', actorId: bLocal }), 'KEY_TYPE_REMOVED');
 
     // Union: B получает запись A (createdBy — владелец; actorId — владелец).
     const sum1 = bKeys.applySync(a.keys.buildSyncPayload(), { actorId: a.owner, isVotePassed: () => false });

@@ -25,9 +25,9 @@ test('web-версия v0.22.0: стартовые скрипты, README и с�
   assert.ok(build.includes('start.command'));
   assert.ok(build.includes('-web.zip'));
   const readme = fs.readFileSync(path.join(root, 'web/README.md'), 'utf8');
-  assert.ok(readme.includes('не облачный SaaS'));
-  assert.ok(readme.includes('127.0.0.1:8787'));
-  assert.ok(readme.includes('--lan'));
+  assert.ok(readme.includes('work.byokdock.ru'));
+  assert.ok(readme.includes('/work-api'));
+  assert.ok(readme.includes('командные BYOK-ключи') || readme.includes('Командные BYOK-ключи') || readme.includes('Командные'));
 });
 
 test('Electron-оболочка v0.22.0: цель Linux и запуск без трея', () => {

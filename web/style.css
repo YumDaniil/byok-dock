@@ -207,6 +207,12 @@ code {
   text-transform: uppercase;
 }
 
+.brand-tag--beta {
+  border-color: rgba(255, 196, 107, .45);
+  background: rgba(255, 196, 107, .1);
+  color: #ffd28a;
+}
+
 /* --------------------------------------------------------------------------
    Кнопки, бейджи и поля
    -------------------------------------------------------------------------- */
@@ -1058,6 +1064,179 @@ code {
 }
 
 /* --------------------------------------------------------------------------
+   API-ключи: командные ключи
+   -------------------------------------------------------------------------- */
+
+.keys-tabs {
+  display: inline-flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, .035);
+}
+
+.keys-tab {
+  min-width: 136px;
+  cursor: default;
+}
+
+.keys-message {
+  margin-bottom: 14px;
+}
+
+.keys-no-team__link {
+  margin-top: 12px;
+}
+
+.keys-content {
+  display: grid;
+  gap: 16px;
+}
+
+.keys-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 18px 24px;
+}
+
+.keys-team-field {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.select {
+  cursor: pointer;
+}
+
+.keys-toolbar__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.keys-role-note {
+  padding: 11px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .02);
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.keys-create {
+  max-width: 560px;
+  width: 100%;
+}
+
+.keys-create__submit {
+  justify-self: start;
+}
+
+.keys-card {
+  min-height: 160px;
+}
+
+.keys-hint {
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.key-list {
+  display: grid;
+  gap: 10px;
+}
+
+.key-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .025);
+  transition: border-color .15s ease, background .15s ease;
+}
+
+.key-card:hover {
+  border-color: var(--line-strong);
+}
+
+.key-card.is-revoked {
+  opacity: .68;
+}
+
+.key-card__main {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.key-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.key-card__label {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -.012em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.key-card__meta {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.key-status {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: .02em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.key-status--active {
+  border-color: var(--lime-line);
+  background: var(--lime-soft);
+  color: var(--lime);
+}
+
+.key-status--revoked {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.key-card__actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* --------------------------------------------------------------------------
    Заглушки и настройки
    -------------------------------------------------------------------------- */
 
@@ -1167,6 +1346,69 @@ code {
   justify-content: flex-end;
   gap: 10px;
   padding: 20px 24px 24px;
+}
+
+.dialog--secret {
+  width: min(580px, calc(100% - 32px));
+}
+
+.dialog--secret.is-fallback {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 90;
+  transform: translate(-50%, -50%);
+}
+
+.secret-key-label {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.secret-note {
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.secret-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--lime-line);
+  border-radius: 11px;
+  background: var(--lime-soft);
+  color: #e6ffb3;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.secret-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.secret-value {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--lime-line);
+  border-radius: 12px;
+  background: rgba(7, 9, 10, .6);
+  color: var(--lime);
+  font-family: var(--mono);
+  font-size: 13.5px;
+  line-height: 1.45;
+  letter-spacing: .01em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.secret-status {
+  margin-top: 2px;
 }
 
 .toast {
@@ -1364,6 +1606,68 @@ code {
 
   .team-row__actions .btn {
     flex: 1 1 auto;
+  }
+
+  .keys-tabs {
+    display: flex;
+  }
+
+  .keys-tab {
+    flex: 1 1 auto;
+  }
+
+  .keys-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 16px 18px;
+  }
+
+  .keys-team-field {
+    flex: 0 0 auto;
+  }
+
+  .keys-toolbar__actions {
+    justify-content: flex-start;
+  }
+
+  .keys-toolbar__actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .key-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .key-card__actions {
+    justify-content: flex-start;
+  }
+
+  .key-card__actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .keys-create__submit {
+    justify-self: stretch;
+  }
+
+  .dialog--secret {
+    width: calc(100% - 24px);
+  }
+
+  .secret-field {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .secret-value {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .secret-field .btn {
+    width: 100%;
   }
 
   .auth-view {

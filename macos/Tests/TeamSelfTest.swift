@@ -285,25 +285,13 @@ struct TeamSelfTest {
         let teamKeyId = teamKeyRecord["id"] as? String ?? ""
         check(teamKeyId.range(of: "^key_[0-9a-f]{16}$", options: .regularExpression) != nil, "id BYOK-ключа")
         let personalKey = client.send("keys.create", ["type": "personal", "label": "Мой личный"])
-        check(personalKey["ok"] as? Bool == true, "keys.create personal: ok")
-        let personalSecret = personalKey["secretKey"] as? String ?? ""
-        let reveal = client.send("keys.reveal", ["keyId": (personalKey["key"] as? [String: Any] ?? [:])["id"] as? String ?? ""])
-        check(reveal["ok"] as? Bool == true, "keys.reveal: ключ показывается один раз")
-        check(((reveal["reveal"] as? [String: Any])?["secretKey"] as? String ?? "") == personalSecret, "reveal совпадает с созданным ключом")
-        let revealAgain = client.send("keys.reveal", ["keyId": (personalKey["key"] as? [String: Any] ?? [:])["id"] as? String ?? ""])
-        check(revealAgain["ok"] as? Bool == false && code(revealAgain) == "KEY_NO_REVEAL", "повторный reveal → KEY_NO_REVEAL")
-
+        check(personalKey["ok"] as? Bool == false && code(personalKey) == "KEY_TYPE_REMOVED", "keys.create personal отклонён")
         let setPersonal = client.send("keys.personal.set", ["value": "byokdock_selftest_personal_0123456789abcdef", "label": "Свой"])
-        check(setPersonal["ok"] as? Bool == true, "keys.personal.set: ok")
+        check(setPersonal["ok"] as? Bool == false && code(setPersonal) == "KEY_TYPE_REMOVED", "keys.personal.set отклонён")
         let badPersonal = client.send("keys.personal.set", ["value": "not-a-key"])
-        check(badPersonal["ok"] as? Bool == false && code(badPersonal) == "KEY_BAD_VALUE", "некорректный BYOK-ключ отклонён")
+        check(badPersonal["ok"] as? Bool == false && code(badPersonal) == "KEY_TYPE_REMOVED", "личный-командный ключ убран")
 
         let statusKeys = client.send("device.status")
-        let keysBlock = statusKeys["keys"] as? [String: Any] ?? [:]
-        let keyRecords = keysBlock["records"] as? [[String: Any]] ?? []
-        check(keyRecords.contains { ($0["id"] as? String) == teamKeyId && ($0["type"] as? String) == "team" }, "командный ключ в статусе")
-        let personalBlock = keysBlock["personal"] as? [String: Any] ?? [:]
-        check(personalBlock["active"] as? Bool == true, "личный ключ активен")
         let statusText = String(describing: statusKeys)
         check(!statusText.contains(teamSecret), "в статусе нет открытого командного ключа")
         check(!statusText.contains("keyHash"), "в статусе нет хешей ключей")

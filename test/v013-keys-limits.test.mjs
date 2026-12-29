@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHubKeyRecord, generateHubKey } from '../src/auth.mjs';
@@ -43,6 +44,34 @@ function expectCode(fn, code) {
   assert.throws(fn, (err) => err instanceof TeamError && err.code === code);
 }
 
+/** Старый личный-командный ключ (тип убран в v0.22) — кладём напрямую в team-keys.json. */
+function addLegacyPersonalRecord(home, { teamId, deviceId, label, createdBy = deviceId, secret = generateHubKey() }) {
+  const id = `key_${crypto.randomBytes(8).toString('hex')}`;
+  const createdAt = '2026-12-20T10:00:00.000Z';
+  const file = path.join(home, 'team-keys.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.keys[id] = {
+    id,
+    teamId,
+    type: 'personal',
+    label,
+    deviceId,
+    createdBy,
+    createdAt,
+    version: 1,
+    revokedAt: null,
+    revokedByVote: null,
+    revokedReason: null,
+    replacedBy: null,
+    hash: createHubKeyRecord(secret),
+  };
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  return {
+    record: { id, teamId, type: 'personal', label, deviceId, createdBy, createdAt },
+    secretKey: secret,
+  };
+}
+
 function readLedgerRecords(home) {
   const dir = path.join(home, 'usage');
   let names = [];
@@ -73,9 +102,16 @@ test('v0.13 keys: миграция team-keys v1 → v2 к активной ко�
     const local = store.ensureIdentity();
     const keys = new TeamKeyStore({ home, teamStore: store });
     const keyA = keys.createKey({ type: 'team', label: 'Общий А', actorId: local.deviceId });
-    const personalA = keys.createKey({ type: 'personal', label: 'Личный А', actorId: local.deviceId });
     assert.equal(keyA.record.teamId, teamA.id);
+    expectCode(() => keys.createKey({ type: 'personal', label: 'Личный А', actorId: local.deviceId }), 'KEY_TYPE_REMOVED');
+    const personalA = addLegacyPersonalRecord(home, {
+      teamId: teamA.id,
+      deviceId: local.deviceId,
+      createdBy: local.deviceId,
+      label: 'Личный А',
+    });
     assert.equal(personalA.record.teamId, teamA.id);
+    keys._data = undefined;
     const onDisk = JSON.parse(fs.readFileSync(path.join(home, 'team-keys.json'), 'utf8'));
     assert.equal(onDisk.schemaVersion, KEYS_SCHEMA_VERSION);
     assert.equal(onDisk.schemaVersion, 2);
@@ -188,7 +224,14 @@ test('v0.13 auth: шлюз принимает три типа ключей; ли
     const local = store.ensureIdentity();
     const keys = new TeamKeyStore({ home, teamStore: store });
     const teamKeyA = keys.createKey({ type: 'team', label: 'Общий A', actorId: local.deviceId });
-    const personalA = keys.createKey({ type: 'personal', label: 'Личный A', actorId: local.deviceId });
+    expectCode(() => keys.createKey({ type: 'personal', label: 'Личный A', actorId: local.deviceId }), 'KEY_TYPE_REMOVED');
+    const personalA = addLegacyPersonalRecord(home, {
+      teamId: teamA.id,
+      deviceId: local.deviceId,
+      createdBy: local.deviceId,
+      label: 'Личный A',
+    });
+    keys._data = undefined;
     store.createTeam({ label: 'команда', name: 'Вторая' });
     const teamKeyB = keys.createKey({ type: 'team', label: 'Общий B', actorId: local.deviceId });
     const personal = new PersonalKeyStore({ home, teamStore: store });
@@ -417,7 +460,13 @@ test('v0.13 API/шлюз: лимиты групп и ключей, запрет 
     store.addPairedDevice({ device: main, role: 'main', pin: main.pin, address: main.address });
     const keys = new TeamKeyStore({ home, teamStore: store });
     const teamKey = keys.createKey({ type: 'team', label: 'Общий', actorId: owner });
-    const personalKey = keys.createKey({ type: 'personal', label: 'Личный', actorId: main.deviceId, deviceId: main.deviceId });
+    const personalKey = addLegacyPersonalRecord(home, {
+      teamId: team.id,
+      deviceId: main.deviceId,
+      createdBy: main.deviceId,
+      label: 'Личный',
+    });
+    keys._data = undefined;
     const personal = new PersonalKeyStore({ home, teamStore: store });
     const outside = personal.createKey({ label: 'Вне команды', actorId: owner });
     const group = store.createMemberGroup({ name: 'Своя', devices: [owner], actorId: owner });
@@ -496,7 +545,12 @@ test('v0.13 API/шлюз: лимиты групп и ключей, запрет 
       assert.equal(outsideRes.status, 200);
 
       // Member без права limits.manage не может менять субъектные лимиты; после выдачи права — может.
-      const memberKey = keys.createKey({ type: 'personal', label: 'Личный участника', actorId: owner, deviceId: main.deviceId });
+      const memberKey = addLegacyPersonalRecord(home, {
+        teamId: team.id,
+        deviceId: main.deviceId,
+        createdBy: owner,
+        label: 'Личный участника',
+      });
       store.setPermission({ deviceId: main.deviceId, permission: 'keys.view', enabled: true, actorId: owner });
       const deniedSubject = await requestJson(`${gateway.url}/api/usage/limits`, {
         method: 'POST', token: memberKey.secretKey,

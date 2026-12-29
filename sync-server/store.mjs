@@ -12,6 +12,11 @@ import {
 const MAX_BLOB_BYTES = 8 * 1024 * 1024;
 const MAX_BASE64 = Math.ceil(MAX_BLOB_BYTES * 1.4);
 const TEAM_ID_RE = /^team_[0-9a-f]{8,32}$/;
+const TEAM_KEY_ID_RE = /^tkey_[0-9a-f]{16,32}$/;
+const TEAM_KEY_LABEL_MAX = 60;
+const TEAM_KEY_ACTIVE_LIMIT = 100;
+const TEAM_KEY_SECRET_PART_MAX = 2048;
+const TEAM_KEY_CIPHER_MAX = 8192;
 
 function iso(ms = Date.now()) {
   return new Date(ms).toISOString();
@@ -65,6 +70,64 @@ function publicBlob(row) {
     updatedBy: row.updated_by || null,
     updatedAt: row.updated_at,
   };
+}
+
+/** Публичные метаданные командного BYOK-ключа: без хеша, KDF и шифртекста. */
+function publicTeamKey(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    label: row.label,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    revokedAt: row.revoked_at || null,
+  };
+}
+
+/** Внутренняя запись ключа (с шифртекстом и хешем) — только для сервера. */
+function internalTeamKey(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    teamId: row.team_id,
+    label: row.label,
+    keyHash: row.key_hash,
+    keySalt: row.key_salt,
+    keyKdf: parseJson(row.key_kdf, null),
+    cipher: row.cipher,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    revokedAt: row.revoked_at || null,
+  };
+}
+
+function cleanTeamKeyLabel(raw) {
+  if (typeof raw !== 'string') throw new CloudError('Название ключа: от 1 до 60 символов', 'TEAM_KEY_LABEL_INVALID', 400);
+  const label = raw.trim();
+  if (!label || label.length > TEAM_KEY_LABEL_MAX || /[\u0000-\u001f\u007f]/.test(label)) {
+    throw new CloudError('Название ключа: от 1 до 60 печатных символов', 'TEAM_KEY_LABEL_INVALID', 400);
+  }
+  return label;
+}
+
+function cleanSecretPart(raw, field, max = TEAM_KEY_SECRET_PART_MAX) {
+  if (typeof raw !== 'string') throw new CloudError(`Некорректное поле ${field}`, 'TEAM_KEY_INVALID', 400);
+  const value = raw.trim();
+  if (!value || value.length > max) throw new CloudError(`Некорректное поле ${field}`, 'TEAM_KEY_INVALID', 400);
+  return value;
+}
+
+function normalizeTeamKeyKdf(raw) {
+  let kdf = raw;
+  if (typeof raw === 'string') {
+    try { kdf = JSON.parse(raw); } catch { kdf = null; }
+  }
+  if (!kdf || typeof kdf !== 'object' || Array.isArray(kdf)) {
+    throw new CloudError('Некорректные параметры KDF ключа', 'TEAM_KEY_INVALID', 400);
+  }
+  const text = JSON.stringify(kdf);
+  if (text.length > 1024) throw new CloudError('Слишком большие параметры KDF ключа', 'TEAM_KEY_INVALID', 400);
+  return text;
 }
 
 export class CloudStore {
@@ -161,6 +224,19 @@ export class CloudStore {
         used_by TEXT,
         used_at TEXT
       );
+      CREATE TABLE IF NOT EXISTS web_team_keys (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        key_hash TEXT NOT NULL,
+        key_salt TEXT NOT NULL,
+        key_kdf TEXT NOT NULL,
+        cipher TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_web_team_keys_team ON web_team_keys(team_id);
     `);
   }
 
@@ -488,6 +564,94 @@ export class CloudStore {
     if (team.owner_account_id === accountId) throw new CloudError('Владелец не может выйти из команды, пока она существует', 'TEAM_OWNER_CANNOT_LEAVE', 400);
     this.db.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?').run(teamId, accountId);
     return { ok: true };
+  }
+
+  /* ------------------- Обще-командные BYOK-ключи (веб) ------------------- */
+
+  _teamKeyRow(teamId, keyId) {
+    if (typeof keyId !== 'string' || !TEAM_KEY_ID_RE.test(keyId)) {
+      throw new CloudError('Ключ команды не найден', 'TEAM_KEY_NOT_FOUND', 404);
+    }
+    const row = this.db.prepare('SELECT * FROM web_team_keys WHERE id = ? AND team_id = ?').get(keyId, teamId);
+    if (!row) throw new CloudError('Ключ команды не найден', 'TEAM_KEY_NOT_FOUND', 404);
+    return row;
+  }
+
+  createTeamByokKey(accountId, teamId, payload = {}) {
+    const { team } = this._teamAccess(accountId, teamId);
+    if (team.owner_account_id !== accountId) {
+      throw new CloudError('Ключи команды создаёт только владелец', 'TEAM_FORBIDDEN', 403);
+    }
+    const label = cleanTeamKeyLabel(payload.label);
+    const keyHash = cleanSecretPart(payload.keyHash, 'keyHash');
+    const keySalt = cleanSecretPart(payload.keySalt, 'keySalt');
+    const keyKdf = normalizeTeamKeyKdf(payload.keyKdf);
+    const cipher = cleanSecretPart(payload.cipher, 'cipher', TEAM_KEY_CIPHER_MAX);
+    let id;
+    if (payload.id === undefined || payload.id === null) {
+      id = newId('tkey', 16);
+    } else if (typeof payload.id === 'string' && TEAM_KEY_ID_RE.test(payload.id)) {
+      id = payload.id;
+    } else {
+      throw new CloudError('Некорректный id ключа', 'TEAM_KEY_INVALID', 400);
+    }
+    const now = iso(this._now());
+    return this._transaction(() => {
+      const active = this.db.prepare('SELECT COUNT(*) AS c FROM web_team_keys WHERE team_id = ? AND revoked_at IS NULL').get(teamId).c;
+      if (active >= TEAM_KEY_ACTIVE_LIMIT) {
+        throw new CloudError('Достигнут лимит активных ключей команды (100)', 'TEAM_KEY_LIMIT', 409);
+      }
+      if (this.db.prepare('SELECT id FROM web_team_keys WHERE id = ?').get(id)) {
+        throw new CloudError('Ключ с таким id уже существует', 'TEAM_KEY_INVALID', 409);
+      }
+      this.db.prepare(`
+        INSERT INTO web_team_keys(id, team_id, label, key_hash, key_salt, key_kdf, cipher, created_by, created_at, revoked_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      `).run(id, teamId, label, keyHash, keySalt, keyKdf, cipher, accountId, now);
+      return publicTeamKey(this.db.prepare('SELECT * FROM web_team_keys WHERE id = ?').get(id));
+    });
+  }
+
+  listTeamByokKeys(accountId, teamId, { includeRevoked = false } = {}) {
+    this._teamAccess(accountId, teamId);
+    const rows = includeRevoked
+      ? this.db.prepare('SELECT * FROM web_team_keys WHERE team_id = ? ORDER BY created_at ASC, id ASC').all(teamId)
+      : this.db.prepare('SELECT * FROM web_team_keys WHERE team_id = ? AND revoked_at IS NULL ORDER BY created_at ASC, id ASC').all(teamId);
+    return { keys: rows.map(publicTeamKey) };
+  }
+
+  getTeamByokKey(accountId, teamId, keyId) {
+    this._teamAccess(accountId, teamId);
+    return internalTeamKey(this._teamKeyRow(teamId, keyId));
+  }
+
+  revokeTeamByokKey(accountId, teamId, keyId) {
+    const { team } = this._teamAccess(accountId, teamId);
+    if (team.owner_account_id !== accountId) {
+      throw new CloudError('Отзывать ключи может только владелец команды', 'TEAM_FORBIDDEN', 403);
+    }
+    const row = this._teamKeyRow(teamId, keyId);
+    if (!row.revoked_at) {
+      this.db.prepare('UPDATE web_team_keys SET revoked_at = ? WHERE id = ? AND team_id = ? AND revoked_at IS NULL').run(iso(this._now()), keyId, teamId);
+    }
+    return publicTeamKey(this.db.prepare('SELECT * FROM web_team_keys WHERE id = ?').get(keyId));
+  }
+
+  listTeamKeyVerifiers(teamId) {
+    if (!TEAM_ID_RE.test(String(teamId || ''))) throw new CloudError('Некорректный teamId', 'TEAM_INVALID', 400);
+    const team = this.db.prepare('SELECT id FROM teams WHERE id = ?').get(teamId);
+    if (!team) throw new CloudError('Команда не найдена', 'TEAM_NOT_FOUND', 404);
+    const rows = this.db.prepare(`
+      SELECT id, team_id, key_hash, key_salt, key_kdf FROM web_team_keys
+      WHERE team_id = ? AND revoked_at IS NULL ORDER BY created_at ASC, id ASC
+    `).all(teamId);
+    return rows.map((row) => ({
+      keyId: row.id,
+      teamId: row.team_id,
+      keyHash: row.key_hash,
+      keySalt: row.key_salt,
+      keyKdf: parseJson(row.key_kdf, null),
+    }));
   }
 
   /* -------------------------- Синхронизация -------------------------- */

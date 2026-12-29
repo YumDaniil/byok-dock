@@ -252,14 +252,11 @@ test('ui: HTML содержит основные экраны и элемент�
     'function renderVoteOverlay',
     'function openVoteScreen',
     "bridgeCall('keys.create'",
-    "bridgeCall('keys.personal.set'",
-    "bridgeCall('keys.reveal'",
     "bridgeCall('keys.receive'",
     "bridgeCall('vote.cast'",
     "bridgeCall('vote.start'",
     "bridgeCall('vote.settings.set'",
     "bridgeCall('sync.now'",
-    "bridgeCall('keys.settings.set'",
     'data-action="vote-cast"',
     'data-action="vote-request"',
     'data-action="sync-now"',
@@ -268,9 +265,7 @@ test('ui: HTML содержит основные экраны и элемент�
     'Синхронизация vault',
     'BYOK-ключи',
     'Показать ключ',
-    'Заменить мой ключ',
     'Задать свой byokdock_-ключ',
-    'Требовать личный ключ при вступлении',
     'Участники тоже голосуют',
     'Удаление ключа',
     /* v0.10.0: аналитика токенов и лимиты */
@@ -862,7 +857,7 @@ test('ui v0.22.0: ключи облачного шлюза - при gatewayKeyId
   assert.equal(cloudGatewayKeyAllowed({ gatewayKeyIds: null }, null), false);
 });
 
-test('ui v0.22.0: раздел «API-ключи» — три вкладки, команды keys.outside/keys.personal.revoke/keys.create и заметные бейджи', () => {
+test('ui v0.22.0: раздел «API-ключи» — две вкладки Личные и Командные, команды keys.outside/keys.create и заметные бейджи', () => {
   const html = files.html;
   const js = files.js;
   const css = files.css;
@@ -883,11 +878,9 @@ test('ui v0.22.0: раздел «API-ключи» — три вкладки, к�
     'const KEYS_TABS = [',
     "label: 'Личные'",
     "label: 'Командные'",
-    "label: 'Личные в командах'",
     'function renderApiKeys',
     'function apiKeysPersonalPanelHtml',
     'function apiKeysTeamPanelHtml',
-    'function apiKeysPersonalTeamPanelHtml',
     'function loadApiKeysView',
     'function apiKeysDraft',
     'function keyIdTail',
@@ -895,25 +888,18 @@ test('ui v0.22.0: раздел «API-ключи» — три вкладки, к�
     'function teamKeysRecords',
     'function handleKeysOutsideCreateSubmit',
     'function handleKeysTeamCreateSubmit',
-    'function handleKeysPersonalTeamCreateSubmit',
     'function revokeOutsideKeyFromUI',
-    'function revokePersonalTeamKeyFromUI',
     'data-action="keys-tab"',
     'data-tab="${tab.id}"',
     'keysOutsideCreateForm',
     'keysTeamCreateForm',
-    'keysPersonalTeamCreateForm',
     'keysOutsideCreateLabel',
     'keysTeamCreateLabel',
-    'keysPersonalTeamCreateLabel',
     'keysTeamCreateTeam',
-    'keysPersonalTeamCreateTeam',
     'Создать личный ключ',
     'Личных ключей пока нет',
     'ОБЩЕ-КОМАНДНЫЙ',
-    'ЛИЧНЫЙ-КОМАНДНЫЙ',
     'keys-outside-revoke',
-    'keys-personal-team-revoke',
     'keys-outside-reveal',
     'personalKeys',
     'personalKey',
@@ -923,29 +909,72 @@ test('ui v0.22.0: раздел «API-ключи» — три вкладки, к�
     assert.ok(js.includes(needle), `в ui.js нет API-ключей: ${needle}`);
   }
 
+  // Вкладка, панель, формы и команды лично-командных ключей полностью убраны из UI.
+  for (const forbidden of [
+    'Личные в командах',
+    'ЛИЧНЫЙ-КОМАНДНЫЙ',
+    'apiKeysPersonalTeamPanelHtml',
+    'handleKeysPersonalTeamCreateSubmit',
+    'revokePersonalTeamKeyFromUI',
+    'keysPersonalTeamCreateForm',
+    'keysPersonalTeamCreateLabel',
+    'keysPersonalTeamCreateTeam',
+    'keys-personal-team-revoke',
+    'keysPersonalForm',
+    'keysPersonalForForm',
+    'keys-create-self',
+    'keys-reveal',
+    'keys.personal.set',
+    'keys.personal.revoke',
+    'keys.personal.',
+    'personal-team',
+    "type: 'personal'",
+    "record.type === 'personal'",
+    "filter((record) => record && record.type === 'personal')",
+  ]) {
+    assert.ok(!js.includes(forbidden), `в ui.js остался лично-командный ключ: ${forbidden}`);
+  }
+  assert.ok(!js.includes("label: 'Личные в командах'"), 'вкладки «Личные в командах» быть не должно');
+
   // Команды моста и передача секрета только через showSecretOnce.
   for (const command of [
     "bridgeCall('keys.outside.create'",
     "bridgeCall('keys.outside.revoke'",
     "bridgeCall('keys.outside.list'",
-    "bridgeCall('keys.personal.revoke'",
     "bridgeCall('keys.create'",
   ]) {
     assert.ok(js.includes(command), `в ui.js нет команды моста: ${command}`);
   }
   assert.ok(js.includes("type: 'team'"), 'создание обще-командного ключа должно передавать type: team');
-  assert.ok(js.includes("type: 'personal'"), 'создание личного ключа в команде должно передавать type: personal');
   assert.ok(js.includes('label, teamId'), 'создание ключа должно передавать label и teamId');
-  assert.ok(js.includes('await bridgeCall(\'keys.personal.revoke\', { keyId, teamId: teamId || null })'), 'отзыв личного-командного ключа должен передавать keyId и teamId');
   assert.ok(js.includes('showSecretOnce({ keyId:'), 'секрет показывается один раз через showSecretOnce');
   assert.match(js, /showSecretOnce\(\{ keyId: reply\.key \? reply\.key\.id : null, secretKey: reply\.secretKey/);
-  // Для чужих личных-командных ключей кнопка показа не выводится: условие требует record.isLocal.
-  assert.match(js, /const canReveal = !revoked && record\.isLocal && personalState\.revealAvailable === true/);
+  // Для чужих личных ключей вне команды кнопка показа не выводится.
+  assert.match(js, /const canReveal = !revoked && record\.isLocal !== false && pk\.revealAvailable === true/);
   // Отзыв team-ключа не подменяется несуществующим ключом: используется голосование.
   const panelBlock = js.slice(js.indexOf('function apiKeysDraft'), js.indexOf('function renderViewError'));
   assert.ok(panelBlock.includes('data-action="vote-request"'), 'удаление командного ключа должно переиспользовать голосование');
   assert.ok(panelBlock.includes('data-kind="byok"'), 'голосование за удаление BYOK-ключа должно передавать kind=byok');
-  assert.ok(panelBlock.includes('keys-personal-team-revoke'), 'в личных-командных строках есть кнопка отзыва');
+  assert.ok(!panelBlock.includes('keys-personal-team-revoke'), 'в API-ключах нет отзыва личного-командного ключа');
+
+  // Экран команды показывает только обще-командные ключи.
+  const deviceKeysBlock = js.slice(js.indexOf('function deviceKeysCardHtml'), js.indexOf('function deviceMemberGroupsCardHtml'));
+  assert.ok(deviceKeysBlock.includes('ОБЩЕ-КОМАНДНЫЙ'), 'на экране команды есть бейдж обще-командного ключа');
+  assert.ok(deviceKeysBlock.includes("record.type === 'team'"), 'экран команды фильтрует только type team');
+  assert.ok(deviceKeysBlock.includes('data-action="vote-request"'), 'удаление командного ключа идёт через голосование');
+  for (const forbidden of [
+    'ЛИЧНЫЙ-КОМАНДНЫЙ',
+    'keys-personal-team-revoke',
+    'keysPersonalForm',
+    'keysPersonalForForm',
+    'keysPersonalRequired',
+    'keys-create-self',
+    'keys-reveal',
+    "type: 'personal'",
+    'keys.personal.',
+  ]) {
+    assert.ok(!deviceKeysBlock.includes(forbidden), `на экране команды остался лично-командный ключ: ${forbidden}`);
+  }
 
   // В разметке списков нет сырых ключей и хешей.
   for (const forbidden of ['keyHash', 'keySalt', 'record.hash', 'personalKey.secret', 'record.secretKey', 'rawKey']) {
@@ -956,27 +985,31 @@ test('ui v0.22.0: раздел «API-ключи» — три вкладки, к�
   }
   assert.ok(!panelBlock.includes('secretKey'), 'панели списков не должны содержать secretKey');
 
-  // Список командных ключей фильтрует только type team, личные-командные — только personal.
+  // Список командных ключей фильтрует только type team; лично-командных записей в UI нет.
   assert.ok(js.includes("filter((record) => record && record.type === 'team')"), 'вкладка «Командные» фильтрует type team');
-  assert.ok(js.includes("filter((record) => record && record.type === 'personal')"), 'вкладка «Личные в командах» фильтрует type personal');
 
-  // Заметное визуальное разделение типов.
+  // Заметное визуальное разделение личных и командных ключей.
   for (const needle of [
     '.keys-tabs {',
     '.keys-tab--personal.is-active',
     '.keys-tab--team.is-active',
-    '.keys-tab--personal-team.is-active',
     '.keys-panel--personal',
     '.keys-panel--team',
-    '.keys-panel--personal-team',
     '.key-type-badge--personal',
     '.key-type-badge--team',
-    '.key-type-badge--personal-team',
     '.api-key-row--personal',
     '.api-key-row--team',
-    '.api-key-row--personal-team',
   ]) {
     assert.ok(css.includes(needle), `в ui.css нет стиля API-ключей: ${needle}`);
+  }
+  for (const forbidden of [
+    '.keys-tab--personal-team',
+    '.keys-panel--personal-team',
+    '.key-type-badge--personal-team',
+    '.api-key-row--personal-team',
+    'personal-team',
+  ]) {
+    assert.ok(!css.includes(forbidden), `в ui.css остался стиль лично-командного ключа: ${forbidden}`);
   }
 
   // Карточка и показ ключа хаба убраны из «Аккаунта»/«Интеграций»; вместо них ссылка в API-ключи.

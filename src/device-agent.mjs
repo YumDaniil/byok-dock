@@ -28,7 +28,7 @@ import { PairingManager, PairingError } from './device-pairing.mjs';
 import { TeamStore, TEAM_SCHEMA_VERSION, TeamError } from './team.mjs';
 import { TeamKeyStore } from './team-keys.mjs';
 import { PersonalKeyStore } from './personal-keys.mjs';
-import { migrateLegacyHubKey, migrateLegacyLinks } from './v022-migration.mjs';
+import { migrateLegacyHubKey, migrateLegacyLinks, migratePersonalTeamKeys } from './v022-migration.mjs';
 import { VoteStore } from './vote-store.mjs';
 import { SyncEngine } from './sync-engine.mjs';
 import { isAllowedProxyMethod, isAllowedProxyPath } from './device-http-path.mjs';
@@ -318,6 +318,7 @@ export class DeviceAgent extends EventEmitter {
     const summary = {
       hubKey: { migrated: false },
       links: { links: 0, migrated: 0, migratedIds: [], skipped: 0 },
+      personalTeam: { migrated: 0, migratedIds: [], skipped: 0 },
     };
     try {
       const hub = migrateLegacyHubKey({ home: this.home, teamStore: this.store, now: this.now });
@@ -348,8 +349,25 @@ export class DeviceAgent extends EventEmitter {
     } catch (err) {
       summary.links = { links: 0, migrated: 0, migratedIds: [], skipped: 0, skippedReason: errorCode(err) };
     }
-    if (summary.hubKey.migrated || summary.links.migrated > 0) {
-      this.logger(`v0.22 миграция ключей: хаб ${summary.hubKey.migrated ? 'перенесён' : 'не изменён'}, ключей связок перенесено: ${summary.links.migrated}`);
+    try {
+      const personalTeam = migratePersonalTeamKeys({
+        home: this.home,
+        teamStore: this.store,
+        personalKeyStore: this.personalKeys,
+        now: this.now,
+      });
+      const migratedKeys = Array.isArray(personalTeam && personalTeam.migratedKeys) ? personalTeam.migratedKeys : [];
+      summary.personalTeam = {
+        migrated: migratedKeys.length,
+        migratedIds: migratedKeys.map((item) => item.toKeyId).filter((id) => typeof id === 'string'),
+        skipped: Array.isArray(personalTeam && personalTeam.skipped) ? personalTeam.skipped.length : 0,
+        ...(personalTeam && typeof personalTeam.skippedReason === 'string' ? { skippedReason: personalTeam.skippedReason } : {}),
+      };
+    } catch (err) {
+      summary.personalTeam = { migrated: 0, migratedIds: [], skipped: 0, skippedReason: errorCode(err) };
+    }
+    if (summary.hubKey.migrated || summary.links.migrated > 0 || summary.personalTeam.migrated > 0) {
+      this.logger(`v0.22 миграция ключей: хаб ${summary.hubKey.migrated ? 'перенесён' : 'не изменён'}, ключей связок перенесено: ${summary.links.migrated}, личных-командных перенесено: ${summary.personalTeam.migrated}`);
     }
     return summary;
   }
@@ -938,16 +956,20 @@ export class DeviceAgent extends EventEmitter {
         capabilities: { canViewKeys: false, canEditKeys: false, canManageKeys: false, canManageSettings: false, canCreateForOthers: false, canCreateSelf: false },
       };
     if (publicTeam.team) {
-      // v0.22: у устройства может быть несколько личных-командных ключей.
-      // records — публичные метаданные всех активных personal-записей команды,
-      // personal.records — активные personal-записи этого устройства.
-      // personal.record остаётся самым свежим для совместимости.
-      const activePersonal = this.keys.publicRecords({ teamId: publicTeam.team.id })
-        .filter((record) => record.type === 'personal' && !record.revoked);
-      keysState.personalRecords = activePersonal;
+      // v0.22: личный-командный тип убран. В keys.records/teamKeys — только
+      // обще-командные ключи; старые personal-записи читаются store-ом для
+      // миграции, но здесь не предлагаются как рабочий тип.
+      keysState.records = (Array.isArray(keysState.records) ? keysState.records : [])
+        .filter((record) => record.type === 'team');
+      keysState.personalRecords = [];
       keysState.personal = {
         ...keysState.personal,
-        records: activePersonal.filter((record) => record.deviceId === localId),
+        record: null,
+        records: [],
+        required: false,
+        active: false,
+        revealAvailable: false,
+        revealKeyId: null,
       };
     }
     const votesState = publicTeam.team

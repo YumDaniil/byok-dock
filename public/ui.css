@@ -2851,11 +2851,6 @@ html:not([data-app="1"]) .vote-overlay {
   min-width: 112px;
   justify-content: center;
 }
-.key-personal {
-  padding: 12px 0 4px;
-  border-top: 1px dashed var(--border);
-  margin-top: 10px;
-}
 .key-list {
   display: grid;
   gap: 8px;
@@ -2891,11 +2886,6 @@ html:not([data-app="1"]) .vote-overlay {
   flex-wrap: wrap;
   gap: 6px;
   flex: 0 0 auto;
-}
-.keys-settings {
-  margin-top: 8px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
 }
 .vote-group {
   margin-top: 12px;
@@ -4979,7 +4969,7 @@ label, .field > span, .field-block label {
   .cloud-gateway-audit-duration { margin-left: 0; }
 }
 
-/* v0.22.0: API-ключи - три вкладки и заметное разделение типов */
+/* v0.22.0: API-ключи - две вкладки и заметное разделение типов */
 .keys-head { margin-bottom: 12px; }
 .keys-tabs {
   display: flex;
@@ -5015,15 +5005,8 @@ label, .field > span, .field-block label {
   border-color: rgba(96, 165, 250, .42);
   box-shadow: inset 0 -2px 0 #60a5fa;
 }
-.keys-tab--personal-team.is-active {
-  color: #c084fc;
-  background: rgba(192, 132, 252, .14);
-  border-color: rgba(192, 132, 252, .42);
-  box-shadow: inset 0 -2px 0 #c084fc;
-}
 html[data-theme="light"] .keys-tab--personal.is-active { color: #047857; background: rgba(4, 120, 87, .09); border-color: rgba(4, 120, 87, .35); box-shadow: inset 0 -2px 0 #047857; }
 html[data-theme="light"] .keys-tab--team.is-active { color: #1d4ed8; background: rgba(29, 78, 216, .09); border-color: rgba(29, 78, 216, .35); box-shadow: inset 0 -2px 0 #1d4ed8; }
-html[data-theme="light"] .keys-tab--personal-team.is-active { color: #6d28d9; background: rgba(109, 40, 217, .09); border-color: rgba(109, 40, 217, .35); box-shadow: inset 0 -2px 0 #6d28d9; }
 .keys-panel {
   padding: 18px 20px;
   border-left: 4px solid var(--keys-accent, var(--border-strong));
@@ -5038,14 +5021,8 @@ html[data-theme="light"] .keys-tab--personal-team.is-active { color: #6d28d9; ba
   --keys-accent-soft: rgba(96, 165, 250, .1);
   --keys-accent-border: rgba(96, 165, 250, .4);
 }
-.keys-panel--personal-team {
-  --keys-accent: #c084fc;
-  --keys-accent-soft: rgba(192, 132, 252, .1);
-  --keys-accent-border: rgba(192, 132, 252, .4);
-}
 html[data-theme="light"] .keys-panel--personal { --keys-accent: #047857; --keys-accent-soft: rgba(4, 120, 87, .07); --keys-accent-border: rgba(4, 120, 87, .35); }
 html[data-theme="light"] .keys-panel--team { --keys-accent: #1d4ed8; --keys-accent-soft: rgba(29, 78, 216, .07); --keys-accent-border: rgba(29, 78, 216, .35); }
-html[data-theme="light"] .keys-panel--personal-team { --keys-accent: #6d28d9; --keys-accent-soft: rgba(109, 40, 217, .07); --keys-accent-border: rgba(109, 40, 217, .35); }
 .keys-panel-head {
   display: flex;
   align-items: flex-start;
@@ -5068,17 +5045,13 @@ html[data-theme="light"] .keys-panel--personal-team { --keys-accent: #6d28d9; --
 }
 .key-type-badge--personal { color: #34d399; background: rgba(52, 211, 153, .14); border-color: rgba(52, 211, 153, .42); }
 .key-type-badge--team { color: #60a5fa; background: rgba(96, 165, 250, .14); border-color: rgba(96, 165, 250, .42); }
-.key-type-badge--personal-team { color: #c084fc; background: rgba(192, 132, 252, .14); border-color: rgba(192, 132, 252, .42); }
 html[data-theme="light"] .key-type-badge--personal { color: #047857; background: rgba(4, 120, 87, .08); border-color: rgba(4, 120, 87, .32); }
 html[data-theme="light"] .key-type-badge--team { color: #1d4ed8; background: rgba(29, 78, 216, .08); border-color: rgba(29, 78, 216, .32); }
-html[data-theme="light"] .key-type-badge--personal-team { color: #6d28d9; background: rgba(109, 40, 217, .08); border-color: rgba(109, 40, 217, .32); }
 .api-key-row { border-left: 4px solid var(--border); }
 .api-key-row--personal { border-left-color: #34d399; background: var(--keys-accent-soft, rgba(52, 211, 153, .05)); }
 .api-key-row--team { border-left-color: #60a5fa; background: rgba(96, 165, 250, .05); }
-.api-key-row--personal-team { border-left-color: #c084fc; background: rgba(192, 132, 252, .05); }
 html[data-theme="light"] .api-key-row--personal { border-left-color: #047857; }
 html[data-theme="light"] .api-key-row--team { border-left-color: #1d4ed8; }
-html[data-theme="light"] .api-key-row--personal-team { border-left-color: #6d28d9; }
 .keys-list { margin: 12px 0 14px; }
 .keys-empty-state {
   display: grid;

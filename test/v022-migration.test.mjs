@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHubKeyRecord, generateHubKey, verifyHubKey } from '../src/auth.mjs';
@@ -15,6 +16,34 @@ function writeJson(file, value) {
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+/** Старая personal-запись (тип убран в v0.22) — добавляем напрямую в team-keys.json. */
+function addLegacyPersonalRecord(home, { teamId, deviceId, label, createdBy = deviceId, secret = generateHubKey(), revoked = false }) {
+  const id = `key_${crypto.randomBytes(8).toString('hex')}`;
+  const createdAt = '2026-12-20T10:00:00.000Z';
+  const file = path.join(home, 'team-keys.json');
+  const data = readJson(file);
+  data.keys[id] = {
+    id,
+    teamId,
+    type: 'personal',
+    label,
+    deviceId,
+    createdBy,
+    createdAt,
+    version: revoked ? 2 : 1,
+    revokedAt: revoked ? '2026-12-21T10:00:00.000Z' : null,
+    revokedByVote: null,
+    revokedReason: revoked ? 'manual' : null,
+    replacedBy: null,
+    hash: createHubKeyRecord(secret),
+  };
+  writeJson(file, data);
+  return {
+    record: { id, teamId, type: 'personal', label, deviceId, createdBy, createdAt },
+    secretKey: secret,
+  };
 }
 
 test('v0.22 migration: ключ хаба переносится в личный «Основной» идемпотентно', () => {
@@ -96,13 +125,14 @@ test('v0.22 migration: ключи связки переносятся в лич�
     const keys = new TeamKeyStore({ home, teamStore });
 
     const linkTeam = keys.createKey({ type: 'team', teamId: link.id, label: 'Семейный общий', actorId: owner });
-    const linkPersonal = keys.createPersonalKey({ teamId: link.id, label: 'Личный связки', actorId: owner });
-    const linkRevoked = keys.createPersonalKey({ teamId: link.id, label: 'Отозванный', actorId: owner });
-    keys.revokePersonalKey({ teamId: link.id, keyId: linkRevoked.record.id, actorId: owner });
     const teamKey = keys.createKey({ type: 'team', teamId: team.id, label: 'Рабочий', actorId: owner });
-    const teamPersonal = keys.createPersonalKey({ teamId: team.id, label: 'Личный команды', actorId: owner });
+    // Старые личные-командные ключи (создание типа убрано в v0.22).
+    const linkPersonal = addLegacyPersonalRecord(home, { teamId: link.id, deviceId: owner, label: 'Личный связки' });
+    const linkRevoked = addLegacyPersonalRecord(home, { teamId: link.id, deviceId: owner, label: 'Отозванный', revoked: true });
+    const teamPersonal = addLegacyPersonalRecord(home, { teamId: team.id, deviceId: owner, label: 'Личный команды' });
     const linkKeys = [linkTeam, linkPersonal];
     const teamKeys = [teamKey, teamPersonal];
+    keys._data = undefined;
 
     const teamPath = path.join(home, 'team.json');
     const teamKeysPath = path.join(home, 'team-keys.json');
@@ -214,7 +244,7 @@ test('v0.22 migration: без связок ключи обычной коман�
     const team = teamStore.createTeam({ label: 'команда', name: 'Студия' });
     const keys = new TeamKeyStore({ home, teamStore });
     keys.createKey({ type: 'team', teamId: team.id, label: 'Рабочий', actorId: owner });
-    keys.createPersonalKey({ teamId: team.id, label: 'Личный команды', actorId: owner });
+    addLegacyPersonalRecord(home, { teamId: team.id, deviceId: owner, label: 'Личный команды' });
     const teamKeysBefore = fs.readFileSync(path.join(home, 'team-keys.json'), 'utf8');
 
     const result = migrateLegacyLinks({ home, teamStore });

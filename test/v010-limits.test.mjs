@@ -354,7 +354,39 @@ test('v0.10 limits: права на аналитику и лимиты — вл�
   store.addPairedDevice({ device: member, role: 'member', pin: member.pin, address: member.address });
   const keys = new TeamKeyStore({ home, teamStore: store });
   const teamKey = keys.createKey({ type: 'team', label: 'Общий', actorId: owner });
-  const memberKey = keys.createKey({ type: 'personal', label: 'Личный участника', deviceId: member.deviceId, actorId: owner });
+  // Старая personal-запись в team-keys.json (тип убран в v0.22; читается для атрибуции/лимитов).
+  const memberSecret = generateHubKey();
+  const memberKeyId = 'key_bbbbbbbbbbbbbbbb';
+  const teamKeysFile = path.join(home, 'team-keys.json');
+  const teamKeysData = JSON.parse(fs.readFileSync(teamKeysFile, 'utf8'));
+  teamKeysData.keys[memberKeyId] = {
+    id: memberKeyId,
+    teamId: store.getTeam().id,
+    type: 'personal',
+    label: 'Личный участника',
+    deviceId: member.deviceId,
+    createdBy: owner,
+    createdAt: '2026-12-20T10:00:00.000Z',
+    version: 1,
+    revokedAt: null,
+    revokedByVote: null,
+    revokedReason: null,
+    replacedBy: null,
+    hash: createHubKeyRecord(memberSecret),
+  };
+  fs.writeFileSync(teamKeysFile, `${JSON.stringify(teamKeysData, null, 2)}\n`, { mode: 0o600 });
+  keys._data = undefined;
+  const memberKey = {
+    record: {
+      id: memberKeyId,
+      teamId: store.getTeam().id,
+      type: 'personal',
+      label: 'Личный участника',
+      deviceId: member.deviceId,
+      createdBy: owner,
+    },
+    secretKey: memberSecret,
+  };
   const gateway = await startGateway({
     config: { version: '0.10.0', providers: { mock: { alias: 'mock', baseUrl: mock.url, models: ['alpha'] } } },
     keys: { mock: MOCK_KEY },

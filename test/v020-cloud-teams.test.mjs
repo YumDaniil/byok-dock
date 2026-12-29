@@ -8,6 +8,7 @@ import { startCloudServer } from '../sync-server/server.mjs';
 import { CloudClient } from '../src/cloud-client.mjs';
 import { TeamStore } from '../src/team.mjs';
 import { TeamKeyStore } from '../src/team-keys.mjs';
+import { createHubKeyRecord, generateHubKey } from '../src/auth.mjs';
 import { VoteStore } from '../src/vote-store.mjs';
 import { LimitsStore } from '../src/usage-limits.mjs';
 import {
@@ -98,7 +99,39 @@ test('cloud teams v0.20: пакет команды содержит метада
     const b = storesFor(homeB, teamStoreB, clockB);
 
     const teamKey = a.teamKeys.createKey({ type: 'team', label: 'Командный общий', actorId: idA.deviceId });
-    const personalKey = a.teamKeys.createKey({ type: 'personal', deviceId: idA.deviceId, label: 'Личный в команде', actorId: idA.deviceId });
+    // Старая personal-запись в team-keys.json (тип убран в v0.22; пакет читает её как раньше).
+    const personalSecret = generateHubKey();
+    const personalKeyId = 'key_bbbbbbbbbbbbbbbb';
+    const keysFile = path.join(homeA, 'team-keys.json');
+    const keysData = JSON.parse(fs.readFileSync(keysFile, 'utf8'));
+    keysData.keys[personalKeyId] = {
+      id: personalKeyId,
+      teamId,
+      type: 'personal',
+      label: 'Личный в команде',
+      deviceId: idA.deviceId,
+      createdBy: idA.deviceId,
+      createdAt: '2026-12-20T10:00:00.000Z',
+      version: 1,
+      revokedAt: null,
+      revokedByVote: null,
+      revokedReason: null,
+      replacedBy: null,
+      hash: createHubKeyRecord(personalSecret),
+    };
+    fs.writeFileSync(keysFile, `${JSON.stringify(keysData, null, 2)}\n`, { mode: 0o600 });
+    a.teamKeys._data = undefined;
+    const personalKey = {
+      record: {
+        id: personalKeyId,
+        teamId,
+        type: 'personal',
+        label: 'Личный в команде',
+        deviceId: idA.deviceId,
+        createdBy: idA.deviceId,
+      },
+      secretKey: personalSecret,
+    };
     a.limitsStore.set({ keyId: teamKey.record.id, period: 'day', tokenLimit: 1000, behavior: 'soft' }, { actor: idA.deviceId });
     a.limitsStore.setSubjectLimit({
       keyId: teamKey.record.id, teamId, subjectKind: 'device', subjectId: idA.deviceId,

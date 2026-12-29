@@ -15,8 +15,14 @@ import { TeamError } from './team.mjs';
  */
 
 export const KEYS_SCHEMA_VERSION = 2;
-/** Типы ключей внутри команды: командный и личный в команде. Личный вне команды — в personal-keys.mjs. */
+/**
+ * Типы ключей внутри команды. v0.22: личный-командный тип убран из создания;
+ * 'personal' остаётся только для чтения/синхронизации старых записей и миграции.
+ * Личный вне команды — в personal-keys.mjs.
+ */
 export const KEY_TYPES = Object.freeze(['team', 'personal']);
+export const CREATABLE_KEY_TYPES = Object.freeze(['team']);
+export const KEY_TYPE_REMOVED_MESSAGE = 'Личный-командный ключ убран; используйте личный ключ или обще-командный';
 
 export class KeyError extends TeamError {
   constructor(message, code = 'KEY_ERROR') {
@@ -95,6 +101,7 @@ function normalizeStoredRecord(raw, legacyTeamId = null) {
     revokedAt: typeof raw.revokedAt === 'string' ? raw.revokedAt : null,
     revokedByVote: typeof raw.revokedByVote === 'string' ? raw.revokedByVote : null,
     revokedReason: raw.revokedReason === 'vote' || raw.revokedReason === 'replaced' || raw.revokedReason === 'manual'
+      || raw.revokedReason === 'type-removed'
       ? raw.revokedReason
       : null,
     replacedBy: typeof raw.replacedBy === 'string' ? raw.replacedBy : null,
@@ -338,6 +345,8 @@ export class TeamKeyStore {
       revokedByVote: record.revokedByVote || null,
       revokedReason: record.revokedReason || null,
       isLocal: record.type === 'personal' ? record.deviceId === localId : false,
+      // Старый личный-командный тип: запись только читается/мигрирует, не создаётся.
+      legacy: record.type === 'personal',
     };
   }
 
@@ -355,36 +364,27 @@ export class TeamKeyStore {
    * Возвращает запись и ОДИН раз сгенерированное значение secretKey.
    */
   createKey(args = {}) {
-    return this._createKey(args, { replacePersonal: true });
+    return this._createKey(args);
   }
 
   /**
-   * Ручное создание личного-командного ключа (v0.22). В отличие от createKey
-   * не отзывает уже активные personal-ключи этого устройства/команды: у
-   * устройства может быть несколько активных личных-командных ключей.
-   * Себе создать можно без keys.manage, другому устройству — только владелец
-   * команды или устройство с keys.manage.
+   * v0.22: личный-командный тип убран. Метод оставлен для совместимости вызова,
+   * но новые личные-командные ключи не создаёт.
    */
-  createPersonalKey({ teamId = null, deviceId = null, label = null, value = null, actorId = null } = {}) {
-    return this._createKey(
-      { type: 'personal', teamId, deviceId, label, value, actorId },
-      { replacePersonal: false },
-    );
+  createPersonalKey() {
+    throw new KeyError(KEY_TYPE_REMOVED_MESSAGE, 'KEY_TYPE_REMOVED');
   }
 
-  _createKey({ type = 'team', label = null, deviceId = null, value = null, actorId = null, teamId = null } = {}, { replacePersonal = true } = {}) {
+  _createKey({ type = 'team', label = null, deviceId = null, value = null, actorId = null, teamId = null } = {}) {
+    if (type === 'personal') throw new KeyError(KEY_TYPE_REMOVED_MESSAGE, 'KEY_TYPE_REMOVED');
+    if (!CREATABLE_KEY_TYPES.includes(type)) {
+      throw new KeyError('Тип ключа: team (личный-командный убран)', 'KEY_BAD_TYPE');
+    }
     const team = this._requireTeam(teamId);
     const actor = this._activeMember(team, actorId || this.teamStore.ensureIdentity().deviceId);
-    if (!KEY_TYPES.includes(type)) throw new KeyError('Тип ключа: team или personal', 'KEY_BAD_TYPE');
-    let targetDeviceId = null;
-    if (type === 'personal') {
-      targetDeviceId = deviceId || actor.deviceId;
-      this._activeMember(team, targetDeviceId);
-    }
     const isOwner = actor.role === 'owner' || actor.deviceId === team.ownerDeviceId;
     const canManage = isOwner || this.teamStore.can(actor.deviceId, 'keys.manage', team.id);
-    const isSelfPersonal = type === 'personal' && targetDeviceId === actor.deviceId;
-    if (!isSelfPersonal && !canManage) {
+    if (!canManage) {
       throw new KeyError('Недостаточно прав: создать ключ другому может владелец или устройство с keys.manage', 'KEY_FORBIDDEN');
     }
     const secret = value === null || value === undefined ? generateHubKey() : String(value);
@@ -396,30 +396,15 @@ export class TeamKeyStore {
         throw new KeyError('Такой ключ уже есть в команде', 'KEY_DUPLICATE');
       }
     }
-    const fallback = type === 'team' ? 'Командный ключ' : `Личный ключ: ${team.members.find((m) => m.deviceId === targetDeviceId)?.name || 'устройство'}`;
-    const clean = cleanLabel(label, fallback);
+    const clean = cleanLabel(label, 'Командный ключ');
     const now = isoNow(this.now);
     const id = `key_${crypto.randomBytes(8).toString('hex')}`;
-    // Замена личного ключа (createKey/setPersonalKey): старый активный личный
-    // ключ этого устройства помечается replaced. Ручное создание
-    // (createPersonalKey) этого не делает — активных ключей может быть много.
-    if (type === 'personal' && replacePersonal) {
-      for (const old of Object.values(data.keys)) {
-        if (old.type === 'personal' && old.teamId === team.id && old.deviceId === targetDeviceId && !old.revokedAt) {
-          old.revokedAt = now;
-          old.revokedByVote = null;
-          old.revokedReason = 'replaced';
-          old.replacedBy = id;
-          old.version += 1;
-        }
-      }
-    }
     const record = {
       id,
       teamId: team.id,
       type,
       label: clean,
-      deviceId: type === 'personal' ? targetDeviceId : null,
+      deviceId: null,
       createdBy: actor.deviceId,
       createdAt: now,
       version: 1,
@@ -431,18 +416,13 @@ export class TeamKeyStore {
     };
     data.keys[id] = record;
     this._write();
-    this._rememberReveal(record, secret, type === 'personal' ? targetDeviceId : actor.deviceId);
+    this._rememberReveal(record, secret, actor.deviceId);
     return { record: this._publicRecord(record, team), secretKey: secret };
   }
 
-  /** «Задать/заменить свой»: пользователь вводит свой byokdock_... ключ. */
-  setPersonalKey({ value, label = null, actorId = null, teamId = null } = {}) {
-    const team = this._requireTeam(teamId);
-    const actor = this._activeMember(team, actorId || this.teamStore.ensureIdentity().deviceId);
-    if (!isValidByokKey(value)) {
-      throw new KeyError('BYOK-ключ должен начинаться с byokdock_ и содержать не менее 24 символов', 'KEY_BAD_VALUE');
-    }
-    return this.createKey({ type: 'personal', deviceId: actor.deviceId, label, value, actorId: actor.deviceId, teamId: team.id });
+  /** «Задать/заменить свой»: v0.22 тип убран, новые ключи не создаются. */
+  setPersonalKey() {
+    throw new KeyError(KEY_TYPE_REMOVED_MESSAGE, 'KEY_TYPE_REMOVED');
   }
 
   /**
@@ -477,23 +457,12 @@ export class TeamKeyStore {
   }
 
   /**
-   * При вступлении в команду создать личный ключ, если он обязателен для
-   * этого устройства (не отключён для команды и не исключено устройство).
+   * v0.22: личный-командный тип убран — автоматическое/ручное создание больше
+   * не выполняется. Метод оставлен для совместимости вызова и всегда отклоняет
+   * создание с KEY_TYPE_REMOVED.
    */
-  ensurePersonalKey(deviceId, { force = false, teamId = null } = {}) {
-    const team = this._requireTeam(teamId);
-    const member = this._activeMember(team, deviceId);
-    const existing = this.activePersonalFor(deviceId, team.id);
-    if (existing) return { created: false, record: this._publicRecord(existing, team), skipped: false, reason: null };
-    if (member.role === 'owner' || member.deviceId === team.ownerDeviceId) {
-      return { created: false, record: null, skipped: true, reason: 'owner' };
-    }
-    const settings = this.teamStore.getSettings(team.id);
-    if (!force && (!settings.key.personalRequired || settings.key.personalOptionalFor.includes(deviceId))) {
-      return { created: false, record: null, skipped: true, reason: 'optional' };
-    }
-    const created = this.createPersonalKey({ deviceId, actorId: deviceId, teamId: team.id });
-    return { created: true, record: created.record, secretKey: created.secretKey, skipped: false, reason: null };
+  ensurePersonalKey() {
+    throw new KeyError(KEY_TYPE_REMOVED_MESSAGE, 'KEY_TYPE_REMOVED');
   }
 
   /** Удаление BYOK-ключа применяется только после прошедшего голосования. */
@@ -553,7 +522,8 @@ export class TeamKeyStore {
       candidate.revokedAt = raw.revokedAt;
     }
     if (typeof raw.revokedByVote === 'string') candidate.revokedByVote = raw.revokedByVote;
-    if (raw.revokedReason === 'vote' || raw.revokedReason === 'replaced' || raw.revokedReason === 'manual') candidate.revokedReason = raw.revokedReason;
+    if (raw.revokedReason === 'vote' || raw.revokedReason === 'replaced' || raw.revokedReason === 'manual'
+      || raw.revokedReason === 'type-removed') candidate.revokedReason = raw.revokedReason;
     if (typeof raw.replacedBy === 'string') candidate.replacedBy = raw.replacedBy;
     return candidate;
   }
@@ -585,6 +555,8 @@ export class TeamKeyStore {
       if (record.revokedReason === 'replaced' && record.replacedBy) return true;
       // Ручной отзыв личного-командного ключа (v0.22); командные так не отзываются.
       if (record.revokedReason === 'manual' && record.type === 'personal') return true;
+      // Отзыв при миграции удалённого типа личного-командного ключа.
+      if (record.revokedReason === 'type-removed' && record.type === 'personal') return true;
       return false;
     };
     const revokedByVoteNow = Boolean(candidate.revokedByVote)
@@ -632,7 +604,7 @@ export class TeamKeyStore {
       const ownPersonalRevocation = candidate.type === 'personal'
         && candidate.deviceId === actorId
         && candidate.revokedAt
-        && candidate.revokedReason === 'manual';
+        && (candidate.revokedReason === 'manual' || candidate.revokedReason === 'type-removed');
       if (candidate.revokedAt && !existing.revokedAt && !revokedByVoteNow && !ownPersonalRevocation) {
         return { status: 'ignored', reason: 'forbidden' };
       }

@@ -31,6 +31,17 @@ export const WEB_MAX_BODY_BYTES = 64 * 1024;
 export const WEB_AUTH_RATE_LIMIT = 10;
 export const WEB_AUTH_RATE_WINDOW_MS = 60_000;
 
+/** Командные BYOK-ключи веб-версии. Формат ключа и KDF — как в src/auth.mjs. */
+export const WEB_TEAM_KEY_PREFIX = 'byokdock_';
+export const WEB_TEAM_KEY_KDF = Object.freeze({ name: 'scrypt', N: 16384, r: 8, p: 1, keyLen: 64 });
+export const WEB_TEAM_KEY_SECRET_FILE = 'web-key-secret';
+const WEB_TEAM_KEY_SECRET_BYTES = 32;
+const WEB_TEAM_KEY_SCRYPT_MAXMEM = 256 * 1024 * 1024;
+const WEB_TEAM_KEY_VALUE_RE = /^byokdock_[A-Za-z0-9_-]{43}$/;
+const WEB_TEAM_KEY_CIPHER_VERSION = 1;
+const WEB_TEAM_KEY_CIPHER_ALG = 'aes-256-gcm';
+const WEB_TEAM_KEY_AAD_PREFIX = 'byokdock:web-team-key:v1';
+
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
@@ -188,6 +199,178 @@ function webAccount(account) {
   };
 }
 
+function webTeamKeyEncUnavailable(message = 'Ключ шифрования веб-ключей недоступен или повреждён') {
+  return new CloudError(message, 'WEB_KEY_ENC_UNAVAILABLE', 500);
+}
+
+function parseWebKeyEncSecret(raw) {
+  let key = null;
+  if (Buffer.isBuffer(raw)) {
+    if (raw.length === WEB_TEAM_KEY_SECRET_BYTES) key = Buffer.from(raw);
+  } else if (typeof raw === 'string') {
+    const value = raw.trim();
+    if (/^[A-Za-z0-9_-]{43}=?$/.test(value)) {
+      const decoded = Buffer.from(value, 'base64url');
+      if (decoded.length === WEB_TEAM_KEY_SECRET_BYTES) key = decoded;
+    }
+  }
+  if (!key) {
+    throw webTeamKeyEncUnavailable('Секрет шифрования веб-ключей некорректен: нужен base64url 32 байта');
+  }
+  return key;
+}
+
+function readExistingSecretFile(filePath) {
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw webTeamKeyEncUnavailable('Файл секрета шифрования веб-ключей недоступен');
+  }
+  try {
+    return parseWebKeyEncSecret(text);
+  } catch (err) {
+    if (err instanceof CloudError) throw webTeamKeyEncUnavailable('Файл секрета шифрования веб-ключей повреждён');
+    throw err;
+  }
+}
+
+function readOrCreateSecretFile(filePath) {
+  const existing = readExistingSecretFile(filePath);
+  if (existing) return existing;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  } catch { /* существующий каталог */ }
+  const secret = crypto.randomBytes(WEB_TEAM_KEY_SECRET_BYTES);
+  const encoded = `${secret.toString('base64url')}\n`;
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  const copyExisting = () => {
+    const raced = readExistingSecretFile(filePath);
+    if (raced) return raced;
+    throw webTeamKeyEncUnavailable('Не удалось создать файл секрета шифрования веб-ключей');
+  };
+  try {
+    fs.writeFileSync(tmp, encoded, { mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch { /* ignore */ }
+    try {
+      fs.linkSync(tmp, filePath);
+    } catch (err) {
+      if (err && err.code === 'EEXIST') return copyExisting();
+      try {
+        fs.copyFileSync(tmp, filePath, fs.constants.COPYFILE_EXCL);
+      } catch (err2) {
+        if (err2 && err2.code === 'EEXIST') return copyExisting();
+        throw webTeamKeyEncUnavailable('Не удалось создать файл секрета шифрования веб-ключей');
+      }
+    }
+    try { fs.chmodSync(filePath, 0o600); } catch { /* ignore */ }
+    return secret;
+  } catch (err) {
+    if (err instanceof CloudError) throw err;
+    throw webTeamKeyEncUnavailable('Не удалось создать файл секрета шифрования веб-ключей');
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+  }
+}
+
+function generateWebTeamSecretKey() {
+  return `${WEB_TEAM_KEY_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
+}
+
+function isValidWebTeamSecretKey(value) {
+  return typeof value === 'string' && WEB_TEAM_KEY_VALUE_RE.test(value);
+}
+
+function createWebTeamKeyHash(secretKey) {
+  const salt = crypto.randomBytes(16);
+  const kdf = { ...WEB_TEAM_KEY_KDF };
+  const hash = crypto.scryptSync(secretKey, salt, kdf.keyLen, {
+    N: kdf.N, r: kdf.r, p: kdf.p, maxmem: WEB_TEAM_KEY_SCRYPT_MAXMEM,
+  });
+  return {
+    keyHash: hash.toString('hex'),
+    keySalt: salt.toString('hex'),
+    keyKdf: kdf,
+  };
+}
+
+function webTeamKeyAad(teamId, keyId) {
+  return Buffer.from(`${WEB_TEAM_KEY_AAD_PREFIX}|${teamId}|${keyId}`, 'utf8');
+}
+
+function encryptWebTeamKey(secretKey, teamId, keyId, encKey) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv(WEB_TEAM_KEY_CIPHER_ALG, encKey, iv, { authTagLength: 16 });
+  cipher.setAAD(webTeamKeyAad(teamId, keyId));
+  const ct = Buffer.concat([cipher.update(secretKey, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return JSON.stringify({
+    v: WEB_TEAM_KEY_CIPHER_VERSION,
+    alg: WEB_TEAM_KEY_CIPHER_ALG,
+    iv: iv.toString('base64url'),
+    tag: tag.toString('base64url'),
+    ct: ct.toString('base64url'),
+  });
+}
+
+function decryptWebTeamKey(cipherText, teamId, keyId, encKey) {
+  const fail = () => new CloudError('Не удалось расшифровать командный ключ', 'WEB_KEY_DECRYPT_FAILED', 500);
+  let record;
+  try {
+    record = JSON.parse(cipherText);
+  } catch {
+    throw fail();
+  }
+  if (
+    !record || typeof record !== 'object' || Array.isArray(record)
+    || record.v !== WEB_TEAM_KEY_CIPHER_VERSION
+    || record.alg !== WEB_TEAM_KEY_CIPHER_ALG
+    || typeof record.iv !== 'string' || typeof record.tag !== 'string' || typeof record.ct !== 'string'
+  ) {
+    throw fail();
+  }
+  const iv = Buffer.from(record.iv, 'base64url');
+  const tag = Buffer.from(record.tag, 'base64url');
+  const ct = Buffer.from(record.ct, 'base64url');
+  if (iv.length !== 12 || tag.length !== 16) throw fail();
+  try {
+    const decipher = crypto.createDecipheriv(WEB_TEAM_KEY_CIPHER_ALG, encKey, iv, { authTagLength: 16 });
+    decipher.setAAD(webTeamKeyAad(teamId, keyId));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  } catch {
+    throw fail();
+  }
+}
+
+function cleanWebTeamKeyLabel(raw) {
+  if (typeof raw !== 'string') throw new CloudError('Название ключа: от 1 до 60 символов', 'TEAM_KEY_LABEL_INVALID', 400);
+  const label = raw.trim();
+  if (!label || label.length > 60 || /[\u0000-\u001f\u007f]/.test(label)) {
+    throw new CloudError('Название ключа: от 1 до 60 печатных символов', 'TEAM_KEY_LABEL_INVALID', 400);
+  }
+  return label;
+}
+
+function publicWebTeamKey(record) {
+  return {
+    id: record.id,
+    label: record.label,
+    createdBy: record.createdBy,
+    createdAt: record.createdAt,
+    revokedAt: record.revokedAt || null,
+  };
+}
+
+function decodePathSegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new CloudError('Некорректный путь', 'BAD_PATH', 400);
+  }
+}
+
 function methodNotAllowed(allowed) {
   const err = new CloudError('Метод не поддерживается', 'METHOD_NOT_ALLOWED', 405);
   err.allow = allowed;
@@ -231,6 +414,9 @@ export function createWebApi({
   webDir = null,
   authLimit = WEB_AUTH_RATE_LIMIT,
   authWindowMs = WEB_AUTH_RATE_WINDOW_MS,
+  rootHosts = ['work.byokdock.ru'],
+  keyEncSecret = undefined,
+  keySecretPath = null,
 } = {}) {
   if (!store) throw new Error('Не задано хранилище облачных аккаунтов');
   if (!webDir) webDir = path.join(process.cwd(), 'web');
@@ -241,7 +427,25 @@ export function createWebApi({
   } : () => Date.now();
   const rootDir = path.resolve(webDir);
   const authLimiter = makeRateLimiter(time, authLimit, authWindowMs);
+  const dataDir = typeof store.dataDir === 'string' && store.dataDir
+    ? store.dataDir
+    : (typeof store.file === 'string' ? path.dirname(store.file) : null);
   let closed = false;
+
+  function resolveWebKeyEncKey() {
+    if (keyEncSecret !== undefined && keyEncSecret !== null) {
+      return parseWebKeyEncSecret(keyEncSecret);
+    }
+    if (typeof keySecretPath === 'string' && keySecretPath) {
+      return readOrCreateSecretFile(keySecretPath);
+    }
+    const envSecret = process.env.BYOK_WEB_KEY_ENC_SECRET;
+    if (typeof envSecret === 'string' && envSecret.trim() !== '') {
+      return parseWebKeyEncSecret(envSecret);
+    }
+    if (!dataDir) throw webTeamKeyEncUnavailable();
+    return readOrCreateSecretFile(path.join(dataDir, WEB_TEAM_KEY_SECRET_FILE));
+  }
 
   function csrfTokenFromRequest(req) {
     const cookies = parseCookies(req.headers && req.headers.cookie);
@@ -427,6 +631,93 @@ export function createWebApi({
       return sendJson(res, 200, { ok: true }, { cookies });
     }
 
+    // --- Обще-командные BYOK-ключи (веб v0.23.0) ---
+    // GET    /work-api/teams/:teamId/keys
+    // POST   /work-api/teams/:teamId/keys {label}
+    // GET    /work-api/teams/:teamId/keys/:keyId
+    // POST   /work-api/teams/:teamId/keys/:keyId/reveal
+    // POST   /work-api/teams/:teamId/keys/:keyId/revoke
+    const teamKeysMatch = /^\/work-api\/teams\/([^/]+)\/keys(?:\/([^/]+)(?:\/(reveal|revoke))?)?$/.exec(pathname);
+    if (teamKeysMatch) {
+      const teamId = decodePathSegment(teamKeysMatch[1]);
+      const keyId = teamKeysMatch[2] ? decodePathSegment(teamKeysMatch[2]) : null;
+      const action = teamKeysMatch[3] || null;
+
+      if (!keyId && !action) {
+        if (method === 'GET') {
+          const { auth } = requireAuth(req);
+          let includeRevoked = false;
+          try {
+            const query = new URL(req.url || '', 'http://localhost').searchParams;
+            const flag = query.get('includeRevoked');
+            includeRevoked = flag === '1' || flag === 'true';
+          } catch { /* ignore query */ }
+          const result = store.listTeamByokKeys(auth.account.id, teamId, { includeRevoked });
+          return sendJson(res, 200, { ok: true, keys: result.keys }, { cookies });
+        }
+        if (method === 'POST') {
+          const { auth } = requireAuth(req);
+          // Только владелец; проверяем до чтения тела и генерации ключа.
+          const access = store._teamAccess(auth.account.id, teamId);
+          if (access.team.owner_account_id !== auth.account.id) {
+            throw new CloudError('Ключи команды создаёт только владелец', 'TEAM_FORBIDDEN', 403);
+          }
+          const body = await readJsonObject(req);
+          const label = cleanWebTeamKeyLabel(body.label);
+          const encKey = resolveWebKeyEncKey();
+          const keyId = `tkey_${crypto.randomBytes(16).toString('hex')}`;
+          const secretKey = generateWebTeamSecretKey();
+          const { keyHash, keySalt, keyKdf } = createWebTeamKeyHash(secretKey);
+          const cipher = encryptWebTeamKey(secretKey, teamId, keyId, encKey);
+          const key = store.createTeamByokKey(auth.account.id, teamId, {
+            id: keyId, label, keyHash, keySalt, keyKdf, cipher,
+          });
+          return sendJson(res, 201, { ok: true, key, secretKey }, { cookies });
+        }
+        throw methodNotAllowed('GET, POST');
+      }
+
+      if (keyId && !action) {
+        if (method !== 'GET') throw methodNotAllowed('GET');
+        const { auth } = requireAuth(req);
+        const record = store.getTeamByokKey(auth.account.id, teamId, keyId);
+        return sendJson(res, 200, { ok: true, key: publicWebTeamKey(record) }, { cookies });
+      }
+
+      if (keyId && action === 'reveal') {
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        const { auth } = requireAuth(req);
+        const record = store.getTeamByokKey(auth.account.id, teamId, keyId);
+        if (record.revokedAt) {
+          throw new CloudError('Ключ команды отозван', 'TEAM_KEY_REVOKED', 410);
+        }
+        const encKey = resolveWebKeyEncKey();
+        const secretKey = decryptWebTeamKey(record.cipher, teamId, keyId, encKey);
+        if (!isValidWebTeamSecretKey(secretKey)) {
+          throw new CloudError('Не удалось расшифровать командный ключ', 'WEB_KEY_DECRYPT_FAILED', 500);
+        }
+        return sendJson(res, 200, { ok: true, secretKey }, {
+          cookies,
+          headers: { 'Cache-Control': 'no-store' },
+        });
+      }
+
+      if (keyId && action === 'revoke') {
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        const { auth } = requireAuth(req);
+        const record = store.getTeamByokKey(auth.account.id, teamId, keyId);
+        const access = store._teamAccess(auth.account.id, teamId);
+        if (access.team.owner_account_id !== auth.account.id) {
+          throw new CloudError('Отзывать ключи может только владелец команды', 'TEAM_FORBIDDEN', 403);
+        }
+        if (record.revokedAt) {
+          throw new CloudError('Ключ команды уже отозван', 'TEAM_KEY_REVOKED', 410);
+        }
+        const key = store.revokeTeamByokKey(auth.account.id, teamId, keyId);
+        return sendJson(res, 200, { ok: true, key }, { cookies });
+      }
+    }
+
     throw new CloudError('Маршрут не найден', 'NOT_FOUND', 404);
   }
 
@@ -434,12 +725,26 @@ export function createWebApi({
     return sendError(res, 404, 'Файл не найден', 'NOT_FOUND');
   }
 
-  async function handleStatic(req, res, pathname, method) {
+  async function handleStatic(req, res, pathname, method, rootMode = false) {
     if (method !== 'GET' && method !== 'HEAD') throw methodNotAllowed('GET, HEAD');
     const cookies = [];
     ensureCsrfCookie(req, cookies);
 
-    if (pathname === '/work') {
+    if (rootMode && (pathname === '/work' || pathname.startsWith('/work/'))) {
+      const target = pathname.slice('/work'.length) || '/';
+      const headers = {
+        ...securityHeaders(),
+        Location: target,
+        'Cache-Control': 'no-cache',
+        'Content-Length': 0,
+      };
+      if (cookies.length) headers['Set-Cookie'] = cookies;
+      res.writeHead(308, headers);
+      res.end();
+      return 308;
+    }
+
+    if (!rootMode && pathname === '/work') {
       const headers = {
         ...securityHeaders(),
         Location: '/work/',
@@ -452,7 +757,9 @@ export function createWebApi({
       return 308;
     }
 
-    const rawRest = pathname.slice(WEB_STATIC_PREFIX.length + 1);
+    const rawRest = rootMode
+      ? (pathname === '/' ? '' : pathname.slice(1))
+      : pathname.slice(WEB_STATIC_PREFIX.length + 1);
     let decoded;
     try {
       decoded = decodeURIComponent(rawRest);
@@ -521,7 +828,7 @@ export function createWebApi({
     return 200;
   }
 
-  async function dispatch(req, res, { pathname, method, isApi }) {
+  async function dispatch(req, res, { pathname, method, isApi, rootMode = false }) {
     const started = time();
     let status = 500;
     const safeCookies = () => {
@@ -534,7 +841,7 @@ export function createWebApi({
     try {
       if (closed) throw new CloudError('Веб-API остановлен', 'WEB_API_CLOSED', 503);
       if (isApi) status = await handleApi(req, res, pathname, method);
-      else status = await handleStatic(req, res, pathname, method);
+      else status = await handleStatic(req, res, pathname, method, rootMode);
     } catch (err) {
       if (res.headersSent || res.writableEnded) {
         status = res.statusCode || status;
@@ -569,9 +876,13 @@ export function createWebApi({
       }
     }
     const isApi = pathname === WEB_API_PREFIX || pathname.startsWith(`${WEB_API_PREFIX}/`);
-    const isStatic = pathname === WEB_STATIC_PREFIX || pathname.startsWith(`${WEB_STATIC_PREFIX}/`);
+    const forwardedHost = headerValue(req.headers && req.headers['x-forwarded-host']).split(',')[0].trim().toLowerCase();
+    const directHost = headerValue(req.headers && req.headers.host).trim().toLowerCase();
+    const host = (forwardedHost || directHost).replace(/:\d+$/, '');
+    const rootMode = Array.isArray(rootHosts) && rootHosts.some((item) => String(item).toLowerCase() === host);
+    const isStatic = rootMode || pathname === WEB_STATIC_PREFIX || pathname.startsWith(`${WEB_STATIC_PREFIX}/`);
     if (!isApi && !isStatic) return false;
-    void dispatch(req, res, { pathname, method, isApi });
+    void dispatch(req, res, { pathname, method, isApi, rootMode });
     return true;
   }
 
