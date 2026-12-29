@@ -1499,7 +1499,7 @@ html.has-cursor .cursor-ring.is-down { width: 24px; height: 24px; }
 .platforms { padding: 140px 0 128px; }
 .platform-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
 .platform-card {
