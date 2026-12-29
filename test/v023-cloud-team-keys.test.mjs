@@ -64,6 +64,7 @@ test('cloud-gateway-agent: получает веб-командные ключи
       token: 'cloud_session_test',
       serverUrl: 'https://api.byokdock.ru',
       account: { id: 'acc_test', nick: 'test' },
+      gatewayKeyIds: ['hub'],
     }));
     const requests = [];
     const agent = new CloudGatewayAgent({

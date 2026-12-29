@@ -122,20 +122,22 @@ function collectAllGatewayKeyVerifiers(home) {
   const out = [];
   if (!home || typeof home !== 'string') return out;
   const seen = new Set();
-  const push = (keyId, kind, label, teamId, hash) => {
+  const push = (keyId, kind, label, teamId, hash, trusted = false) => {
     if (typeof keyId !== 'string' || !keyId) return;
     const cleanHash = normalizeVerifierHash(hash);
     if (!cleanHash) return;
     const dedupe = `${kind}:${keyId}`;
     if (seen.has(dedupe)) return;
     seen.add(dedupe);
-    out.push({
+    const item = {
       keyId,
       kind,
       label: safeLabel(label),
       teamId: typeof teamId === 'string' && teamId ? teamId : null,
       hash: cleanHash,
-    });
+    };
+    if (trusted) item.trusted = true;
+    out.push(item);
   };
 
   // Ключ хаба из config.json — читаем напрямую, чтобы битый файл не ронял сбор.
@@ -192,7 +194,7 @@ function collectAllGatewayKeyVerifiers(home) {
         keyHash: record.keyHash,
         keySalt: record.keySalt,
         keyKdf: record.keyKdf,
-      });
+      }, true);
     }
   } catch {
     // повреждён cloud-team-keys.json — пропускаем
@@ -221,7 +223,7 @@ export function collectGatewayKeyVerifiers({ home, teamStore = null, now = () =>
   if (resolved === null) return collectAllGatewayKeyVerifiers(home);
   const allowed = new Set(resolved);
   if (allowed.size === 0) return [];
-  return collectAllGatewayKeyVerifiers(home).filter((item) => allowed.has(item.keyId));
+  return collectAllGatewayKeyVerifiers(home).filter((item) => allowed.has(item.keyId) || item.trusted === true);
 }
 
 /** Привести адрес облака к origin (http/https/ws/wss), без пути и слэша. */
