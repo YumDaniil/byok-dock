@@ -1,0 +1,584 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CloudError, SESSION_TTL_MS } from './validate.mjs';
+
+/**
+ * Веб-API рабочей веб-версии BYOK Dock (v0.23.0, work.byokdock.ru).
+ *
+ * Обслуживает:
+ *   - /work-api/*  — аккаунт, команды, cookie-сессии и CSRF (double-submit);
+ *   - /work, /work/* — статику веб-сборки с SPA-fallback, CSP и защитой от
+ *     path traversal.
+ *
+ * Токен VPS-сессии живёт только в HttpOnly/Secure/SameSite=Lax cookie
+ * `byok_web_session`; в JSON он не возвращается. Для изменяющих запросов
+ * требуется заголовок X-CSRF-Token, совпадающий с читаемой cookie
+ * `byok_web_csrf`, и (если задан) Origin, совпадающий с хостом запроса.
+ *
+ * В лог пишутся только метод, путь, статус и длительность — без тел,
+ * паролей, токенов, cookie и заголовка Authorization.
+ */
+
+export const WEB_API_PREFIX = '/work-api';
+export const WEB_STATIC_PREFIX = '/work';
+export const WEB_SESSION_COOKIE = 'byok_web_session';
+export const WEB_CSRF_COOKIE = 'byok_web_csrf';
+export const WEB_CSRF_HEADER = 'x-csrf-token';
+export const WEB_COOKIE_MAX_AGE = Math.floor(SESSION_TTL_MS / 1000);
+export const WEB_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+export const WEB_MAX_BODY_BYTES = 64 * 1024;
+export const WEB_AUTH_RATE_LIMIT = 10;
+export const WEB_AUTH_RATE_WINDOW_MS = 60_000;
+
+const CONTENT_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.wasm': 'application/wasm',
+  '.pdf': 'application/pdf',
+};
+
+function headerValue(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    const first = value.find((item) => typeof item === 'string');
+    return typeof first === 'string' ? first : '';
+  }
+  return '';
+}
+
+function parseCookies(header) {
+  const out = Object.create(null);
+  if (typeof header !== 'string' || !header) return out;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (!name) continue;
+    let value = part.slice(eq + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) value = value.slice(1, -1);
+    try { value = decodeURIComponent(value); } catch { /* keep raw */ }
+    if (!(name in out)) out[name] = value;
+  }
+  return out;
+}
+
+function cookieString(name, value, { httpOnly = false, maxAge = WEB_COOKIE_MAX_AGE, expires = null } = {}) {
+  const parts = [`${name}=${value}`, 'Path=/', `Max-Age=${maxAge}`];
+  if (expires) parts.push(`Expires=${expires}`);
+  parts.push('SameSite=Lax', 'Secure');
+  if (httpOnly) parts.push('HttpOnly');
+  return parts.join('; ');
+}
+
+function clearCookieString(name, { httpOnly = true } = {}) {
+  return cookieString(name, '', { httpOnly, maxAge: 0, expires: 'Thu, 01 Jan 1970 00:00:00 GMT' });
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const left = Buffer.from(a, 'utf8');
+  const right = Buffer.from(b, 'utf8');
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+function rateLimitKeyOf(req) {
+  const forwarded = headerValue(req.headers && req.headers['x-forwarded-for']);
+  if (forwarded.trim()) {
+    const first = forwarded.split(',')[0].trim();
+    if (first) return first.slice(0, 64);
+  }
+  const remote = req.socket && typeof req.socket.remoteAddress === 'string' ? req.socket.remoteAddress : '';
+  return (remote || 'local').slice(0, 64);
+}
+
+function makeRateLimiter(now, max, windowMs) {
+  const buckets = new Map();
+  const check = (key) => {
+    const at = now();
+    const entry = buckets.get(key);
+    if (!entry || at - entry.start >= windowMs) {
+      buckets.set(key, { start: at, count: 1 });
+      return;
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      throw new CloudError('Слишком много запросов. Повторите позже.', 'RATE_LIMITED', 429);
+    }
+    if (buckets.size > 5000) {
+      for (const [name, value] of buckets) {
+        if (at - value.start > windowMs * 2) buckets.delete(name);
+      }
+    }
+  };
+  check.reset = () => buckets.clear();
+  return check;
+}
+
+function readJsonObject(req, limit = WEB_MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let finished = false;
+    const fail = (err) => {
+      if (finished) return;
+      finished = true;
+      reject(err);
+    };
+    req.on('data', (chunk) => {
+      if (finished) return;
+      size += chunk.length;
+      if (size > limit) {
+        fail(new CloudError('Слишком большой запрос', 'BODY_TOO_LARGE', 413));
+        try { req.resume(); } catch { /* ignore */ }
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (finished) return;
+      finished = true;
+      if (!chunks.length) {
+        resolve({});
+        return;
+      }
+      let value;
+      try {
+        value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        reject(new CloudError('Некорректный JSON', 'BAD_JSON', 400));
+        return;
+      }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        reject(new CloudError('Тело запроса должно быть JSON-объектом', 'BAD_JSON', 400));
+        return;
+      }
+      resolve(value);
+    });
+    req.on('error', () => fail(new CloudError('Ошибка чтения запроса', 'BAD_REQUEST', 400)));
+  });
+}
+
+function webAccount(account) {
+  return {
+    id: account.id,
+    nick: account.nick,
+    createdAt: account.createdAt,
+  };
+}
+
+function methodNotAllowed(allowed) {
+  const err = new CloudError('Метод не поддерживается', 'METHOD_NOT_ALLOWED', 405);
+  err.allow = allowed;
+  return err;
+}
+
+function securityHeaders() {
+  return {
+    'Content-Security-Policy': WEB_CSP,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    // work.byokdock.ru всегда за HTTPS-прокси Caddy; локальные тесты тоже
+    // переживают этот заголовок.
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  };
+}
+
+function sendJson(res, status, payload, { cookies = [], headers = {} } = {}) {
+  const body = Buffer.from(JSON.stringify(payload));
+  const out = {
+    ...securityHeaders(),
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    ...headers,
+  };
+  if (cookies && cookies.length) out['Set-Cookie'] = cookies;
+  res.writeHead(status, out);
+  res.end(body);
+  return status;
+}
+
+function sendError(res, status, message, code, options = {}) {
+  return sendJson(res, status, { ok: false, error: { message, code } }, options);
+}
+
+export function createWebApi({
+  store,
+  now = () => Date.now(),
+  log = null,
+  webDir = null,
+  authLimit = WEB_AUTH_RATE_LIMIT,
+  authWindowMs = WEB_AUTH_RATE_WINDOW_MS,
+} = {}) {
+  if (!store) throw new Error('Не задано хранилище облачных аккаунтов');
+  if (!webDir) webDir = path.join(process.cwd(), 'web');
+
+  const time = typeof now === 'function' ? () => {
+    const value = now();
+    return Number.isFinite(value) ? value : Date.now();
+  } : () => Date.now();
+  const rootDir = path.resolve(webDir);
+  const authLimiter = makeRateLimiter(time, authLimit, authWindowMs);
+  let closed = false;
+
+  function csrfTokenFromRequest(req) {
+    const cookies = parseCookies(req.headers && req.headers.cookie);
+    const token = cookies[WEB_CSRF_COOKIE];
+    return typeof token === 'string' && token ? token : null;
+  }
+
+  function ensureCsrfCookie(req, cookies) {
+    let token = csrfTokenFromRequest(req);
+    if (!token) {
+      token = crypto.randomBytes(32).toString('hex');
+      cookies.push(cookieString(WEB_CSRF_COOKIE, token, { httpOnly: false }));
+    }
+    return token;
+  }
+
+  function checkOrigin(req) {
+    const origin = headerValue(req.headers && req.headers.origin);
+    if (!origin) return;
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new CloudError('Запрос с недопустимого источника', 'ORIGIN_MISMATCH', 403);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new CloudError('Запрос с недопустимого источника', 'ORIGIN_MISMATCH', 403);
+    }
+    const allowed = new Set();
+    const host = headerValue(req.headers && req.headers.host).trim().toLowerCase();
+    if (host) allowed.add(host);
+    const forwardedHost = headerValue(req.headers && req.headers['x-forwarded-host']);
+    if (forwardedHost) {
+      for (const part of forwardedHost.split(',')) {
+        const item = part.trim().toLowerCase();
+        if (item) allowed.add(item);
+      }
+    }
+    if (!allowed.has(parsed.host.toLowerCase())) {
+      throw new CloudError('Origin не совпадает с хостом запроса', 'ORIGIN_MISMATCH', 403);
+    }
+  }
+
+  function verifyCsrf(req) {
+    const cookieToken = csrfTokenFromRequest(req);
+    const headerToken = headerValue(req.headers && req.headers[WEB_CSRF_HEADER]);
+    if (!cookieToken || !headerToken || !safeEqual(cookieToken, headerToken)) {
+      throw new CloudError('Неверный или отсутствующий CSRF-токен', 'CSRF_INVALID', 403);
+    }
+  }
+
+  function sessionTokenFromRequest(req) {
+    const cookies = parseCookies(req.headers && req.headers.cookie);
+    const token = cookies[WEB_SESSION_COOKIE];
+    return typeof token === 'string' && token ? token : null;
+  }
+
+  function requireAuth(req) {
+    const token = sessionTokenFromRequest(req);
+    if (!token) throw new CloudError('Требуется вход в облачный аккаунт', 'AUTH_REQUIRED', 401);
+    const auth = store.auth(token);
+    return { token, auth };
+  }
+
+  async function handleApi(req, res, pathname, method) {
+    const unsafe = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    const cookies = [];
+
+    if (unsafe) {
+      checkOrigin(req);
+      if (pathname === '/work-api/auth/register' || pathname === '/work-api/auth/login') {
+        if (method === 'POST') authLimiter(rateLimitKeyOf(req));
+      }
+      verifyCsrf(req);
+    } else {
+      // Любой безопасный GET/HEAD выдаёт читаемую CSRF-cookie, чтобы клиент
+      // мог начать сессию (страница /work/, GET /work-api/csrf, /me и т.д.).
+      ensureCsrfCookie(req, cookies);
+    }
+
+    if (pathname === '/work-api/csrf') {
+      if (method !== 'GET' && method !== 'HEAD') throw methodNotAllowed('GET, HEAD');
+      return sendJson(res, 200, { ok: true }, { cookies });
+    }
+
+    if (pathname === '/work-api/auth/register') {
+      if (method !== 'POST') throw methodNotAllowed('POST');
+      const body = await readJsonObject(req);
+      if (body.password !== body.passwordConfirm) {
+        throw new CloudError('Пароли не совпадают', 'PASSWORD_MISMATCH', 400);
+      }
+      const result = store.register({ nick: body.nick, password: body.password });
+      const token = result && result.session ? result.session.token : null;
+      if (typeof token !== 'string' || !token) {
+        throw new CloudError('Не удалось создать сессию', 'SESSION_FAILED', 500);
+      }
+      const csrf = csrfTokenFromRequest(req) || crypto.randomBytes(32).toString('hex');
+      cookies.push(cookieString(WEB_SESSION_COOKIE, token, { httpOnly: true }));
+      cookies.push(cookieString(WEB_CSRF_COOKIE, csrf, { httpOnly: false }));
+      return sendJson(res, 201, { ok: true, account: webAccount(result.account) }, { cookies });
+    }
+
+    if (pathname === '/work-api/auth/login') {
+      if (method !== 'POST') throw methodNotAllowed('POST');
+      const body = await readJsonObject(req);
+      const result = store.login({ nick: body.nick, password: body.password });
+      const token = result && result.session ? result.session.token : null;
+      if (typeof token !== 'string' || !token) {
+        throw new CloudError('Не удалось создать сессию', 'SESSION_FAILED', 500);
+      }
+      const csrf = csrfTokenFromRequest(req) || crypto.randomBytes(32).toString('hex');
+      cookies.push(cookieString(WEB_SESSION_COOKIE, token, { httpOnly: true }));
+      cookies.push(cookieString(WEB_CSRF_COOKIE, csrf, { httpOnly: false }));
+      return sendJson(res, 200, { ok: true, account: webAccount(result.account) }, { cookies });
+    }
+
+    if (pathname === '/work-api/auth/logout') {
+      if (method !== 'POST') throw methodNotAllowed('POST');
+      const token = sessionTokenFromRequest(req);
+      if (token) {
+        try {
+          store.logout(token);
+        } catch (err) {
+          // Выход идемпотентен: просроченная/отозванная сессия не мешает
+          // очистить cookie.
+          if (!(err instanceof CloudError) || err.status !== 401) throw err;
+        }
+      }
+      cookies.push(clearCookieString(WEB_SESSION_COOKIE, { httpOnly: true }));
+      const csrf = csrfTokenFromRequest(req);
+      if (csrf) cookies.push(cookieString(WEB_CSRF_COOKIE, csrf, { httpOnly: false }));
+      return sendJson(res, 200, { ok: true }, { cookies });
+    }
+
+    if (pathname === '/work-api/me') {
+      if (method !== 'GET') throw methodNotAllowed('GET');
+      const { auth } = requireAuth(req);
+      const teams = store.listTeams(auth.account.id).teams;
+      return sendJson(res, 200, { ok: true, account: webAccount(auth.account), teams }, { cookies });
+    }
+
+    if (pathname === '/work-api/teams') {
+      if (method === 'GET') {
+        const { auth } = requireAuth(req);
+        const teams = store.listTeams(auth.account.id).teams;
+        return sendJson(res, 200, { ok: true, teams }, { cookies });
+      }
+      if (method === 'POST') {
+        const { auth } = requireAuth(req);
+        const body = await readJsonObject(req);
+        const result = store.createTeam(auth.account.id, { name: body.name });
+        return sendJson(res, 201, { ok: true, team: result.team }, { cookies });
+      }
+      throw methodNotAllowed('GET, POST');
+    }
+
+    if (pathname === '/work-api/teams/invite') {
+      if (method !== 'POST') throw methodNotAllowed('POST');
+      const { auth } = requireAuth(req);
+      const body = await readJsonObject(req);
+      const invite = store.createInvite(auth.account.id, body.teamId);
+      return sendJson(res, 200, {
+        ok: true,
+        code: invite.code,
+        teamId: invite.teamId,
+        expiresAt: invite.expiresAt,
+      }, { cookies });
+    }
+
+    if (pathname === '/work-api/teams/join') {
+      if (method !== 'POST') throw methodNotAllowed('POST');
+      const { auth } = requireAuth(req);
+      const body = await readJsonObject(req);
+      const result = store.joinTeam(auth.account.id, { code: body.code });
+      return sendJson(res, 200, { ok: true, team: result.team }, { cookies });
+    }
+
+    if (pathname === '/work-api/teams/leave') {
+      if (method !== 'POST') throw methodNotAllowed('POST');
+      const { auth } = requireAuth(req);
+      const body = await readJsonObject(req);
+      store.leaveTeam(auth.account.id, body.teamId);
+      return sendJson(res, 200, { ok: true }, { cookies });
+    }
+
+    throw new CloudError('Маршрут не найден', 'NOT_FOUND', 404);
+  }
+
+  function notFoundStatic(res) {
+    return sendError(res, 404, 'Файл не найден', 'NOT_FOUND');
+  }
+
+  async function handleStatic(req, res, pathname, method) {
+    if (method !== 'GET' && method !== 'HEAD') throw methodNotAllowed('GET, HEAD');
+    const cookies = [];
+    ensureCsrfCookie(req, cookies);
+
+    if (pathname === '/work') {
+      const headers = {
+        ...securityHeaders(),
+        Location: '/work/',
+        'Cache-Control': 'no-cache',
+        'Content-Length': 0,
+      };
+      if (cookies.length) headers['Set-Cookie'] = cookies;
+      res.writeHead(308, headers);
+      res.end();
+      return 308;
+    }
+
+    const rawRest = pathname.slice(WEB_STATIC_PREFIX.length + 1);
+    let decoded;
+    try {
+      decoded = decodeURIComponent(rawRest);
+    } catch {
+      throw new CloudError('Некорректный путь', 'BAD_PATH', 400);
+    }
+    if (decoded.includes('\u0000') || decoded.includes('\\') || decoded.startsWith('/')) {
+      throw new CloudError('Недопустимый путь', 'BAD_PATH', 400);
+    }
+    const segments = decoded.split('/');
+    if (segments.some((segment) => segment === '..' || segment === '.')) {
+      throw new CloudError('Недопустимый путь', 'BAD_PATH', 400);
+    }
+    const clean = segments.filter(Boolean).join('/');
+    const hasExtension = path.extname(clean) !== '';
+    const rel = clean && hasExtension ? clean : 'index.html';
+
+    let rootReal;
+    try {
+      rootReal = await fs.promises.realpath(rootDir);
+      const rootStat = await fs.promises.stat(rootReal);
+      if (!rootStat.isDirectory()) return notFoundStatic(res);
+    } catch {
+      return notFoundStatic(res);
+    }
+
+    const candidate = path.resolve(rootDir, rel);
+    if (candidate !== rootDir && !candidate.startsWith(rootDir + path.sep)) {
+      throw new CloudError('Недопустимый путь', 'BAD_PATH', 400);
+    }
+
+    let real;
+    let stat;
+    try {
+      real = await fs.promises.realpath(candidate);
+      if (!real.startsWith(rootReal + path.sep)) {
+        // Симлинк, ведущий за пределы webDir, не отдаём.
+        return notFoundStatic(res);
+      }
+      stat = await fs.promises.stat(real);
+      if (!stat.isFile()) return notFoundStatic(res);
+    } catch {
+      return notFoundStatic(res);
+    }
+
+    let data;
+    try {
+      data = await fs.promises.readFile(real);
+    } catch {
+      return notFoundStatic(res);
+    }
+
+    const ext = path.extname(rel).toLowerCase();
+    const isHtml = ext === '.html' || ext === '.htm';
+    const headers = {
+      ...securityHeaders(),
+      'Content-Type': CONTENT_TYPES[ext] || 'application/octet-stream',
+      'Content-Length': data.length,
+      'Cache-Control': isHtml ? 'no-cache' : 'public, max-age=300',
+    };
+    if (isHtml) headers['X-Frame-Options'] = 'DENY';
+    if (cookies.length) headers['Set-Cookie'] = cookies;
+    res.writeHead(200, headers);
+    if (method === 'HEAD') res.end();
+    else res.end(data);
+    return 200;
+  }
+
+  async function dispatch(req, res, { pathname, method, isApi }) {
+    const started = time();
+    let status = 500;
+    const safeCookies = () => {
+      const list = [];
+      if (isApi && method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') {
+        ensureCsrfCookie(req, list);
+      }
+      return list;
+    };
+    try {
+      if (closed) throw new CloudError('Веб-API остановлен', 'WEB_API_CLOSED', 503);
+      if (isApi) status = await handleApi(req, res, pathname, method);
+      else status = await handleStatic(req, res, pathname, method);
+    } catch (err) {
+      if (res.headersSent || res.writableEnded) {
+        status = res.statusCode || status;
+      } else if (err instanceof CloudError) {
+        status = err.status || 400;
+        const headers = {};
+        if (err.allow) headers.Allow = err.allow;
+        sendError(res, status, err.message, err.code, { headers, cookies: safeCookies() });
+      } else {
+        status = 500;
+        sendError(res, 500, 'Внутренняя ошибка сервера', 'INTERNAL', { cookies: safeCookies() });
+      }
+    } finally {
+      if (typeof log === 'function') {
+        try {
+          log({ method, path: pathname, status, ms: time() - started });
+        } catch { /* ignore */ }
+      }
+    }
+  }
+
+  function handleHttp(req, res, info = {}) {
+    let pathname = info && typeof info.pathname === 'string' ? info.pathname : null;
+    let method = info && typeof info.method === 'string' ? info.method.toUpperCase() : null;
+    if (!pathname || !method) {
+      try {
+        const parsed = new URL(req.url || '/', 'http://localhost');
+        if (!pathname) pathname = parsed.pathname;
+        if (!method) method = (req.method || 'GET').toUpperCase();
+      } catch {
+        return false;
+      }
+    }
+    const isApi = pathname === WEB_API_PREFIX || pathname.startsWith(`${WEB_API_PREFIX}/`);
+    const isStatic = pathname === WEB_STATIC_PREFIX || pathname.startsWith(`${WEB_STATIC_PREFIX}/`);
+    if (!isApi && !isStatic) return false;
+    void dispatch(req, res, { pathname, method, isApi });
+    return true;
+  }
+
+  function close() {
+    closed = true;
+    authLimiter.reset();
+  }
+
+  return { handleHttp, close };
+}

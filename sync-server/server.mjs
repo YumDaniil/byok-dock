@@ -5,10 +5,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CloudStore } from './store.mjs';
 import { CloudError } from './validate.mjs';
 import { createCloudGateway } from './gateway.mjs';
+import { createWebApi } from './web-api.mjs';
 
 /** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.22.0). */
 
 export const CLOUD_SERVER_VERSION = '0.22.0';
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_AUTH_BODY = 64 * 1024;
 
 function sendJson(res, status, payload) {
@@ -88,9 +90,10 @@ function makeRateLimiter() {
   };
 }
 
-export function createCloudServer({ dataDir, now = () => Date.now(), log = null } = {}) {
+export function createCloudServer({ dataDir, now = () => Date.now(), log = null, webDir = null } = {}) {
   const store = new CloudStore({ dataDir, now });
   const gateway = createCloudGateway({ store, now, log });
+  const webApi = createWebApi({ store, now, log, webDir: webDir || path.join(root, 'web') });
   const rateLimit = makeRateLimiter();
 
   const server = http.createServer(async (req, res) => {
@@ -102,6 +105,12 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null 
     const reply = (code, payload) => { status = code; sendJson(res, code, payload); };
 
     try {
+      // Веб-версия v0.23.0: /work-api/* и статика /work/* (cookie-сессия + CSRF,
+      // без hub-key и Bearer). Обрабатывается до общей авторизации и rate-limit.
+      if (webApi.handleHttp(req, res, { pathname, method, url: req.url })) {
+        status = res.statusCode;
+        return;
+      }
       // Облачный шлюз v0.22.0: /v1/models и /v1/chat/completions (Bearer byokdock_...).
       // Обрабатывается до общей авторизации аккаунта и rate-limit синхронизации.
       if (gateway.handleHttp(req, res, { pathname, method, url: req.url })) {
@@ -283,6 +292,7 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null 
   });
   server.store = store;
   server.gateway = gateway;
+  server.webApi = webApi;
   server.on('upgrade', (req, socket, head) => {
     let handled = false;
     try {
@@ -295,15 +305,16 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null 
     }
   });
   server.on('close', () => {
+    try { webApi.close(); } catch { /* ignore */ }
     try { gateway.close(); } catch { /* ignore */ }
     try { store.close(); } catch { /* ignore */ }
   });
   return server;
 }
 
-export async function startCloudServer({ host = '127.0.0.1', port = 8791, dataDir, now, log } = {}) {
+export async function startCloudServer({ host = '127.0.0.1', port = 8791, dataDir, now, log, webDir } = {}) {
   if (!dataDir) throw new Error('Не задан каталог данных');
-  const server = createCloudServer({ dataDir, now, log });
+  const server = createCloudServer({ dataDir, now, log, webDir });
   await new Promise((resolve, reject) => {
     const onError = (err) => reject(err);
     server.once('error', onError);

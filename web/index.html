@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07090a">
+  <meta name="description" content="Рабочая веб-версия BYOK Dock: облачный аккаунт, команды и управление доступом.">
+  <title>BYOK Dock - рабочая веб-версия</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" id="skip-link" href="#main">Перейти к содержимому</a>
+  <noscript>
+    <p class="noscript">Для работы рабочей веб-версии включите JavaScript в браузере.</p>
+  </noscript>
+
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="brand-mark-symbol" viewBox="0 0 64 64">
+      <rect width="64" height="64" rx="16" fill="currentColor"></rect>
+      <path d="M19 39V28M32 39V18M45 39V30" fill="none" stroke="#0b0e08" stroke-width="4.4" stroke-linecap="round"></path>
+      <circle cx="32" cy="46" r="3.6" fill="#0b0e08"></circle>
+    </symbol>
+    <symbol id="icon-home" viewBox="0 0 24 24">
+      <path d="M4 11.2 12 4l8 7.2"></path>
+      <path d="M6.4 10.2V20h11.2v-9.8"></path>
+      <path d="M10 20v-5.2h4V20"></path>
+    </symbol>
+    <symbol id="icon-teams" viewBox="0 0 24 24">
+      <circle cx="9" cy="8" r="3.2"></circle>
+      <path d="M3.2 19.2c.6-3.1 2.8-4.8 5.8-4.8s5.2 1.7 5.8 4.8"></path>
+      <circle cx="17.2" cy="9" r="2.4"></circle>
+      <path d="M16 14.8c2.2.3 3.7 1.6 4.4 3.9"></path>
+    </symbol>
+    <symbol id="icon-key" viewBox="0 0 24 24">
+      <circle cx="8" cy="15.5" r="3.6"></circle>
+      <path d="m10.7 12.8 8.8-8.8"></path>
+      <path d="m16.2 7.3 2.4 2.4"></path>
+      <path d="m13.2 10.3 2 2"></path>
+    </symbol>
+    <symbol id="icon-chart" viewBox="0 0 24 24">
+      <path d="M4 20V5"></path>
+      <path d="M4 20h16"></path>
+      <path d="M8 16v-4"></path>
+      <path d="M12 16V8"></path>
+      <path d="M16 16v-5"></path>
+      <path d="M20 16V6"></path>
+    </symbol>
+    <symbol id="icon-cloud" viewBox="0 0 24 24">
+      <path d="M7.6 18.2h9.6a3.6 3.6 0 0 0 .5-7.2 5.4 5.4 0 0 0-10.4-1.2 4.4 4.4 0 0 0 .3 8.4Z"></path>
+    </symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24">
+      <path d="M4 7h8"></path>
+      <path d="M16 7h4"></path>
+      <circle cx="14" cy="7" r="2"></circle>
+      <path d="M4 17h4"></path>
+      <path d="M12 17h8"></path>
+      <circle cx="10" cy="17" r="2"></circle>
+    </symbol>
+  </svg>
+
+  <section class="loading-view" id="view-loading" aria-labelledby="loading-text">
+    <div class="loading-card">
+      <svg class="brand-mark brand-mark--lg" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <use href="#brand-mark-symbol"></use>
+      </svg>
+      <div class="spinner" id="loading-spinner" aria-hidden="true"></div>
+      <p class="loading-text" id="loading-text" role="status">Проверяем сессию...</p>
+      <p class="form-error" id="loading-error" role="alert" hidden></p>
+      <button type="button" class="btn btn-primary" id="loading-retry" hidden>Повторить</button>
+    </div>
+  </section>
+
+  <main class="auth-view" id="view-auth" hidden>
+    <div class="auth-shell">
+      <section class="auth-hero" aria-labelledby="auth-hero-title">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+            <use href="#brand-mark-symbol"></use>
+          </svg>
+          <span class="brand-name">BYOK Dock</span>
+        </div>
+        <div class="auth-hero__copy">
+          <p class="eyebrow">Рабочая веб-версия</p>
+          <h1 class="auth-hero__title" id="auth-hero-title">Команды и доступ в браузере</h1>
+          <p class="auth-hero__lead">Войдите в облачный аккаунт, чтобы управлять командами и приглашениями.</p>
+        </div>
+        <ul class="auth-points">
+          <li>Команды и приглашения по коду</li>
+          <li>Управление командными ключами</li>
+          <li>Запросы выполняет онлайн-устройство</li>
+        </ul>
+        <p class="auth-hero__foot">work.byokdock.ru</p>
+      </section>
+
+      <section class="auth-panel" aria-label="Вход и регистрация">
+        <p class="status-note" id="auth-status" role="status" hidden></p>
+
+        <div class="tabs" id="auth-tabs" role="tablist" aria-label="Вход и регистрация">
+          <button type="button" class="tab" id="login-tab" role="tab" aria-selected="true" aria-controls="login-panel" tabindex="0">Вход</button>
+          <button type="button" class="tab" id="register-tab" role="tab" aria-selected="false" aria-controls="register-panel" tabindex="-1">Регистрация</button>
+        </div>
+
+        <div class="auth-panel__body" id="login-panel" role="tabpanel" aria-labelledby="login-tab">
+          <h2 class="auth-title" id="login-title">Вход в аккаунт</h2>
+          <p class="auth-sub">Введите ник и пароль облачного аккаунта BYOK Dock.</p>
+          <form class="auth-form" id="login-form" novalidate>
+            <div class="field">
+              <label for="login-nick">Ник</label>
+              <input class="input" id="login-nick" name="nick" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required aria-describedby="login-error">
+            </div>
+            <div class="field">
+              <label for="login-password">Пароль</label>
+              <input class="input" id="login-password" name="password" type="password" autocomplete="current-password" required aria-describedby="login-error">
+            </div>
+            <p class="form-error" id="login-error" role="alert" hidden></p>
+            <button type="submit" class="btn btn-primary btn-full" id="login-submit">Войти</button>
+          </form>
+        </div>
+
+        <div class="auth-panel__body" id="register-panel" role="tabpanel" aria-labelledby="register-tab" hidden>
+          <h2 class="auth-title" id="register-title">Регистрация</h2>
+          <p class="auth-sub">Создайте облачный аккаунт. Ник и пароль понадобятся для входа.</p>
+          <form class="auth-form" id="register-form" novalidate>
+            <div class="field">
+              <label for="register-nick">Ник</label>
+              <input class="input" id="register-nick" name="nick" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required aria-describedby="register-error">
+            </div>
+            <div class="field">
+              <label for="register-password">Пароль</label>
+              <input class="input" id="register-password" name="password" type="password" autocomplete="new-password" required aria-describedby="register-error">
+            </div>
+            <div class="field">
+              <label for="register-password-confirm">Подтверждение пароля</label>
+              <input class="input" id="register-password-confirm" name="passwordConfirm" type="password" autocomplete="new-password" required aria-describedby="register-error">
+            </div>
+            <p class="form-error" id="register-error" role="alert" hidden></p>
+            <button type="submit" class="btn btn-primary btn-full" id="register-submit">Создать аккаунт</button>
+          </form>
+        </div>
+
+        <p class="auth-note">Пароль не сохраняется в браузере после входа. Сессия хранится в HttpOnly cookie.</p>
+      </section>
+    </div>
+  </main>
+
+  <div class="app-shell" id="view-app" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+          <use href="#brand-mark-symbol"></use>
+        </svg>
+        <span class="brand-name">BYOK Dock</span>
+        <span class="brand-tag">work</span>
+      </div>
+      <div class="topbar__account">
+        <span class="avatar" id="header-avatar" aria-hidden="true">B</span>
+        <div class="account-meta">
+          <span class="account-meta__label">Аккаунт</span>
+          <span class="account-nick" id="header-nick">Аккаунт</span>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="logout-button">Выйти</button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <aside class="sidebar" aria-label="Разделы">
+        <nav aria-label="Основное меню">
+          <p class="sidebar__caption">Разделы</p>
+          <ul class="nav-list">
+            <li>
+              <a class="nav-link" href="#/overview" data-section="overview" aria-current="page">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-home"></use></svg>
+                <span>Обзор</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-link" href="#/teams" data-section="teams">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-teams"></use></svg>
+                <span>Команды</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-link" href="#/keys" data-section="keys">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-key"></use></svg>
+                <span>API-ключи</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-link" href="#/analytics" data-section="analytics">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-chart"></use></svg>
+                <span>Аналитика</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-link" href="#/gateway" data-section="gateway">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-cloud"></use></svg>
+                <span>Облачный шлюз</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-link" href="#/settings" data-section="settings">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-settings"></use></svg>
+                <span>Настройки</span>
+              </a>
+            </li>
+          </ul>
+        </nav>
+      </aside>
+
+      <main class="main" id="main" tabindex="-1">
+        <section class="section" id="section-overview" data-section="overview" aria-labelledby="overview-title">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Обзор</p>
+              <h1 class="h1" id="overview-title" tabindex="-1">Здравствуйте</h1>
+              <p class="lead">Это рабочая веб-версия BYOK Dock для команд и общего доступа.</p>
+            </div>
+          </div>
+
+          <div class="overview-grid">
+            <article class="card hint-card">
+              <div class="hint-card__icon" aria-hidden="true">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-cloud"></use></svg>
+              </div>
+              <div>
+                <h2 class="card-title">Как устроена веб-версия</h2>
+                <p class="card-text">Веб-версия управляет командными ключами, приглашениями и доступом. Запросы к провайдерам выполняет онлайн-устройство команды.</p>
+                <p class="card-text">Если ни одно устройство команды не в сети, запросы не выполняются. Личные ключи, локальный vault и мост устройств в веб-версии недоступны.</p>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Ваши команды</h2>
+                  <p class="card-sub" id="overview-teams-count">Пока нет команд</p>
+                </div>
+                <a class="btn btn-quiet btn-sm" href="#/teams">Открыть команды</a>
+              </div>
+              <ul class="team-pills" id="overview-teams" hidden></ul>
+              <div class="empty-state empty-state--compact" id="overview-empty">
+                <p class="empty-state__title">Команд пока нет</p>
+                <p class="empty-state__text">Создайте команду или вступите по коду приглашения в разделе «Команды».</p>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="section" id="section-teams" data-section="teams" aria-labelledby="teams-title" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Команды</p>
+              <h1 class="h1" id="teams-title" tabindex="-1">Команды</h1>
+              <p class="lead">Создавайте команды, приглашайте участников по коду и управляйте составом.</p>
+            </div>
+          </div>
+
+          <p class="status-note teams-message" id="teams-status" role="status" hidden></p>
+          <p class="form-error teams-message" id="teams-error" role="alert" hidden></p>
+
+          <div class="invite-panel" id="invite-panel" hidden>
+            <div class="invite-panel__head">
+              <div>
+                <p class="eyebrow">Приглашение</p>
+                <h2 class="card-title" id="invite-team-name"></h2>
+              </div>
+              <button type="button" class="btn btn-quiet btn-sm" id="invite-close">Закрыть</button>
+            </div>
+            <p class="card-text">Передайте код участнику команды. Код действует ограниченное время.</p>
+            <div class="invite-code-row">
+              <code class="invite-code" id="invite-code" tabindex="0" aria-label="Код приглашения"></code>
+              <button type="button" class="btn btn-primary" id="invite-copy">Скопировать</button>
+            </div>
+            <p class="invite-expiry" id="invite-expiry" hidden></p>
+          </div>
+
+          <div class="teams-forms">
+            <form class="card form-card" id="create-team-form" novalidate>
+              <div>
+                <h2 class="card-title">Новая команда</h2>
+                <p class="card-sub">Название увидят участники команды.</p>
+              </div>
+              <div class="field">
+                <label for="create-team-name">Название команды</label>
+                <input class="input" id="create-team-name" name="name" type="text" autocomplete="off" required aria-describedby="create-team-error">
+              </div>
+              <p class="form-error" id="create-team-error" role="alert" hidden></p>
+              <button type="submit" class="btn btn-primary btn-full" id="create-team-submit">Создать команду</button>
+            </form>
+
+            <form class="card form-card" id="join-team-form" novalidate>
+              <div>
+                <h2 class="card-title">Вступить по коду</h2>
+                <p class="card-sub">Введите код приглашения, который вам передали.</p>
+              </div>
+              <div class="field">
+                <label for="join-team-code">Код приглашения</label>
+                <input class="input input-mono" id="join-team-code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required aria-describedby="join-team-error">
+              </div>
+              <p class="form-error" id="join-team-error" role="alert" hidden></p>
+              <button type="submit" class="btn btn-primary btn-full" id="join-team-submit">Вступить</button>
+            </form>
+          </div>
+
+          <article class="card teams-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Мои команды</h2>
+                <p class="card-sub" id="teams-count">Пока нет команд</p>
+              </div>
+              <button type="button" class="btn btn-quiet btn-sm" id="teams-refresh">Обновить</button>
+            </div>
+            <div class="inline-error" id="teams-list-error-box" hidden>
+              <p class="form-error" id="teams-list-error" role="alert"></p>
+              <button type="button" class="btn btn-quiet btn-sm" id="teams-retry">Повторить</button>
+            </div>
+            <p class="muted-line" id="teams-list-loading" hidden>Загружаем команды...</p>
+            <ul class="team-list" id="teams-list" hidden></ul>
+            <div class="empty-state" id="teams-empty">
+              <p class="empty-state__title">Пока нет команд</p>
+              <p class="empty-state__text">Создайте первую команду в форме выше или вступите по коду приглашения.</p>
+            </div>
+          </article>
+        </section>
+
+        <section class="section" id="section-keys" data-section="keys" aria-labelledby="keys-title" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">API-ключи</p>
+              <h1 class="h1" id="keys-title">API-ключи</h1>
+              <p class="lead">Командные ключи и доступ к провайдерам.</p>
+            </div>
+          </div>
+          <article class="card stub-card">
+            <div class="stub-card__top">
+              <span class="badge">Раздел в разработке</span>
+              <span class="stub-card__icon" aria-hidden="true">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-key"></use></svg>
+              </span>
+            </div>
+            <h2 class="card-title">Ключи команды</h2>
+            <p class="card-text">Здесь появится управление обще-командными ключами и ключами провайдеров: создание, отзыв и права доступа.</p>
+            <p class="card-text">Сырые значения ключей в веб-версии не показываются. Личные и лично-командные ключи в веб-версии недоступны.</p>
+          </article>
+        </section>
+
+        <section class="section" id="section-analytics" data-section="analytics" aria-labelledby="analytics-title" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Аналитика</p>
+              <h1 class="h1" id="analytics-title">Аналитика</h1>
+              <p class="lead">Запросы, расходы и лимиты команд.</p>
+            </div>
+          </div>
+          <article class="card stub-card">
+            <div class="stub-card__top">
+              <span class="badge">Раздел в разработке</span>
+              <span class="stub-card__icon" aria-hidden="true">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-chart"></use></svg>
+              </span>
+            </div>
+            <h2 class="card-title">Статистика команд</h2>
+            <p class="card-text">Здесь появятся запросы, расходы и лимиты по командам. Данные будут приходить из облачного API, когда раздел подключат.</p>
+            <p class="card-text">Пока веб-версия не показывает аналитику и не подставляет примерные значения.</p>
+          </article>
+        </section>
+
+        <section class="section" id="section-gateway" data-section="gateway" aria-labelledby="gateway-title" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Облачный шлюз</p>
+              <h1 class="h1" id="gateway-title">Облачный шлюз</h1>
+              <p class="lead">Статус шлюза и подтверждение новых клиентов.</p>
+            </div>
+          </div>
+          <article class="card stub-card">
+            <div class="stub-card__top">
+              <span class="badge">Раздел в разработке</span>
+              <span class="stub-card__icon" aria-hidden="true">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-cloud"></use></svg>
+              </span>
+            </div>
+            <h2 class="card-title">Облачный шлюз</h2>
+            <p class="card-text">Здесь появятся статус облачного шлюза, подтверждение новых клиентов и журнал аудита.</p>
+            <p class="card-text">Запросы выполняет онлайн-устройство команды с синхронизацией ключей. Если устройство не в сети, запросы не выполняются.</p>
+          </article>
+        </section>
+
+        <section class="section" id="section-settings" data-section="settings" aria-labelledby="settings-title" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Настройки</p>
+              <h1 class="h1" id="settings-title">Настройки</h1>
+              <p class="lead">Профиль и безопасность облачного аккаунта.</p>
+            </div>
+          </div>
+          <div class="settings-grid">
+            <article class="card">
+              <p class="eyebrow">Аккаунт</p>
+              <h2 class="card-title">Профиль</h2>
+              <dl class="meta-list">
+                <div>
+                  <dt>Ник</dt>
+                  <dd id="settings-nick">Аккаунт</dd>
+                </div>
+                <div>
+                  <dt>Режим</dt>
+                  <dd>Рабочая веб-версия</dd>
+                </div>
+              </dl>
+              <button type="button" class="btn btn-ghost" id="settings-logout">Выйти из аккаунта</button>
+            </article>
+
+            <article class="card stub-card">
+              <div class="stub-card__top">
+                <span class="badge">Раздел в разработке</span>
+                <span class="stub-card__icon" aria-hidden="true">
+                  <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-settings"></use></svg>
+                </span>
+              </div>
+              <h2 class="card-title">Безопасность и сессии</h2>
+              <p class="card-text">Смена пароля, двухфакторная защита и управление активными сессиями появятся позже.</p>
+              <p class="card-text">Пароль и токены не хранятся в localStorage. Сессия хранится в HttpOnly cookie.</p>
+            </article>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog class="dialog" id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <form method="dialog">
+      <div class="dialog__body">
+        <h2 class="dialog__title" id="confirm-title">Подтвердите действие</h2>
+        <p class="dialog__text" id="confirm-text"></p>
+      </div>
+      <div class="dialog__actions">
+        <button type="submit" class="btn btn-ghost" value="cancel">Отмена</button>
+        <button type="submit" class="btn btn-danger" id="confirm-accept" value="confirm">Подтвердить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

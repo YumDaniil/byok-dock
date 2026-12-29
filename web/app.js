@@ -1,0 +1,1330 @@
+'use strict';
+
+(() => {
+  const API_BASE = '/work-api';
+  const DEFAULT_SECTION = 'overview';
+  const PAGE_TITLE = 'BYOK Dock - рабочая веб-версия';
+  const SECTIONS = [
+    { id: 'overview', label: 'Обзор' },
+    { id: 'teams', label: 'Команды' },
+    { id: 'keys', label: 'API-ключи' },
+    { id: 'analytics', label: 'Аналитика' },
+    { id: 'gateway', label: 'Облачный шлюз' },
+    { id: 'settings', label: 'Настройки' },
+  ];
+  const SECTION_MAP = new Map(SECTIONS.map((section) => [section.id, section]));
+
+  const STATUS_MESSAGES = {
+    400: 'Запрос содержит ошибку.',
+    401: 'Нужно войти в аккаунт.',
+    403: 'Доступ запрещён.',
+    404: 'Не найдено.',
+    409: 'Действие конфликтует с текущим состоянием.',
+    429: 'Слишком много попыток. Попробуйте позже.',
+    500: 'Ошибка сервера. Попробуйте позже.',
+    502: 'Сервер временно недоступен. Попробуйте позже.',
+    503: 'Сервер временно недоступен. Попробуйте позже.',
+  };
+
+  const state = {
+    view: 'loading',
+    account: null,
+    teams: [],
+    section: DEFAULT_SECTION,
+    authMode: 'login',
+    invite: null,
+    pending: new Set(),
+    teamsRequest: 0,
+    teamsLoading: false,
+    loggingOut: false,
+    sessionId: 0,
+    toastTimer: null,
+  };
+
+  const el = {};
+
+  class ApiError extends Error {
+    constructor(message, status, code) {
+      super(message);
+      this.name = 'ApiError';
+      this.status = status || 0;
+      this.code = code || '';
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     DOM
+     ------------------------------------------------------------------------ */
+
+  function collectElements() {
+    const idMap = {
+      skipLink: 'skip-link',
+      viewLoading: 'view-loading',
+      loadingSpinner: 'loading-spinner',
+      loadingText: 'loading-text',
+      loadingError: 'loading-error',
+      loadingRetry: 'loading-retry',
+      viewAuth: 'view-auth',
+      authStatus: 'auth-status',
+      authTabs: 'auth-tabs',
+      loginTab: 'login-tab',
+      registerTab: 'register-tab',
+      loginPanel: 'login-panel',
+      registerPanel: 'register-panel',
+      loginTitle: 'login-title',
+      registerTitle: 'register-title',
+      loginForm: 'login-form',
+      loginNick: 'login-nick',
+      loginPassword: 'login-password',
+      loginError: 'login-error',
+      loginSubmit: 'login-submit',
+      registerForm: 'register-form',
+      registerNick: 'register-nick',
+      registerPassword: 'register-password',
+      registerPasswordConfirm: 'register-password-confirm',
+      registerError: 'register-error',
+      registerSubmit: 'register-submit',
+      viewApp: 'view-app',
+      headerNick: 'header-nick',
+      headerAvatar: 'header-avatar',
+      logoutButton: 'logout-button',
+      main: 'main',
+      overviewTitle: 'overview-title',
+      overviewTeamsCount: 'overview-teams-count',
+      overviewTeams: 'overview-teams',
+      overviewEmpty: 'overview-empty',
+      teamsTitle: 'teams-title',
+      teamsStatus: 'teams-status',
+      teamsError: 'teams-error',
+      invitePanel: 'invite-panel',
+      inviteTeamName: 'invite-team-name',
+      inviteClose: 'invite-close',
+      inviteCode: 'invite-code',
+      inviteCopy: 'invite-copy',
+      inviteExpiry: 'invite-expiry',
+      createTeamForm: 'create-team-form',
+      createTeamName: 'create-team-name',
+      createTeamError: 'create-team-error',
+      createTeamSubmit: 'create-team-submit',
+      joinTeamForm: 'join-team-form',
+      joinTeamCode: 'join-team-code',
+      joinTeamError: 'join-team-error',
+      joinTeamSubmit: 'join-team-submit',
+      teamsCount: 'teams-count',
+      teamsRefresh: 'teams-refresh',
+      teamsListErrorBox: 'teams-list-error-box',
+      teamsListError: 'teams-list-error',
+      teamsRetry: 'teams-retry',
+      teamsListLoading: 'teams-list-loading',
+      teamsList: 'teams-list',
+      teamsEmpty: 'teams-empty',
+      settingsNick: 'settings-nick',
+      settingsLogout: 'settings-logout',
+      confirmDialog: 'confirm-dialog',
+      confirmTitle: 'confirm-title',
+      confirmText: 'confirm-text',
+      confirmAccept: 'confirm-accept',
+      toast: 'toast',
+    };
+
+    for (const [key, id] of Object.entries(idMap)) {
+      const node = document.getElementById(id);
+      if (!node) throw new Error('Не найден элемент интерфейса: ' + id);
+      el[key] = node;
+    }
+
+    el.navLinks = Array.from(document.querySelectorAll('.nav-link[data-section]'));
+    el.sections = Array.from(document.querySelectorAll('.section[data-section]'));
+  }
+
+  function setAuthStatus(message) {
+    const text = typeof message === 'string' ? message.trim() : '';
+    el.authStatus.textContent = text;
+    el.authStatus.hidden = !text;
+  }
+
+  function showToast(message, kind) {
+    const text = typeof message === 'string' ? message.trim() : '';
+    if (!text) return;
+    el.toast.textContent = text;
+    el.toast.classList.toggle('is-error', kind === 'error');
+    el.toast.hidden = false;
+    if (state.toastTimer) window.clearTimeout(state.toastTimer);
+    state.toastTimer = window.setTimeout(() => {
+      el.toast.hidden = true;
+      state.toastTimer = null;
+    }, kind === 'error' ? 6000 : 4000);
+  }
+
+  function errMessage(error) {
+    if (error instanceof ApiError && error.message) return error.message;
+    return 'Не удалось выполнить действие. Попробуйте ещё раз.';
+  }
+
+  /* ------------------------------------------------------------------------
+     API
+     ------------------------------------------------------------------------ */
+
+  function readCookie(name) {
+    const parts = document.cookie ? document.cookie.split(';') : [];
+    for (const rawPart of parts) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      const index = part.indexOf('=');
+      if (index < 0) continue;
+      const key = part.slice(0, index);
+      if (key !== name) continue;
+      const raw = part.slice(index + 1);
+      try {
+        return decodeURIComponent(raw);
+      } catch (_) {
+        return raw;
+      }
+    }
+    return '';
+  }
+
+  async function ensureCsrfToken() {
+    let token = readCookie('byok_web_csrf');
+    if (token) return token;
+
+    // Если cookie ещё не установлена, безопасный GET даст серверу её выставить.
+    try {
+      await fetch(API_BASE + '/me', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+    } catch (_) {
+      // Ниже вернём пустой токен: запрос всё равно получит понятную ошибку.
+    }
+
+    token = readCookie('byok_web_csrf');
+    return token;
+  }
+
+  async function request(path, options = {}) {
+    const method = String(options.method || 'GET').toUpperCase();
+    const headers = { Accept: 'application/json' };
+
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      const csrf = await ensureCsrfToken();
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+    }
+
+    let response;
+    try {
+      response = await fetch(API_BASE + path, {
+        method,
+        credentials: 'same-origin',
+        headers,
+        cache: 'no-store',
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      });
+    } catch (_) {
+      throw new ApiError('Не удалось связаться с сервером. Проверьте соединение и попробуйте снова.', 0, 'network_error');
+    }
+
+    let text = '';
+    try {
+      text = await response.text();
+    } catch (_) {
+      throw new ApiError('Не удалось прочитать ответ сервера.', response.status, 'network_error');
+    }
+
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch (_) {
+        data = null;
+      }
+    }
+
+    if (!response.ok) {
+      const serverError = data && data.error && typeof data.error === 'object' ? data.error : null;
+      const message = serverError && typeof serverError.message === 'string' && serverError.message.trim()
+        ? serverError.message.trim()
+        : (STATUS_MESSAGES[response.status] || 'Не удалось выполнить запрос.');
+      const code = serverError && typeof serverError.code === 'string' ? serverError.code : '';
+      throw new ApiError(message, response.status, code);
+    }
+
+    if (data && data.ok === false) {
+      const serverError = data.error && typeof data.error === 'object' ? data.error : null;
+      const message = serverError && typeof serverError.message === 'string' && serverError.message.trim()
+        ? serverError.message.trim()
+        : 'Не удалось выполнить запрос.';
+      const code = serverError && typeof serverError.code === 'string' ? serverError.code : '';
+      throw new ApiError(message, response.status, code);
+    }
+
+    if (data === null) {
+      throw new ApiError('Сервер вернул неожиданный ответ.', response.status, 'bad_response');
+    }
+
+    return data;
+  }
+
+  const api = {
+    login(nick, password) {
+      return request('/auth/login', { method: 'POST', body: { nick, password } });
+    },
+    register(nick, password, passwordConfirm) {
+      return request('/auth/register', { method: 'POST', body: { nick, password, passwordConfirm } });
+    },
+    logout() {
+      return request('/auth/logout', { method: 'POST' });
+    },
+    me() {
+      return request('/me');
+    },
+    teams() {
+      return request('/teams');
+    },
+    createTeam(name) {
+      return request('/teams', { method: 'POST', body: { name } });
+    },
+    inviteTeam(teamId) {
+      return request('/teams/invite', { method: 'POST', body: { teamId } });
+    },
+    joinTeam(code) {
+      return request('/teams/join', { method: 'POST', body: { code } });
+    },
+    leaveTeam(teamId) {
+      return request('/teams/leave', { method: 'POST', body: { teamId } });
+    },
+  };
+
+  /* ------------------------------------------------------------------------
+     Данные аккаунта и команд
+     ------------------------------------------------------------------------ */
+
+  function teamIdOf(raw) {
+    if (!raw || typeof raw !== 'object') return '';
+    const candidates = [raw.id, raw.teamId];
+    for (const value of candidates) {
+      if (typeof value === 'string' && value.trim()) return value;
+      if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    }
+    return '';
+  }
+
+  function normalizeTeam(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Без названия';
+    const role = typeof raw.role === 'string' ? raw.role.trim() : '';
+    return { id: teamIdOf(raw), name, role };
+  }
+
+  function normalizeTeams(rawTeams) {
+    if (!Array.isArray(rawTeams)) return [];
+    const result = [];
+    const seen = new Set();
+    for (const raw of rawTeams) {
+      const team = normalizeTeam(raw);
+      if (!team) continue;
+      if (team.id) {
+        if (seen.has(team.id)) continue;
+        seen.add(team.id);
+      }
+      result.push(team);
+    }
+    return result;
+  }
+
+  function rawNick() {
+    if (!state.account || typeof state.account !== 'object') return '';
+    return typeof state.account.nick === 'string' ? state.account.nick.trim() : '';
+  }
+
+  function applyMe(data) {
+    const payload = data && typeof data === 'object' ? data : {};
+    state.account = payload.account && typeof payload.account === 'object' ? payload.account : {};
+    state.teams = normalizeTeams(payload.teams);
+    renderAccount();
+    renderTeamsViews();
+  }
+
+  /* ------------------------------------------------------------------------
+     Отрисовка
+     ------------------------------------------------------------------------ */
+
+  function renderAccount() {
+    const nick = rawNick();
+    const displayNick = nick || 'Аккаунт';
+    el.headerNick.textContent = displayNick;
+    el.headerNick.title = displayNick;
+    el.settingsNick.textContent = displayNick;
+    el.overviewTitle.textContent = nick ? 'Здравствуйте, ' + nick : 'Здравствуйте';
+    const first = Array.from(nick || 'B')[0] || 'B';
+    el.headerAvatar.textContent = first.toUpperCase();
+  }
+
+  function makeTeamDot() {
+    const dot = document.createElement('span');
+    dot.className = 'team-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    return dot;
+  }
+
+  function countText(count) {
+    return count === 0 ? 'Пока нет команд' : 'Команд: ' + count;
+  }
+
+  function buildTeamRow(team) {
+    const item = document.createElement('li');
+    item.className = 'team-row';
+
+    const isOwner = team.role === 'owner';
+    const isMember = team.role === 'member';
+
+    const main = document.createElement('div');
+    main.className = 'team-row__main';
+    main.append(makeTeamDot());
+
+    const name = document.createElement('span');
+    name.className = 'team-row__name';
+    name.textContent = team.name;
+    main.append(name);
+
+    if (isOwner) {
+      const role = document.createElement('span');
+      role.className = 'team-role';
+      role.textContent = 'Владелец';
+      main.append(role);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'team-row__actions';
+
+    if (!isMember) {
+      const inviteButton = document.createElement('button');
+      inviteButton.type = 'button';
+      inviteButton.className = 'btn btn-quiet btn-sm';
+      inviteButton.textContent = 'Пригласить';
+      inviteButton.setAttribute('aria-label', 'Пригласить участника в команду ' + team.name);
+      inviteButton.addEventListener('click', () => {
+        inviteToTeam(team, inviteButton);
+      });
+      actions.append(inviteButton);
+    }
+
+    if (!isOwner) {
+      const leaveButton = document.createElement('button');
+      leaveButton.type = 'button';
+      leaveButton.className = 'btn btn-danger btn-sm';
+      leaveButton.textContent = 'Покинуть';
+      leaveButton.setAttribute('aria-label', 'Покинуть команду ' + team.name);
+      leaveButton.addEventListener('click', () => {
+        leaveTeam(team, leaveButton);
+      });
+      actions.append(leaveButton);
+    }
+
+    item.append(main);
+    if (actions.childElementCount > 0) item.append(actions);
+    return item;
+  }
+
+  function formatExpiry(value) {
+    if (value === null || value === undefined || value === '') return '';
+    let date;
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      date = new Date(value);
+    } else if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return '';
+      date = new Date(trimmed);
+      if (Number.isNaN(date.getTime())) return trimmed;
+    } else {
+      return '';
+    }
+    if (Number.isNaN(date.getTime())) return '';
+    try {
+      return new Intl.DateTimeFormat('ru-RU', {
+        day: 'numeric',
+        month: 'long',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(date);
+    } catch (_) {
+      return date.toLocaleString('ru-RU');
+    }
+  }
+
+  function renderInvitePanel() {
+    const invite = state.invite;
+    if (!invite) {
+      el.invitePanel.hidden = true;
+      el.inviteTeamName.textContent = '';
+      el.inviteCode.textContent = '';
+      el.inviteExpiry.textContent = '';
+      el.inviteExpiry.hidden = true;
+      return;
+    }
+
+    el.inviteTeamName.textContent = 'Команда «' + invite.teamName + '»';
+    el.inviteCode.textContent = invite.code;
+
+    const expiry = formatExpiry(invite.expiresAt);
+    if (expiry) {
+      el.inviteExpiry.textContent = 'Код действует до: ' + expiry;
+      el.inviteExpiry.hidden = false;
+    } else {
+      el.inviteExpiry.textContent = '';
+      el.inviteExpiry.hidden = true;
+    }
+
+    el.invitePanel.hidden = false;
+  }
+
+  function renderTeamsViews() {
+    const teams = state.teams;
+    const count = teams.length;
+    const loading = state.teamsLoading;
+    const hasError = !el.teamsListErrorBox.hidden;
+
+    el.overviewTeamsCount.textContent = countText(count);
+    el.overviewTeams.replaceChildren();
+    for (const team of teams) {
+      const pill = document.createElement('li');
+      pill.className = 'team-pill';
+      pill.append(makeTeamDot());
+      const name = document.createElement('span');
+      name.className = 'team-pill__name';
+      name.textContent = team.name;
+      pill.append(name);
+      el.overviewTeams.append(pill);
+    }
+    el.overviewTeams.hidden = count === 0;
+    el.overviewEmpty.hidden = count !== 0;
+
+    if (loading && count === 0) el.teamsCount.textContent = 'Загружаем...';
+    else el.teamsCount.textContent = countText(count);
+
+    el.teamsList.replaceChildren();
+    for (const team of teams) el.teamsList.append(buildTeamRow(team));
+
+    el.teamsList.hidden = count === 0;
+    el.teamsEmpty.hidden = !(count === 0 && !loading && !hasError);
+    el.teamsListLoading.hidden = !loading;
+
+    renderInvitePanel();
+  }
+
+  /* ------------------------------------------------------------------------
+     Представления и маршрутизация
+     ------------------------------------------------------------------------ */
+
+  function showView(name) {
+    state.view = name;
+    el.viewLoading.hidden = name !== 'loading';
+    el.viewAuth.hidden = name !== 'auth';
+    el.viewApp.hidden = name !== 'app';
+  }
+
+  function showLoading(text) {
+    el.loadingText.textContent = text || 'Проверяем сессию...';
+    el.loadingError.textContent = '';
+    el.loadingError.hidden = true;
+    el.loadingRetry.hidden = true;
+    el.loadingRetry.disabled = false;
+    el.loadingSpinner.hidden = false;
+    document.title = PAGE_TITLE;
+    showView('loading');
+  }
+
+  function showLoadingError(message) {
+    el.loadingText.textContent = 'Не удалось открыть рабочую версию';
+    el.loadingError.textContent = message;
+    el.loadingError.hidden = false;
+    el.loadingSpinner.hidden = true;
+    el.loadingRetry.hidden = false;
+    el.loadingRetry.disabled = false;
+    document.title = PAGE_TITLE;
+    showView('loading');
+    el.loadingRetry.focus({ preventScroll: true });
+  }
+
+  function setAuthMode(mode, options = {}) {
+    const next = mode === 'register' ? 'register' : 'login';
+    const isLogin = next === 'login';
+    state.authMode = next;
+
+    el.loginTab.setAttribute('aria-selected', isLogin ? 'true' : 'false');
+    el.registerTab.setAttribute('aria-selected', isLogin ? 'false' : 'true');
+    el.loginTab.tabIndex = isLogin ? 0 : -1;
+    el.registerTab.tabIndex = isLogin ? -1 : 0;
+    el.loginPanel.hidden = !isLogin;
+    el.registerPanel.hidden = isLogin;
+    document.title = (isLogin ? 'Вход' : 'Регистрация') + ' - BYOK Dock';
+
+    if (options.preserveStatus !== true) setAuthStatus('');
+    clearFormError(el.loginError, [el.loginNick, el.loginPassword]);
+    clearFormError(el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
+
+    if (options.focusTab) {
+      (isLogin ? el.loginTab : el.registerTab).focus();
+    }
+  }
+
+  function showAuth(mode, message) {
+    showView('auth');
+    setAuthMode(mode === 'register' ? 'register' : 'login');
+    setAuthStatus(message || '');
+    const activeTab = state.authMode === 'login' ? el.loginTab : el.registerTab;
+    activeTab.focus({ preventScroll: true });
+  }
+
+  function routeFromHash() {
+    const raw = location.hash.replace(/^#\/?/, '').trim();
+    if (!raw) return '';
+    let decoded;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch (_) {
+      return '';
+    }
+    return SECTION_MAP.has(decoded) ? decoded : '';
+  }
+
+  function onEnterSection(id) {
+    if (id === 'overview') {
+      renderAccount();
+      renderTeamsViews();
+      return;
+    }
+    if (id === 'teams') {
+      clearTeamsActionMessages();
+      renderTeamsViews();
+      refreshTeams();
+    }
+  }
+
+  function handleRoute(options = {}) {
+    if (state.view !== 'app') return;
+
+    const fromHash = routeFromHash();
+    const id = fromHash || DEFAULT_SECTION;
+
+    if (!fromHash) {
+      history.replaceState(null, '', location.pathname + location.search + '#/' + DEFAULT_SECTION);
+    }
+
+    state.section = id;
+
+    for (const link of el.navLinks) {
+      if (link.getAttribute('data-section') === id) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+
+    for (const section of el.sections) {
+      section.hidden = section.getAttribute('data-section') !== id;
+    }
+
+    const meta = SECTION_MAP.get(id);
+    document.title = (meta ? meta.label : 'Обзор') + ' - BYOK Dock';
+
+    if (options.scroll !== false) window.scrollTo({ top: 0, behavior: 'auto' });
+    if (options.focus) el.main.focus({ preventScroll: true });
+
+    onEnterSection(id);
+  }
+
+  function handleHashChange() {
+    if (state.view !== 'app') return;
+    handleRoute({ focus: true, scroll: true });
+  }
+
+  function handleNavClick(event) {
+    const link = event.currentTarget;
+    const id = link.getAttribute('data-section');
+    if (!SECTION_MAP.has(id)) return;
+    if (routeFromHash() === id) {
+      event.preventDefault();
+      if (state.view === 'app') {
+        state.section = id;
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        el.main.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function handleSkipLink(event) {
+    event.preventDefault();
+    if (state.view === 'app') {
+      el.main.focus();
+      return;
+    }
+    if (state.view === 'auth') {
+      (state.authMode === 'login' ? el.loginTab : el.registerTab).focus();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Сессия и формы входа
+     ------------------------------------------------------------------------ */
+
+  function showFormError(errorEl, message, inputs, focusInput) {
+    errorEl.textContent = message;
+    errorEl.hidden = false;
+    for (const input of inputs) {
+      if (input) input.setAttribute('aria-invalid', 'true');
+    }
+    if (focusInput) focusInput.focus();
+  }
+
+  function clearFormError(errorEl, inputs) {
+    errorEl.textContent = '';
+    errorEl.hidden = true;
+    for (const input of inputs) {
+      if (input) input.removeAttribute('aria-invalid');
+    }
+  }
+
+  function setButtonBusy(button, busy, label) {
+    button.disabled = busy;
+    button.textContent = label;
+    if (busy) button.setAttribute('aria-busy', 'true');
+    else button.removeAttribute('aria-busy');
+  }
+
+  function clearAuthForms() {
+    el.loginForm.reset();
+    el.registerForm.reset();
+    clearFormError(el.loginError, [el.loginNick, el.loginPassword]);
+    clearFormError(el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
+    el.loginForm.removeAttribute('aria-busy');
+    el.registerForm.removeAttribute('aria-busy');
+    setButtonBusy(el.loginSubmit, false, 'Войти');
+    setButtonBusy(el.registerSubmit, false, 'Создать аккаунт');
+    setAuthStatus('');
+    state.pending.delete('login');
+    state.pending.delete('register');
+  }
+
+  function clearTeamForms() {
+    el.createTeamForm.reset();
+    el.joinTeamForm.reset();
+    clearFormError(el.createTeamError, [el.createTeamName]);
+    clearFormError(el.joinTeamError, [el.joinTeamCode]);
+    el.createTeamForm.removeAttribute('aria-busy');
+    el.joinTeamForm.removeAttribute('aria-busy');
+    setButtonBusy(el.createTeamSubmit, false, 'Создать команду');
+    setButtonBusy(el.joinTeamSubmit, false, 'Вступить');
+  }
+
+  function clearTeamsActionMessages() {
+    el.teamsStatus.textContent = '';
+    el.teamsStatus.hidden = true;
+    el.teamsError.textContent = '';
+    el.teamsError.hidden = true;
+    el.teamsListError.textContent = '';
+    el.teamsListErrorBox.hidden = true;
+    el.teamsRetry.disabled = false;
+  }
+
+  function setTeamsStatus(message) {
+    el.teamsError.textContent = '';
+    el.teamsError.hidden = true;
+    el.teamsStatus.textContent = message;
+    el.teamsStatus.hidden = false;
+  }
+
+  function showTeamsActionError(message) {
+    el.teamsStatus.textContent = '';
+    el.teamsStatus.hidden = true;
+    el.teamsError.textContent = message;
+    el.teamsError.hidden = false;
+  }
+
+  function resetSessionData() {
+    state.sessionId += 1;
+    state.teamsRequest += 1;
+    state.account = null;
+    state.teams = [];
+    state.invite = null;
+    state.section = DEFAULT_SECTION;
+    state.teamsLoading = false;
+    state.loggingOut = false;
+    state.pending.clear();
+
+    if (el.confirmDialog.open) el.confirmDialog.close('cancel');
+    if (state.toastTimer) {
+      window.clearTimeout(state.toastTimer);
+      state.toastTimer = null;
+    }
+    el.toast.hidden = true;
+
+    clearAuthForms();
+    clearTeamForms();
+    clearTeamsActionMessages();
+    el.teamsRefresh.disabled = false;
+    el.teamsList.setAttribute('aria-busy', 'false');
+
+    renderAccount();
+    renderTeamsViews();
+  }
+
+  function enterApp() {
+    state.teamsLoading = false;
+    state.invite = null;
+    state.loggingOut = false;
+    clearAuthForms();
+    clearTeamForms();
+    clearTeamsActionMessages();
+    renderAccount();
+    renderTeamsViews();
+    showView('app');
+    handleRoute({ focus: true, scroll: true });
+  }
+
+  function handleAuthLost() {
+    resetSessionData();
+    history.replaceState(null, '', location.pathname + location.search);
+    showAuth('login', 'Сессия истекла. Войдите снова.');
+  }
+
+  async function start() {
+    showLoading('Проверяем сессию...');
+    try {
+      const data = await api.me();
+      applyMe(data);
+      enterApp();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        resetSessionData();
+        showAuth('login', '');
+        return;
+      }
+      showLoadingError(errMessage(error));
+    }
+  }
+
+  async function completeAuth() {
+    el.loginForm.reset();
+    el.registerForm.reset();
+    clearFormError(el.loginError, [el.loginNick, el.loginPassword]);
+    clearFormError(el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
+    setAuthStatus('');
+    showLoading('Загружаем аккаунт...');
+
+    try {
+      const data = await api.me();
+      applyMe(data);
+      enterApp();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        resetSessionData();
+        showAuth('login', 'Не удалось подтвердить сессию. Войдите снова.');
+        return;
+      }
+      showLoadingError(errMessage(error));
+    }
+  }
+
+  async function handleLoginSubmit(event) {
+    event.preventDefault();
+    if (state.pending.has('login')) return;
+
+    const nick = el.loginNick.value.trim();
+    const password = el.loginPassword.value;
+    const inputs = [el.loginNick, el.loginPassword];
+    clearFormError(el.loginError, inputs);
+    setAuthStatus('');
+
+    if (!nick) {
+      showFormError(el.loginError, 'Введите ник.', inputs, el.loginNick);
+      return;
+    }
+    if (!password) {
+      showFormError(el.loginError, 'Введите пароль.', inputs, el.loginPassword);
+      return;
+    }
+
+    state.pending.add('login');
+    el.loginForm.setAttribute('aria-busy', 'true');
+    setButtonBusy(el.loginSubmit, true, 'Входим...');
+
+    try {
+      await api.login(nick, password);
+      await completeAuth();
+    } catch (error) {
+      showFormError(el.loginError, errMessage(error), inputs, null);
+    } finally {
+      state.pending.delete('login');
+      setButtonBusy(el.loginSubmit, false, 'Войти');
+      el.loginForm.removeAttribute('aria-busy');
+    }
+  }
+
+  async function handleRegisterSubmit(event) {
+    event.preventDefault();
+    if (state.pending.has('register')) return;
+
+    const nick = el.registerNick.value.trim();
+    const password = el.registerPassword.value;
+    const passwordConfirm = el.registerPasswordConfirm.value;
+    const inputs = [el.registerNick, el.registerPassword, el.registerPasswordConfirm];
+    clearFormError(el.registerError, inputs);
+    setAuthStatus('');
+
+    if (!nick) {
+      showFormError(el.registerError, 'Введите ник.', inputs, el.registerNick);
+      return;
+    }
+    if (!password) {
+      showFormError(el.registerError, 'Введите пароль.', inputs, el.registerPassword);
+      return;
+    }
+    if (!passwordConfirm) {
+      showFormError(el.registerError, 'Подтвердите пароль.', inputs, el.registerPasswordConfirm);
+      return;
+    }
+    if (password !== passwordConfirm) {
+      showFormError(el.registerError, 'Пароли не совпадают.', inputs, el.registerPasswordConfirm);
+      return;
+    }
+
+    state.pending.add('register');
+    el.registerForm.setAttribute('aria-busy', 'true');
+    setButtonBusy(el.registerSubmit, true, 'Создаём...');
+
+    try {
+      await api.register(nick, password, passwordConfirm);
+      await completeAuth();
+    } catch (error) {
+      showFormError(el.registerError, errMessage(error), inputs, null);
+    } finally {
+      state.pending.delete('register');
+      setButtonBusy(el.registerSubmit, false, 'Создать аккаунт');
+      el.registerForm.removeAttribute('aria-busy');
+    }
+  }
+
+  function setLogoutBusy(busy) {
+    el.logoutButton.disabled = busy;
+    el.settingsLogout.disabled = busy;
+    el.logoutButton.textContent = busy ? 'Выходим...' : 'Выйти';
+    if (busy) {
+      el.logoutButton.setAttribute('aria-busy', 'true');
+      el.settingsLogout.setAttribute('aria-busy', 'true');
+    } else {
+      el.logoutButton.removeAttribute('aria-busy');
+      el.settingsLogout.removeAttribute('aria-busy');
+    }
+  }
+
+  function finishLogout(message) {
+    resetSessionData();
+    history.replaceState(null, '', location.pathname + location.search);
+    showAuth('login', message || '');
+  }
+
+  async function handleLogout() {
+    if (state.loggingOut) return;
+    state.loggingOut = true;
+    setLogoutBusy(true);
+
+    try {
+      await api.logout();
+      finishLogout('Вы вышли из аккаунта.');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        finishLogout('Сессия уже завершена.');
+        return;
+      }
+      showToast(errMessage(error), 'error');
+    } finally {
+      state.loggingOut = false;
+      setLogoutBusy(false);
+    }
+  }
+
+  function handleTabKeys(event) {
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+
+    let next = state.authMode === 'login' ? 'register' : 'login';
+    if (event.key === 'Home') next = 'login';
+    if (event.key === 'End') next = 'register';
+    setAuthMode(next, { focusTab: true });
+  }
+
+  function bindClearOnInput(input, errorEl, inputs) {
+    input.addEventListener('input', () => {
+      if (!errorEl.hidden) clearFormError(errorEl, inputs);
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Команды
+     ------------------------------------------------------------------------ */
+
+  function setTeamsLoading(loading) {
+    state.teamsLoading = loading;
+    el.teamsRefresh.disabled = loading;
+    el.teamsList.setAttribute('aria-busy', loading ? 'true' : 'false');
+    if (loading) {
+      el.teamsListErrorBox.hidden = true;
+      el.teamsListError.textContent = '';
+      el.teamsRetry.disabled = false;
+    }
+    renderTeamsViews();
+  }
+
+  function showTeamsListError(message) {
+    state.teamsLoading = false;
+    el.teamsRefresh.disabled = false;
+    el.teamsList.setAttribute('aria-busy', 'false');
+    el.teamsListError.textContent = message;
+    el.teamsListErrorBox.hidden = false;
+    el.teamsRetry.disabled = false;
+    renderTeamsViews();
+  }
+
+  async function refreshTeams() {
+    const requestId = ++state.teamsRequest;
+    const sessionId = state.sessionId;
+    setTeamsLoading(true);
+
+    try {
+      const data = await api.teams();
+      if (requestId !== state.teamsRequest || sessionId !== state.sessionId) return;
+      state.teams = normalizeTeams(data && data.teams);
+      setTeamsLoading(false);
+    } catch (error) {
+      if (requestId !== state.teamsRequest || sessionId !== state.sessionId) return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showTeamsListError(errMessage(error));
+    }
+  }
+
+  function prefersReducedMotion() {
+    return typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  async function inviteToTeam(team, button) {
+    if (!team.id) {
+      clearTeamsActionMessages();
+      showTeamsActionError('Не удалось определить команду. Обновите список и попробуйте снова.');
+      return;
+    }
+    const key = 'invite:' + team.id;
+    if (state.pending.has(key)) return;
+
+    const sessionId = state.sessionId;
+    state.pending.add(key);
+    clearTeamsActionMessages();
+    button.disabled = true;
+
+    try {
+      const data = await api.inviteTeam(team.id);
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+
+      const rawCode = data && (typeof data.code === 'string' || typeof data.code === 'number')
+        ? String(data.code)
+        : '';
+      const code = rawCode.trim();
+      if (!code) throw new ApiError('Сервер не вернул код приглашения.', 0, 'bad_response');
+
+      state.invite = {
+        teamId: team.id,
+        teamName: team.name,
+        code,
+        expiresAt: data.expiresAt,
+      };
+      renderInvitePanel();
+      setTeamsStatus('Код приглашения для команды «' + team.name + '» готов.');
+      el.invitePanel.scrollIntoView({
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        block: 'nearest',
+      });
+      el.inviteCopy.focus({ preventScroll: true });
+    } catch (error) {
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showTeamsActionError(errMessage(error));
+    } finally {
+      state.pending.delete(key);
+      if (button.isConnected) button.disabled = false;
+    }
+  }
+
+  async function leaveTeam(team, button) {
+    if (!team.id) {
+      clearTeamsActionMessages();
+      showTeamsActionError('Не удалось определить команду. Обновите список и попробуйте снова.');
+      return;
+    }
+    const key = 'leave:' + team.id;
+    if (state.pending.has(key)) return;
+
+    clearTeamsActionMessages();
+    const confirmed = await confirmAction(
+      'Покинуть команду?',
+      'Команда «' + team.name + '» исчезнет из вашего списка. Продолжить?',
+      'Покинуть'
+    );
+    if (!confirmed || state.view !== 'app') return;
+    if (state.pending.has(key)) return;
+
+    const sessionId = state.sessionId;
+    state.pending.add(key);
+    button.disabled = true;
+
+    try {
+      await api.leaveTeam(team.id);
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+
+      state.teams = state.teams.filter((item) => item.id !== team.id);
+      if (state.invite && state.invite.teamId === team.id) state.invite = null;
+      setTeamsStatus('Вы вышли из команды «' + team.name + '».');
+      renderTeamsViews();
+      await refreshTeams();
+    } catch (error) {
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showTeamsActionError(errMessage(error));
+    } finally {
+      state.pending.delete(key);
+      if (button.isConnected) button.disabled = false;
+    }
+  }
+
+  async function handleCreateTeam(event) {
+    event.preventDefault();
+    if (state.pending.has('create')) return;
+
+    const name = el.createTeamName.value.trim();
+    const inputs = [el.createTeamName];
+    clearFormError(el.createTeamError, inputs);
+    clearTeamsActionMessages();
+
+    if (!name) {
+      showFormError(el.createTeamError, 'Введите название команды.', inputs, el.createTeamName);
+      return;
+    }
+
+    const sessionId = state.sessionId;
+    state.pending.add('create');
+    el.createTeamForm.setAttribute('aria-busy', 'true');
+    setButtonBusy(el.createTeamSubmit, true, 'Создаём...');
+
+    try {
+      const data = await api.createTeam(name);
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+
+      const created = data && data.team ? normalizeTeam(data.team) : null;
+      const createdName = created && created.name !== 'Без названия' ? created.name : name;
+      el.createTeamForm.reset();
+      clearFormError(el.createTeamError, inputs);
+      setTeamsStatus('Команда «' + createdName + '» создана.');
+
+      if (created && created.id && !state.teams.some((item) => item.id === created.id)) {
+        state.teams = state.teams.concat([created]);
+        renderTeamsViews();
+      }
+
+      await refreshTeams();
+    } catch (error) {
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showFormError(el.createTeamError, errMessage(error), inputs, null);
+    } finally {
+      state.pending.delete('create');
+      setButtonBusy(el.createTeamSubmit, false, 'Создать команду');
+      el.createTeamForm.removeAttribute('aria-busy');
+    }
+  }
+
+  async function handleJoinTeam(event) {
+    event.preventDefault();
+    if (state.pending.has('join')) return;
+
+    const code = el.joinTeamCode.value.trim();
+    const inputs = [el.joinTeamCode];
+    clearFormError(el.joinTeamError, inputs);
+    clearTeamsActionMessages();
+
+    if (!code) {
+      showFormError(el.joinTeamError, 'Введите код приглашения.', inputs, el.joinTeamCode);
+      return;
+    }
+
+    const sessionId = state.sessionId;
+    state.pending.add('join');
+    el.joinTeamForm.setAttribute('aria-busy', 'true');
+    setButtonBusy(el.joinTeamSubmit, true, 'Вступаем...');
+
+    try {
+      const data = await api.joinTeam(code);
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+
+      const joined = data && data.team ? normalizeTeam(data.team) : null;
+      const joinedName = joined && joined.name !== 'Без названия' ? joined.name : '';
+      el.joinTeamForm.reset();
+      clearFormError(el.joinTeamError, inputs);
+      setTeamsStatus(joinedName ? 'Вы вступили в команду «' + joinedName + '».' : 'Вы вступили в команду.');
+
+      if (joined && joined.id && !state.teams.some((item) => item.id === joined.id)) {
+        state.teams = state.teams.concat([joined]);
+        renderTeamsViews();
+      }
+
+      await refreshTeams();
+    } catch (error) {
+      if (sessionId !== state.sessionId || state.view !== 'app') return;
+      if (error instanceof ApiError && error.status === 401) {
+        handleAuthLost();
+        return;
+      }
+      showFormError(el.joinTeamError, errMessage(error), inputs, null);
+    } finally {
+      state.pending.delete('join');
+      setButtonBusy(el.joinTeamSubmit, false, 'Вступить');
+      el.joinTeamForm.removeAttribute('aria-busy');
+    }
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {
+      // Переходим к запасному способу.
+    }
+
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.className = 'visually-hidden';
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch (_) {
+      copied = false;
+    }
+    area.remove();
+    return copied;
+  }
+
+  async function handleCopyInvite() {
+    if (!state.invite) return;
+    const copied = await copyText(state.invite.code);
+    if (copied) {
+      setTeamsStatus('Код приглашения скопирован.');
+      return;
+    }
+    showToast('Не удалось скопировать код. Выделите его и скопируйте вручную.', 'error');
+  }
+
+  function closeInvite() {
+    state.invite = null;
+    renderInvitePanel();
+    if (state.view === 'app') el.teamsTitle.focus();
+  }
+
+  function confirmAction(title, text, confirmLabel) {
+    return new Promise((resolve) => {
+      if (!el.confirmDialog || typeof el.confirmDialog.showModal !== 'function') {
+        resolve(window.confirm(text));
+        return;
+      }
+      if (el.confirmDialog.open) {
+        resolve(false);
+        return;
+      }
+
+      el.confirmTitle.textContent = title;
+      el.confirmText.textContent = text;
+      el.confirmAccept.textContent = confirmLabel || 'Подтвердить';
+      el.confirmDialog.returnValue = '';
+
+      const onClose = () => {
+        el.confirmDialog.removeEventListener('close', onClose);
+        resolve(el.confirmDialog.returnValue === 'confirm');
+      };
+
+      el.confirmDialog.addEventListener('close', onClose);
+      el.confirmDialog.showModal();
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     События и запуск
+     ------------------------------------------------------------------------ */
+
+  function bindEvents() {
+    el.skipLink.addEventListener('click', handleSkipLink);
+    el.loadingRetry.addEventListener('click', () => {
+      start();
+    });
+
+    el.loginTab.addEventListener('click', () => setAuthMode('login'));
+    el.registerTab.addEventListener('click', () => setAuthMode('register'));
+    el.authTabs.addEventListener('keydown', handleTabKeys);
+    el.loginForm.addEventListener('submit', handleLoginSubmit);
+    el.registerForm.addEventListener('submit', handleRegisterSubmit);
+
+    for (const link of el.navLinks) link.addEventListener('click', handleNavClick);
+    window.addEventListener('hashchange', handleHashChange);
+
+    el.logoutButton.addEventListener('click', handleLogout);
+    el.settingsLogout.addEventListener('click', handleLogout);
+
+    el.createTeamForm.addEventListener('submit', handleCreateTeam);
+    el.joinTeamForm.addEventListener('submit', handleJoinTeam);
+    el.teamsRefresh.addEventListener('click', () => {
+      clearTeamsActionMessages();
+      refreshTeams();
+    });
+    el.teamsRetry.addEventListener('click', () => {
+      refreshTeams();
+    });
+    el.inviteCopy.addEventListener('click', handleCopyInvite);
+    el.inviteClose.addEventListener('click', closeInvite);
+
+    bindClearOnInput(el.loginNick, el.loginError, [el.loginNick, el.loginPassword]);
+    bindClearOnInput(el.loginPassword, el.loginError, [el.loginNick, el.loginPassword]);
+    bindClearOnInput(el.registerNick, el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
+    bindClearOnInput(el.registerPassword, el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
+    bindClearOnInput(el.registerPasswordConfirm, el.registerError, [el.registerNick, el.registerPassword, el.registerPasswordConfirm]);
+    bindClearOnInput(el.createTeamName, el.createTeamError, [el.createTeamName]);
+    bindClearOnInput(el.joinTeamCode, el.joinTeamError, [el.joinTeamCode]);
+  }
+
+  function init() {
+    collectElements();
+    bindEvents();
+    renderAccount();
+    setAuthMode('login');
+    start();
+  }
+
+  init();
+})();
