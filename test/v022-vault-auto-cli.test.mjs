@@ -66,7 +66,7 @@ function fileKeychain(keyFile) {
 
 function baseConfig() {
   return {
-    version: '0.22.0',
+    version: '0.23.0',
     createdAt: '2026-01-01T00:00:00.000Z',
     keyHash: 'a'.repeat(64),
     keySalt: 'b'.repeat(32),
@@ -659,7 +659,7 @@ test('v022-cli: init --vault-auto создаёт v2 без пароля; обы�
     assert.deepEqual(readAutoVaultFile(vaultPath(homeAuto), keychain.value), { version: 1, keys: {} });
     assert.equal(fs.statSync(vaultPath(homeAuto)).mode & 0o777, 0o600);
     const cfg = JSON.parse(fs.readFileSync(configPath(homeAuto), 'utf8'));
-    assert.equal(cfg.version, '0.22.0');
+    assert.equal(cfg.version, '0.23.0');
     assert.ok(!out.join('').includes(keychain.value));
     assert.ok(!fs.readFileSync(vaultPath(homeAuto), 'utf8').includes(PASSWORD));
     assert.ok(!fs.readFileSync(vaultPath(homeAuto), 'utf8').includes(keychain.value));

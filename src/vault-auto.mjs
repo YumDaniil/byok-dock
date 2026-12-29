@@ -6,7 +6,7 @@ import { ensureHome, vaultPath, writeFileAtomic } from './config.mjs';
 import { VaultError, decryptVault, emptyVaultData } from './vault.mjs';
 
 /**
- * Автоматический мастер-ключ хранилища (v0.22.0, формат vault v2).
+ * Автоматический мастер-ключ хранилища (v0.23.0, формат vault v2).
  *
  * Пароль пользователю больше не нужен: 32-байтовый мастер-ключ лежит в
  * ОС-хранилище (Keychain macOS, keyring Linux, DPAPI/Electron safeStorage на

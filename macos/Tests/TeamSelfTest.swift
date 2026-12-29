@@ -204,7 +204,7 @@ struct TeamSelfTest {
 
         let status0 = client.send("device.status")
         check(status0["ok"] as? Bool == true, "device.status: ok")
-        checkEqual(status0["version"] as? String ?? "", "0.22.0", "версия runtime 0.22.0")
+        checkEqual(status0["version"] as? String ?? "", "0.23.0", "версия runtime 0.23.0")
         check(status0["team"] is NSNull || status0["team"] == nil, "команды ещё нет")
         check(status0["control"] is [String: Any], "control в статусе")
         let device = status0["device"] as? [String: Any] ?? [:]

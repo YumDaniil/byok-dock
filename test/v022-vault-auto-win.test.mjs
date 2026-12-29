@@ -21,7 +21,7 @@ const OTHER_SECRET = 'sk-win-test-provider-secret-9876543210';
 
 function baseConfig() {
   return {
-    version: '0.22.0',
+    version: '0.23.0',
     createdAt: '2026-01-01T00:00:00.000Z',
     keyHash: 'a'.repeat(64),
     keySalt: 'b'.repeat(32),

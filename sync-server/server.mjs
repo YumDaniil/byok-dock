@@ -7,9 +7,9 @@ import { CloudError } from './validate.mjs';
 import { createCloudGateway } from './gateway.mjs';
 import { createWebApi } from './web-api.mjs';
 
-/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.22.0). */
+/** Облачный сервер аккаунтов и синхронизации BYOK Dock (v0.23.0). */
 
-export const CLOUD_SERVER_VERSION = '0.22.0';
+export const CLOUD_SERVER_VERSION = '0.23.0';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_AUTH_BODY = 64 * 1024;
 
@@ -111,7 +111,7 @@ export function createCloudServer({ dataDir, now = () => Date.now(), log = null,
         status = res.statusCode;
         return;
       }
-      // Облачный шлюз v0.22.0: /v1/models и /v1/chat/completions (Bearer byokdock_...).
+      // Облачный шлюз v0.23.0: /v1/models и /v1/chat/completions (Bearer byokdock_...).
       // Обрабатывается до общей авторизации аккаунта и rate-limit синхронизации.
       if (gateway.handleHttp(req, res, { pathname, method, url: req.url })) {
         status = res.statusCode;

@@ -11,10 +11,10 @@ import {
 import { CloudTeamSync, deriveTeamKey } from './cloud-teams.mjs';
 import { buildPersonalSnapshot, mergePersonalSnapshots, applyPersonalSnapshot } from './cloud-personal.mjs';
 
-/** Облачный клиент BYOK Dock (v0.22.0): аккаунт, устройства и зашифрованная синхронизация. */
+/** Облачный клиент BYOK Dock (v0.23.0): аккаунт, устройства и зашифрованная синхронизация. */
 
 export const DEFAULT_CLOUD_URL = 'https://api.byokdock.ru';
-export const CLOUD_CLIENT_VERSION = '0.22.0';
+export const CLOUD_CLIENT_VERSION = '0.23.0';
 const CLOUD_FILE = 'cloud.json';
 const REQUEST_TIMEOUT_MS = 15_000;
 const PREFS_KEYS = ['theme', 'accent', 'zoom'];

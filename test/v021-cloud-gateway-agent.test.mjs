@@ -20,7 +20,7 @@ function fakeHash(seed) {
 function writeKeyFiles(home) {
   const hub = createHubKeyRecord(generateHubKey());
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    version: '0.22.0',
+    version: '0.23.0',
     createdAt: '2026-12-28T10:00:00.000Z',
     keyHash: hub.keyHash,
     keySalt: hub.keySalt,
@@ -394,7 +394,7 @@ test('collectGatewayKeyVerifiers: без gatewayKeyIds разрешены все
     const hub = createHubKeyRecord(generateHubKey());
     const t = '2026-12-28T10:00:00.000Z';
     fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-      version: '0.22.0',
+      version: '0.23.0',
       createdAt: t,
       keyHash: hub.keyHash,
       keySalt: hub.keySalt,
