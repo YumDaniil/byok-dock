@@ -59,12 +59,15 @@
     if (!finePointer.matches || reduceMotion.matches) return;
     const dot = $('#cursor');
     const ring = $('#cursorRing');
+    const aura = $('#cursorAura');
     if (!dot || !ring) return;
     root.classList.add('has-cursor');
     let x = window.innerWidth / 2;
     let y = window.innerHeight / 2;
     let rx = x;
     let ry = y;
+    let ax = x;
+    let ay = y;
     let visible = false;
 
     const onMove = (event) => {
@@ -74,11 +77,17 @@
         visible = true;
         dot.classList.add('is-active');
         ring.classList.add('is-active');
+        if (aura) aura.classList.add('is-active');
       }
       dot.style.left = `${x}px`;
       dot.style.top = `${y}px`;
+      if (aura) {
+        aura.style.left = `${x}px`;
+        aura.style.top = `${y}px`;
+      }
       const target = event.target instanceof Element ? event.target.closest('a, button, summary, [data-tilt], input, textarea') : null;
       ring.classList.toggle('is-hover', Boolean(target));
+      if (aura) aura.classList.toggle('is-hover', Boolean(target));
     };
     const onDown = () => ring.classList.add('is-down');
     const onUp = () => ring.classList.remove('is-down');
@@ -86,13 +95,19 @@
       visible = false;
       dot.classList.remove('is-active');
       ring.classList.remove('is-active');
+      if (aura) aura.classList.remove('is-active');
     };
     const loop = () => {
       rx += (x - rx) * 0.16;
       ry += (y - ry) * 0.16;
+      ax += (x - ax) * 0.045;
+      ay += (y - ay) * 0.045;
       if (visible) {
         ring.style.left = `${rx}px`;
         ring.style.top = `${ry}px`;
+        if (aura) {
+          aura.style.transform = `translate3d(${ax.toFixed(1)}px, ${ay.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        }
       }
       requestAnimationFrame(loop);
     };
@@ -239,7 +254,7 @@
      ------------------------------------------------------------------------ */
   (function initTilt() {
     if (!finePointer.matches || reduceMotion.matches) return;
-    $$('[data-tilt]').forEach((el) => {
+    [...$$('[data-tilt]'), ...$$('.contact-card')].forEach((el) => {
       const max = Number(el.dataset.tiltMax) || 6;
       let frame = 0;
       const reset = () => {
@@ -258,24 +273,104 @@
           el.classList.add('is-tilting');
           el.style.setProperty('--rx', `${((0.5 - py) * max).toFixed(2)}deg`);
           el.style.setProperty('--ry', `${((px - 0.5) * max).toFixed(2)}deg`);
-          if (el.classList.contains('bento-card')) {
-            el.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
-            el.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
-          }
+          el.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
+          el.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
         });
       });
       el.addEventListener('pointerleave', reset);
     });
 
-    $$('.magnetic').forEach((el) => {
+    const magneticEls = new Set([...$$('.magnetic'), ...$$('.platform-btn'), ...$$('.download-cta .btn')]);
+    magneticEls.forEach((el) => {
       el.addEventListener('pointermove', (event) => {
         const rect = el.getBoundingClientRect();
         const dx = (event.clientX - (rect.left + rect.width / 2)) / rect.width;
         const dy = (event.clientY - (rect.top + rect.height / 2)) / rect.height;
-        el.style.translate = `${(dx * 7).toFixed(1)}px ${(dy * 5).toFixed(1)}px`;
+        el.style.translate = `${(dx * 6).toFixed(1)}px ${(dy * 4).toFixed(1)}px`;
       });
       el.addEventListener('pointerleave', () => { el.style.translate = '0px 0px'; });
     });
+  })();
+
+  /* ------------------------------------------------------------------------
+     Hero parallax (pointer) + click sparks + scroll glow
+     ------------------------------------------------------------------------ */
+  (function initHeroParallax() {
+    if (reduceMotion.matches || !finePointer.matches) return;
+    const hero = $('.hero');
+    if (!hero) return;
+    let tx = 0;
+    let ty = 0;
+    let cx = 0;
+    let cy = 0;
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      cx += (tx - cx) * 0.12;
+      cy += (ty - cy) * 0.12;
+      hero.style.setProperty('--hx', cx.toFixed(4));
+      hero.style.setProperty('--hy', cy.toFixed(4));
+      if (Math.abs(tx - cx) > 0.001 || Math.abs(ty - cy) > 0.001) frame = requestAnimationFrame(apply);
+    };
+    const kick = () => { if (!frame) frame = requestAnimationFrame(apply); };
+    hero.addEventListener('pointermove', (event) => {
+      const rect = hero.getBoundingClientRect();
+      tx = Math.max(-0.5, Math.min(0.5, (event.clientX - rect.left) / rect.width - 0.5));
+      ty = Math.max(-0.5, Math.min(0.5, (event.clientY - rect.top) / rect.height - 0.5));
+      kick();
+    }, { passive: true });
+    hero.addEventListener('pointerleave', () => { tx = 0; ty = 0; kick(); }, { passive: true });
+  })();
+
+  (function initClickSparks() {
+    const layer = $('#sparkLayer');
+    if (!layer || reduceMotion.matches) return;
+    const palette = ['#d7ff73', '#f2f5ec', '#9ec5ff', '#d7ff73'];
+    const spawn = (event) => {
+      const target = event.target instanceof Element ? event.target.closest('a.btn, button, .platform-card, .contact-card, .bento-card') : null;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const x = event.clientX || rect.left + rect.width / 2;
+      const y = event.clientY || rect.top + rect.height / 2;
+      const count = target.matches('.bento-card, .platform-card') ? 8 : 12;
+      for (let i = 0; i < count; i += 1) {
+        const spark = document.createElement('span');
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.7;
+        const dist = 24 + Math.random() * 46;
+        spark.className = 'spark';
+        spark.style.left = `${x}px`;
+        spark.style.top = `${y}px`;
+        spark.style.background = palette[Math.floor(Math.random() * palette.length)];
+        spark.style.setProperty('--dx', `${Math.cos(angle) * dist}px`);
+        spark.style.setProperty('--dy', `${Math.sin(angle) * dist}px`);
+        spark.style.setProperty('--s', `${(0.55 + Math.random() * 0.7).toFixed(2)}`);
+        layer.appendChild(spark);
+        window.setTimeout(() => spark.remove(), 760);
+      }
+      target.classList.add('is-pinged');
+      window.setTimeout(() => target.classList.remove('is-pinged'), 520);
+    };
+    document.addEventListener('pointerdown', spawn, { passive: true });
+  })();
+
+  (function initScrollGlow() {
+    if (reduceMotion.matches) return;
+    const glow = $('.scroll-glow');
+    if (!glow) return;
+    let ticking = false;
+    const update = () => {
+      ticking = false;
+      const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      const p = Math.min(1, Math.max(0, (window.scrollY || 0) / max));
+      root.style.setProperty('--scroll-p', p.toFixed(4));
+      glow.style.transform = `translate3d(0, ${(p * 70).toFixed(1)}vh, 0)`;
+    };
+    window.addEventListener('scroll', () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(update);
+    }, { passive: true });
+    update();
   })();
 
   /* ------------------------------------------------------------------------

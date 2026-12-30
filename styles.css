@@ -2207,3 +2207,124 @@ a.contact-card:hover { border-color: var(--lime-line); background: rgba(215, 255
   .contacts { padding: 88px 0 86px; }
   .contacts-grid { grid-template-columns: 1fr; }
 }
+
+/* v0.23.2: интерактив и анимации главной */
+.cursor-aura {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  width: 460px;
+  height: 460px;
+  margin: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(215, 255, 115, .16), rgba(120, 170, 255, .07) 38%, transparent 68%);
+  filter: blur(22px);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .45s ease;
+  will-change: transform;
+}
+.cursor-aura.is-active { opacity: .75; }
+.cursor-aura.is-hover { opacity: 1; }
+.spark-layer { position: fixed; inset: 0; z-index: 9996; overflow: hidden; pointer-events: none; }
+.spark {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  animation: spark-burst .72s cubic-bezier(.16, .8, .3, 1) forwards;
+}
+@keyframes spark-burst {
+  0% { opacity: 1; transform: translate(-50%, -50%) translate(0, 0) scale(var(--s, 1)); }
+  100% { opacity: 0; transform: translate(-50%, -50%) translate(var(--dx, 0), var(--dy, 0)) scale(0); }
+}
+.is-pinged { animation: ping-lime .5s ease-out; }
+@keyframes ping-lime {
+  0% { box-shadow: 0 0 0 0 rgba(215, 255, 115, .35); }
+  100% { box-shadow: 0 0 0 14px rgba(215, 255, 115, 0); }
+}
+.hero { --hx: 0; --hy: 0; }
+.hero-glow--one { transform: translate3d(calc(var(--hx) * 52px), calc(var(--hy) * 42px), 0); will-change: transform; }
+.hero-glow--two { transform: translate3d(calc(var(--hx) * -38px), calc(var(--hy) * -30px), 0); will-change: transform; }
+.hero-grid-bg { transform: translate3d(calc(var(--hx) * -14px), calc(var(--hy) * -12px), 0); will-change: transform; }
+.hero-copy { transform: translate3d(calc(var(--hx) * -8px), calc(var(--hy) * -6px), 0); will-change: transform; }
+.scroll-glow {
+  position: absolute;
+  z-index: 0;
+  left: 12%;
+  top: 0;
+  width: 76%;
+  height: 360px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(215, 255, 115, .09), rgba(120, 170, 255, .035) 42%, transparent 70%);
+  filter: blur(36px);
+  pointer-events: none;
+  will-change: transform;
+}
+.brand:hover .brand-mark svg { transform: rotate(-6deg) scale(1.06); }
+.brand-mark svg { transition: transform .35s cubic-bezier(.2, .8, .2, 1); }
+.hero-title .lime { animation: lime-pulse 3.8s ease-in-out infinite; }
+@keyframes lime-pulse {
+  0%, 100% { text-shadow: 0 0 0 rgba(215, 255, 115, 0); }
+  50% { text-shadow: 0 0 34px rgba(215, 255, 115, .35); }
+}
+.platform-card { position: relative; overflow: hidden; }
+.platform-card > * { position: relative; z-index: 1; }
+.platform-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(215, 255, 115, .13), transparent 55%);
+  opacity: 0;
+  transition: opacity .3s ease;
+  pointer-events: none;
+}
+.platform-card:hover::before, .platform-card.is-tilting::before { opacity: 1; }
+.platform-card:hover .platform-icon { transform: rotate(-5deg) scale(1.05); }
+.platform-icon { transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
+.btn-primary { position: relative; overflow: hidden; }
+.btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, .42) 50%, transparent 75%);
+  transform: translateX(-120%);
+  transition: transform .6s ease;
+  pointer-events: none;
+}
+.btn-primary:hover::after { transform: translateX(120%); }
+.contact-card {
+  position: relative;
+  transform: perspective(950px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transition: transform .25s cubic-bezier(.2, .8, .2, 1), border-color .25s ease, background .25s ease, box-shadow .25s ease;
+  will-change: transform;
+}
+.contact-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), rgba(215, 255, 115, .12), transparent 60%);
+  opacity: 0;
+  transition: opacity .25s ease;
+  pointer-events: none;
+}
+.contact-card:hover::before, .contact-card.is-tilting::before { opacity: 1; }
+a.contact-card:hover { border-color: var(--lime-line); background: rgba(215, 255, 115, .06); transform: perspective(950px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); box-shadow: 0 16px 40px rgba(0, 0, 0, .28); }
+.contact-card > * { position: relative; z-index: 1; }
+.integration-track:hover { animation-play-state: paused; }
+.marquee:hover .marquee-track, .chips:hover .chip-track { animation-play-state: paused; }
+@media (max-width: 960px) {
+  .hero-copy { transform: none; }
+  .contact-card { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cursor-aura, .spark-layer, .scroll-glow { display: none !important; }
+  .hero-glow--one, .hero-glow--two, .hero-grid-bg, .hero-copy, .contact-card { transform: none !important; }
+  .hero-title .lime { animation: none !important; }
+  .btn-primary::after { display: none !important; }
+}
