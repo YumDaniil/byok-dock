@@ -1,7 +1,11 @@
 'use strict';
 
 (() => {
-  const API_BASE = '/work-api';
+  const SITE_DOMAIN = 'byokdock.ru';
+  const hostname = location.hostname || '';
+  const isByokDockSite = hostname === SITE_DOMAIN || hostname.endsWith('.' + SITE_DOMAIN);
+  const API_BASE = isByokDockSite ? 'https://api.byokdock.ru/work-api' : '/work-api';
+  const TOKEN_KEY = 'byok_web_token';
   const DEFAULT_SECTION = 'overview';
   const PAGE_TITLE = 'BYOK Dock - рабочая веб-версия';
   const SECTIONS = [
@@ -28,6 +32,7 @@
 
   const state = {
     view: 'loading',
+    token: readStoredToken(),
     account: null,
     teams: [],
     section: DEFAULT_SECTION,
@@ -201,42 +206,36 @@
      API
      ------------------------------------------------------------------------ */
 
-  function readCookie(name) {
-    const parts = document.cookie ? document.cookie.split(';') : [];
-    for (const rawPart of parts) {
-      const part = rawPart.trim();
-      if (!part) continue;
-      const index = part.indexOf('=');
-      if (index < 0) continue;
-      const key = part.slice(0, index);
-      if (key !== name) continue;
-      const raw = part.slice(index + 1);
-      try {
-        return decodeURIComponent(raw);
-      } catch (_) {
-        return raw;
-      }
+  function readStoredToken() {
+    try {
+      const raw = sessionStorage.getItem(TOKEN_KEY);
+      return typeof raw === 'string' ? raw.trim() : '';
+    } catch (_) {
+      return '';
     }
-    return '';
   }
 
-  async function ensureCsrfToken() {
-    let token = readCookie('byok_web_csrf');
-    if (token) return token;
-
-    // Если cookie ещё не установлена, безопасный GET даст серверу её выставить.
+  function setToken(token) {
+    const value = typeof token === 'string' ? token.trim() : '';
+    state.token = value;
     try {
-      await fetch(API_BASE + '/me', {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-      });
+      if (value) sessionStorage.setItem(TOKEN_KEY, value);
+      else sessionStorage.removeItem(TOKEN_KEY);
     } catch (_) {
-      // Ниже вернём пустой токен: запрос всё равно получит понятную ошибку.
+      // Хранилище недоступно: токен останется только в памяти вкладки.
     }
+  }
 
-    token = readCookie('byok_web_csrf');
+  function clearToken() {
+    setToken('');
+  }
+
+  function storeTokenFromResponse(data) {
+    const token = data && typeof data.token === 'string' ? data.token.trim() : '';
+    if (!token) {
+      throw new ApiError('Сервер не вернул токен сессии.', 0, 'bad_response');
+    }
+    setToken(token);
     return token;
   }
 
@@ -248,16 +247,15 @@
       headers['Content-Type'] = 'application/json';
     }
 
-    if (method !== 'GET' && method !== 'HEAD') {
-      const csrf = await ensureCsrfToken();
-      if (csrf) headers['X-CSRF-Token'] = csrf;
+    if (state.token) {
+      headers.Authorization = 'Bearer ' + state.token;
     }
 
     let response;
     try {
       response = await fetch(API_BASE + path, {
         method,
-        credentials: 'same-origin',
+        credentials: 'omit',
         headers,
         cache: 'no-store',
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -283,6 +281,10 @@
     }
 
     if (!response.ok) {
+      if (response.status === 401) {
+        clearToken();
+        if (!path.startsWith('/auth/') && state.view === 'app') handleAuthLost();
+      }
       const serverError = data && data.error && typeof data.error === 'object' ? data.error : null;
       const message = serverError && typeof serverError.message === 'string' && serverError.message.trim()
         ? serverError.message.trim()
@@ -308,14 +310,20 @@
   }
 
   const api = {
-    login(nick, password) {
-      return request('/auth/login', { method: 'POST', body: { nick, password } });
+    async login(nick, password) {
+      const data = await request('/auth/login', { method: 'POST', body: { nick, password } });
+      storeTokenFromResponse(data);
+      return data;
     },
-    register(nick, password, passwordConfirm) {
-      return request('/auth/register', { method: 'POST', body: { nick, password, passwordConfirm } });
+    async register(nick, password, passwordConfirm) {
+      const data = await request('/auth/register', { method: 'POST', body: { nick, password, passwordConfirm } });
+      storeTokenFromResponse(data);
+      return data;
     },
-    logout() {
-      return request('/auth/logout', { method: 'POST' });
+    async logout() {
+      const data = await request('/auth/logout', { method: 'POST' });
+      clearToken();
+      return data;
     },
     me() {
       return request('/me');
@@ -1047,6 +1055,7 @@
     state.sessionId += 1;
     state.teamsRequest += 1;
     state.keysRequest += 1;
+    clearToken();
     state.account = null;
     state.teams = [];
     state.invite = null;
@@ -1099,12 +1108,18 @@
   }
 
   function handleAuthLost() {
+    if (state.view !== 'app') return;
     resetSessionData();
     history.replaceState(null, '', location.pathname + location.search);
     showAuth('login', 'Сессия истекла. Войдите снова.');
   }
 
   async function start() {
+    if (!state.token) {
+      resetSessionData();
+      showAuth('login', '');
+      return;
+    }
     showLoading('Проверяем сессию...');
     try {
       const data = await api.me();

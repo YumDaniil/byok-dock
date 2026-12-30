@@ -11,10 +11,16 @@ import { CloudError, SESSION_TTL_MS } from './validate.mjs';
  *   - /work, /work/* — статику веб-сборки с SPA-fallback, CSP и защитой от
  *     path traversal.
  *
- * Токен VPS-сессии живёт только в HttpOnly/Secure/SameSite=Lax cookie
- * `byok_web_session`; в JSON он не возвращается. Для изменяющих запросов
- * требуется заголовок X-CSRF-Token, совпадающий с читаемой cookie
- * `byok_web_csrf`, и (если задан) Origin, совпадающий с хостом запроса.
+ * Токен VPS-сессии можно передать двумя способами:
+ *   - `Authorization: Bearer <token>` — для фронтенда на GitHub Pages
+ *     (work.byokdock.ru) и SPA, хранящего токен в sessionStorage;
+ *   - HttpOnly/Secure/SameSite=Lax cookie `byok_web_session` — для обратной
+ *     совместимости с same-origin веб-версией.
+ * login/register возвращают токен сессии и в JSON (`token`), и в cookie.
+ * Для изменяющих запросов с Bearer CSRF не требуется; для cookie-запросов
+ * остаётся double-submit: заголовок X-CSRF-Token, совпадающий с читаемой
+ * cookie `byok_web_csrf`. Origin разрешён, если он входит в allowedOrigins
+ * (CORS для work.byokdock.ru) или совпадает с хостом запроса.
  *
  * В лог пишутся только метод, путь, статус и длительность — без тел,
  * паролей, токенов, cookie и заголовка Authorization.
@@ -30,6 +36,10 @@ export const WEB_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 
 export const WEB_MAX_BODY_BYTES = 64 * 1024;
 export const WEB_AUTH_RATE_LIMIT = 10;
 export const WEB_AUTH_RATE_WINDOW_MS = 60_000;
+export const WEB_DEFAULT_ALLOWED_ORIGINS = Object.freeze(['https://work.byokdock.ru']);
+export const WEB_CORS_ALLOW_HEADERS = 'Authorization, Content-Type, X-CSRF-Token';
+export const WEB_CORS_ALLOW_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS';
+export const WEB_CORS_MAX_AGE = '600';
 
 /** Командные BYOK-ключи веб-версии. Формат ключа и KDF — как в src/auth.mjs. */
 export const WEB_TEAM_KEY_PREFIX = 'byokdock_';
@@ -76,6 +86,20 @@ function headerValue(value) {
     return typeof first === 'string' ? first : '';
   }
   return '';
+}
+
+function normalizeOrigin(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null') return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  return parsed.origin.toLowerCase();
 }
 
 function parseCookies(header) {
@@ -388,7 +412,7 @@ function securityHeaders() {
   };
 }
 
-function sendJson(res, status, payload, { cookies = [], headers = {} } = {}) {
+function writeJson(res, status, payload, { cookies = [], headers = {} } = {}) {
   const body = Buffer.from(JSON.stringify(payload));
   const out = {
     ...securityHeaders(),
@@ -404,7 +428,7 @@ function sendJson(res, status, payload, { cookies = [], headers = {} } = {}) {
 }
 
 function sendError(res, status, message, code, options = {}) {
-  return sendJson(res, status, { ok: false, error: { message, code } }, options);
+  return writeJson(res, status, { ok: false, error: { message, code } }, options);
 }
 
 export function createWebApi({
@@ -415,11 +439,18 @@ export function createWebApi({
   authLimit = WEB_AUTH_RATE_LIMIT,
   authWindowMs = WEB_AUTH_RATE_WINDOW_MS,
   rootHosts = ['work.byokdock.ru'],
+  allowedOrigins = WEB_DEFAULT_ALLOWED_ORIGINS,
   keyEncSecret = undefined,
   keySecretPath = null,
 } = {}) {
   if (!store) throw new Error('Не задано хранилище облачных аккаунтов');
   if (!webDir) webDir = path.join(process.cwd(), 'web');
+
+  const allowedOriginSet = new Set();
+  for (const item of Array.isArray(allowedOrigins) ? allowedOrigins : [allowedOrigins]) {
+    const normalized = normalizeOrigin(item);
+    if (normalized) allowedOriginSet.add(normalized);
+  }
 
   const time = typeof now === 'function' ? () => {
     const value = now();
@@ -462,18 +493,45 @@ export function createWebApi({
     return token;
   }
 
+  function requestOrigin(req) {
+    return normalizeOrigin(headerValue(req.headers && req.headers.origin));
+  }
+
+  function isAllowedOrigin(origin) {
+    return typeof origin === 'string' && allowedOriginSet.has(origin);
+  }
+
+  function corsHeadersForRequest(req) {
+    const origin = requestOrigin(req);
+    if (!isAllowedOrigin(origin)) return {};
+    return {
+      'Access-Control-Allow-Origin': origin,
+      Vary: 'Origin',
+      'Access-Control-Allow-Headers': WEB_CORS_ALLOW_HEADERS,
+      'Access-Control-Allow-Methods': WEB_CORS_ALLOW_METHODS,
+      'Access-Control-Max-Age': WEB_CORS_MAX_AGE,
+    };
+  }
+
+  function bearerTokenFromRequest(req) {
+    const raw = headerValue(req.headers && req.headers.authorization);
+    if (!raw) return null;
+    const match = /^\s*Bearer\s+(\S+)\s*$/i.exec(raw);
+    if (!match) return null;
+    return match[1] || null;
+  }
+
   function checkOrigin(req) {
-    const origin = headerValue(req.headers && req.headers.origin);
-    if (!origin) return;
-    let parsed;
-    try {
-      parsed = new URL(origin);
-    } catch {
+    const rawOrigin = headerValue(req.headers && req.headers.origin);
+    if (!rawOrigin) return;
+    const origin = normalizeOrigin(rawOrigin);
+    if (!origin) {
       throw new CloudError('Запрос с недопустимого источника', 'ORIGIN_MISMATCH', 403);
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new CloudError('Запрос с недопустимого источника', 'ORIGIN_MISMATCH', 403);
-    }
+    // Фронтенд на GitHub Pages (work.byokdock.ru) обращается к api.byokdock.ru
+    // с другого origin — он в списке разрешённых.
+    if (isAllowedOrigin(origin)) return;
+    const parsed = new URL(origin);
     const allowed = new Set();
     const host = headerValue(req.headers && req.headers.host).trim().toLowerCase();
     if (host) allowed.add(host);
@@ -498,6 +556,8 @@ export function createWebApi({
   }
 
   function sessionTokenFromRequest(req) {
+    const bearer = bearerTokenFromRequest(req);
+    if (bearer) return bearer;
     const cookies = parseCookies(req.headers && req.headers.cookie);
     const token = cookies[WEB_SESSION_COOKIE];
     return typeof token === 'string' && token ? token : null;
@@ -510,16 +570,45 @@ export function createWebApi({
     return { token, auth };
   }
 
-  async function handleApi(req, res, pathname, method) {
+  async function handleApi(req, res, pathname, method, cors = {}) {
+    // Локальная обёртка: CORS-заголовки добавляются к каждому JSON-ответу,
+    // включая ошибки (их отправляет dispatch через sendError с теми же cors).
+    const sendJson = (target, status, payload, options = {}) => writeJson(target, status, payload, {
+      ...options,
+      headers: { ...cors, ...((options && options.headers) || {}) },
+    });
+
+    if (method === 'OPTIONS') {
+      const rawOrigin = headerValue(req.headers && req.headers.origin);
+      if (rawOrigin) {
+        const origin = normalizeOrigin(rawOrigin);
+        if (!isAllowedOrigin(origin)) {
+          throw new CloudError('Запрос с недопустимого источника', 'ORIGIN_MISMATCH', 403);
+        }
+        res.writeHead(204, { ...cors, 'Cache-Control': 'no-store' });
+        res.end();
+        return 204;
+      }
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      res.end();
+      return 204;
+    }
+
     const unsafe = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
     const cookies = [];
 
     if (unsafe) {
       checkOrigin(req);
-      if (pathname === '/work-api/auth/register' || pathname === '/work-api/auth/login') {
-        if (method === 'POST') authLimiter(rateLimitKeyOf(req));
+      const isAuthEndpoint = pathname === '/work-api/auth/register' || pathname === '/work-api/auth/login';
+      if (isAuthEndpoint && method === 'POST') authLimiter(rateLimitKeyOf(req));
+      // Bearer-запросы (фронтенд на GitHub Pages) не подвержены CSRF: браузер
+      // не прикладывает Authorization автоматически. Cookie-запросы проходят
+      // прежний double-submit, кроме login/register с разрешённого Origin:
+      // кросс-доменный SPA не может прочитать CSRF-cookie api.byokdock.ru.
+      if (!bearerTokenFromRequest(req)) {
+        const allowedAuthOrigin = isAuthEndpoint && isAllowedOrigin(requestOrigin(req));
+        if (!allowedAuthOrigin) verifyCsrf(req);
       }
-      verifyCsrf(req);
     } else {
       // Любой безопасный GET/HEAD выдаёт читаемую CSRF-cookie, чтобы клиент
       // мог начать сессию (страница /work/, GET /work-api/csrf, /me и т.д.).
@@ -545,7 +634,7 @@ export function createWebApi({
       const csrf = csrfTokenFromRequest(req) || crypto.randomBytes(32).toString('hex');
       cookies.push(cookieString(WEB_SESSION_COOKIE, token, { httpOnly: true }));
       cookies.push(cookieString(WEB_CSRF_COOKIE, csrf, { httpOnly: false }));
-      return sendJson(res, 201, { ok: true, account: webAccount(result.account) }, { cookies });
+      return sendJson(res, 201, { ok: true, account: webAccount(result.account), token }, { cookies });
     }
 
     if (pathname === '/work-api/auth/login') {
@@ -559,7 +648,7 @@ export function createWebApi({
       const csrf = csrfTokenFromRequest(req) || crypto.randomBytes(32).toString('hex');
       cookies.push(cookieString(WEB_SESSION_COOKIE, token, { httpOnly: true }));
       cookies.push(cookieString(WEB_CSRF_COOKIE, csrf, { httpOnly: false }));
-      return sendJson(res, 200, { ok: true, account: webAccount(result.account) }, { cookies });
+      return sendJson(res, 200, { ok: true, account: webAccount(result.account), token }, { cookies });
     }
 
     if (pathname === '/work-api/auth/logout') {
@@ -721,11 +810,11 @@ export function createWebApi({
     throw new CloudError('Маршрут не найден', 'NOT_FOUND', 404);
   }
 
-  function notFoundStatic(res) {
-    return sendError(res, 404, 'Файл не найден', 'NOT_FOUND');
+  function notFoundStatic(res, cors = {}) {
+    return sendError(res, 404, 'Файл не найден', 'NOT_FOUND', { headers: cors });
   }
 
-  async function handleStatic(req, res, pathname, method, rootMode = false) {
+  async function handleStatic(req, res, pathname, method, rootMode = false, cors = {}) {
     if (method !== 'GET' && method !== 'HEAD') throw methodNotAllowed('GET, HEAD');
     const cookies = [];
     ensureCsrfCookie(req, cookies);
@@ -734,6 +823,7 @@ export function createWebApi({
       const target = pathname.slice('/work'.length) || '/';
       const headers = {
         ...securityHeaders(),
+        ...cors,
         Location: target,
         'Cache-Control': 'no-cache',
         'Content-Length': 0,
@@ -747,6 +837,7 @@ export function createWebApi({
     if (!rootMode && pathname === '/work') {
       const headers = {
         ...securityHeaders(),
+        ...cors,
         Location: '/work/',
         'Cache-Control': 'no-cache',
         'Content-Length': 0,
@@ -781,9 +872,9 @@ export function createWebApi({
     try {
       rootReal = await fs.promises.realpath(rootDir);
       const rootStat = await fs.promises.stat(rootReal);
-      if (!rootStat.isDirectory()) return notFoundStatic(res);
+      if (!rootStat.isDirectory()) return notFoundStatic(res, cors);
     } catch {
-      return notFoundStatic(res);
+      return notFoundStatic(res, cors);
     }
 
     const candidate = path.resolve(rootDir, rel);
@@ -797,25 +888,26 @@ export function createWebApi({
       real = await fs.promises.realpath(candidate);
       if (!real.startsWith(rootReal + path.sep)) {
         // Симлинк, ведущий за пределы webDir, не отдаём.
-        return notFoundStatic(res);
+        return notFoundStatic(res, cors);
       }
       stat = await fs.promises.stat(real);
-      if (!stat.isFile()) return notFoundStatic(res);
+      if (!stat.isFile()) return notFoundStatic(res, cors);
     } catch {
-      return notFoundStatic(res);
+      return notFoundStatic(res, cors);
     }
 
     let data;
     try {
       data = await fs.promises.readFile(real);
     } catch {
-      return notFoundStatic(res);
+      return notFoundStatic(res, cors);
     }
 
     const ext = path.extname(rel).toLowerCase();
     const isHtml = ext === '.html' || ext === '.htm';
     const headers = {
       ...securityHeaders(),
+      ...cors,
       'Content-Type': CONTENT_TYPES[ext] || 'application/octet-stream',
       'Content-Length': data.length,
       'Cache-Control': isHtml ? 'no-cache' : 'public, max-age=300',
@@ -831,28 +923,30 @@ export function createWebApi({
   async function dispatch(req, res, { pathname, method, isApi, rootMode = false }) {
     const started = time();
     let status = 500;
+    const cors = corsHeadersForRequest(req);
     const safeCookies = () => {
       const list = [];
-      if (isApi && method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') {
+      const safeMethod = method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE' && method !== 'OPTIONS';
+      if (isApi && safeMethod) {
         ensureCsrfCookie(req, list);
       }
       return list;
     };
     try {
       if (closed) throw new CloudError('Веб-API остановлен', 'WEB_API_CLOSED', 503);
-      if (isApi) status = await handleApi(req, res, pathname, method);
-      else status = await handleStatic(req, res, pathname, method, rootMode);
+      if (isApi) status = await handleApi(req, res, pathname, method, cors);
+      else status = await handleStatic(req, res, pathname, method, rootMode, cors);
     } catch (err) {
       if (res.headersSent || res.writableEnded) {
         status = res.statusCode || status;
       } else if (err instanceof CloudError) {
         status = err.status || 400;
-        const headers = {};
+        const headers = { ...cors };
         if (err.allow) headers.Allow = err.allow;
         sendError(res, status, err.message, err.code, { headers, cookies: safeCookies() });
       } else {
         status = 500;
-        sendError(res, 500, 'Внутренняя ошибка сервера', 'INTERNAL', { cookies: safeCookies() });
+        sendError(res, 500, 'Внутренняя ошибка сервера', 'INTERNAL', { headers: cors, cookies: safeCookies() });
       }
     } finally {
       if (typeof log === 'function') {

@@ -221,7 +221,7 @@ test('v0.23 web-api: cookie-сессии, CSRF, аккаунт, команды, 
     assert.equal(res.status, 403);
     assert.equal(res.json.error.code, 'ORIGIN_MISMATCH');
 
-    // --- Register: cookie-сессия, без токена в JSON ---
+    // --- Register: cookie-сессия и токен сессии в JSON (для Bearer-клиента) ---
     res = await request(port, '/work-api/auth/register', {
       method: 'POST', headers: jar.csrfHeaders({ Origin: origin }), body: regBody('web_user'),
     });
@@ -232,7 +232,7 @@ test('v0.23 web-api: cookie-сессии, CSRF, аккаунт, команды, 
     assert.ok(res.json.account.createdAt);
     assert.equal(res.json.account.updatedAt, undefined);
     assert.equal(res.json.session, undefined);
-    assert.equal(JSON.stringify(res.json).includes('byokcloud_'), false, 'токен сессии не возвращается в JSON');
+    assert.match(res.json.token, /^byokcloud_[0-9a-f]{64}$/, 'register возвращает session token в JSON');
     assert.equal(JSON.stringify(res.json).includes('password-one'), false);
     assert.equal(JSON.stringify(res.json).includes('recoveryCodes'), false);
 
@@ -378,7 +378,7 @@ test('v0.23 web-api: cookie-сессии, CSRF, аккаунт, команды, 
     assert.equal(res.status, 200);
     assert.equal(res.json.ok, true);
     assert.equal(res.json.account.nick, 'web_user');
-    assert.equal(JSON.stringify(res.json).includes('byokcloud_'), false);
+    assert.match(res.json.token, /^byokcloud_[0-9a-f]{64}$/);
     const loginSessionLine = res.setCookies.find((line) => line.startsWith('byok_web_session='));
     assert.ok(loginSessionLine);
     assert.match(loginSessionLine, /HttpOnly/i);
