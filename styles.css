@@ -2180,3 +2180,30 @@ html:not(.js) [data-reveal] { opacity: 1; }
   .download-cta__actions { flex-direction: column; width: 100%; }
   .download-cta__actions .btn { width: 100%; }
 }
+
+/* Контакты */
+.contacts { padding: 120px 0 120px; }
+.contacts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.contact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel, rgba(255, 255, 255, .035));
+  text-decoration: none;
+  transition: border-color .25s ease, transform .25s ease, background .25s ease;
+}
+a.contact-card:hover { border-color: var(--lime-line); background: rgba(215, 255, 115, .06); transform: translateY(-2px); }
+.contact-addr { color: var(--lime); font-family: var(--mono); font-size: 13px; letter-spacing: -.01em; }
+.contact-desc { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.contact-card--static { opacity: .78; }
+@media (max-width: 700px) {
+  .contacts { padding: 88px 0 86px; }
+  .contacts-grid { grid-template-columns: 1fr; }
+}
