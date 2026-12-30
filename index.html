@@ -128,6 +128,7 @@
       <div class="hero-glow hero-glow--two" aria-hidden="true"></div>
       <div class="hero-grid-bg" aria-hidden="true"></div>
       <div class="scroll-glow" aria-hidden="true"></div>
+      <div class="hero-dust" aria-hidden="true"><i style="--x:8%;--y:24%;--d:0s"></i><i style="--x:21%;--y:64%;--d:1.2s"></i><i style="--x:34%;--y:18%;--d:2.1s"></i><i style="--x:47%;--y:78%;--d:.6s"></i><i style="--x:58%;--y:12%;--d:2.8s"></i><i style="--x:69%;--y:56%;--d:1.7s"></i><i style="--x:78%;--y:28%;--d:3.3s"></i><i style="--x:88%;--y:72%;--d:.3s"></i><i style="--x:93%;--y:40%;--d:2.4s"></i><i style="--x:14%;--y:88%;--d:3.8s"></i><i style="--x:41%;--y:42%;--d:1.5s"></i><i style="--x:63%;--y:86%;--d:2.6s"></i></div>
 
       <div class="container hero-grid">
         <div class="hero-copy">
@@ -137,6 +138,7 @@
             <span class="hero-line">Весь AI - <em>в доке</em></span>
           </h1>
           <p class="lead">Облачный OpenAI-совместимый шлюз для ваших API-ключей. Один ключ <code>byokdock_…</code> для всех инструментов, агентов и команды. Ключи провайдеров остаются на вашем устройстве, а запросы выполняет онлайн-устройство.</p>
+          <p class="hero-rotator" aria-live="polite">Один ключ для <span class="hero-rotator__word" id="rotatorWord">Hermes Agent</span></p>
 
           <div class="hero-cta">
             <a class="btn btn-primary btn-lg magnetic" href="/download/">
@@ -436,7 +438,7 @@
             <div class="terminal-card__head">
               <span class="window-dots window-dots--dark" aria-hidden="true"><i></i><i></i><i></i></span>
               <span>terminal</span>
-              <span class="terminal-card__demo">демо-запись</span>
+              <button class="term-replay" id="termReplay" type="button" aria-label="Повторить демонстрацию">↻ Повторить</button>
             </div>
             <div class="terminal-body" id="terminalBody" aria-label="Демонстрация запуска BYOK Dock">
               <div class="term-line term-line--cmd" data-term-line="cmd">byokdock serve</div>
@@ -561,6 +563,15 @@
       </div>
     </section>
   </main>
+
+  <nav class="section-dots" aria-label="Разделы страницы">
+    <a href="#features" data-dot="features" aria-label="Возможности"><span></span></a>
+    <a href="#how" data-dot="how" aria-label="Как работает"><span></span></a>
+    <a href="#platforms" data-dot="platforms" aria-label="Платформы"><span></span></a>
+    <a href="#security" data-dot="security" aria-label="Безопасность"><span></span></a>
+    <a href="#faq" data-dot="faq" aria-label="Вопросы"><span></span></a>
+    <a href="#contacts" data-dot="contacts" aria-label="Контакты"><span></span></a>
+  </nav>
 
   <footer class="site-footer">
     <div class="container footer-grid">
