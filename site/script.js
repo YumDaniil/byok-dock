@@ -423,16 +423,24 @@
     const lineEls = $$('[data-term-line]', terminal);
     if (!lineEls.length) return;
     const lines = lineEls.map((el) => ({ el, text: el.textContent, isCmd: el.classList.contains('term-line--cmd') }));
-    if (reduceMotion.matches) return;
+    const replay = $('#termReplay');
+    if (reduceMotion.matches) {
+      if (replay) replay.hidden = true;
+      return;
+    }
 
     lineEls.forEach((el) => { el.textContent = ''; });
     let started = false;
+    let running = false;
+    let seq = 0;
 
-    const run = async () => {
+    const run = async (token) => {
       for (const line of lines) {
+        if (token !== seq) return;
         if (!line.isCmd) await wait(240);
         const perChar = line.isCmd ? 26 : 9;
         for (let i = 1; i <= line.text.length; i += 1) {
+          if (token !== seq) return;
           line.el.textContent = line.text.slice(0, i);
           await wait(perChar);
         }
@@ -440,14 +448,27 @@
       }
     };
 
-    const start = () => {
-      if (started) return;
+    const start = (force = false) => {
+      if (!force && started) return;
+      if (running) return;
       started = true;
-      run().catch(() => {
+      running = true;
+      seq += 1;
+      const token = seq;
+      lineEls.forEach((el) => { el.textContent = ''; });
+      if (replay) replay.disabled = true;
+      run(token).catch(() => {
+        if (token !== seq) return;
         // В случае сбоя просто показываем финальный текст.
         lineEls.forEach((el, i) => { el.textContent = lines[i].text; });
+      }).finally(() => {
+        if (token !== seq) return;
+        running = false;
+        if (replay) replay.disabled = false;
       });
     };
+
+    if (replay) replay.addEventListener('click', () => start(true));
 
     if (!('IntersectionObserver' in window)) {
       start();
@@ -461,6 +482,51 @@
       });
     }, { threshold: 0.25 });
     observer.observe(terminal);
+  })();
+
+  /* ------------------------------------------------------------------------
+     Hero rotator + section dots
+     ------------------------------------------------------------------------ */
+  (function initRotator() {
+    const word = $('#rotatorWord');
+    if (!word || reduceMotion.matches) return;
+    const words = ['Hermes Agent', 'OpenCode', 'Cline', 'Continue', 'Goose', 'LibreChat', 'Jan', 'Cherry Studio'];
+    let index = 0;
+    window.setInterval(() => {
+      index = (index + 1) % words.length;
+      word.classList.add('is-switching');
+      window.setTimeout(() => {
+        word.textContent = words[index];
+        word.classList.remove('is-switching');
+      }, 220);
+    }, 2400);
+  })();
+
+  (function initSectionDots() {
+    const dots = $$('.section-dots a[data-dot]');
+    if (!dots.length) return;
+    dots.forEach((dot) => {
+      dot.addEventListener('click', (event) => {
+        const id = dot.dataset.dot;
+        const target = id ? document.getElementById(id) : null;
+        if (!target) return;
+        event.preventDefault();
+        target.scrollIntoView({ behavior: reduceMotion.matches ? 'auto' : 'smooth', block: 'start' });
+        if (history.replaceState) history.replaceState(null, '', `#${id}`);
+      });
+    });
+    if (!('IntersectionObserver' in window)) return;
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        const id = entry.target.id;
+        dots.forEach((dot) => dot.classList.toggle('is-active', dot.dataset.dot === id));
+      });
+    }, { rootMargin: '-38% 0px -55% 0px', threshold: 0 });
+    dots.forEach((dot) => {
+      const section = dot.dataset.dot ? document.getElementById(dot.dataset.dot) : null;
+      if (section) observer.observe(section);
+    });
   })();
 
   /* ------------------------------------------------------------------------
