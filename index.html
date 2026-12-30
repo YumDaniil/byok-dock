@@ -468,14 +468,55 @@
           <p class="section-lead" data-reveal style="--i:2">Скачайте приложение для macOS, Windows или Linux. Или откройте веб-версию beta прямо в браузере.</p>
         </div>
 
-        <div class="download-cta" data-reveal>
-          <p class="download-cta__text">Скачивание вынесено на отдельную страницу: она сама определит вашу систему и предложит нужный файл, а остальные варианты оставит ниже.</p>
-          <div class="download-cta__actions">
-            <a class="btn btn-primary btn-xl magnetic" href="/download/">Перейти к скачиванию</a>
-            <a class="btn btn-ghost btn-xl" href="https://work.byokdock.ru/">Открыть веб-версию <span aria-hidden="true">↗</span></a>
-          </div>
-          <p class="download-cta__note">Версия 0.23.2 · macOS, Windows, Linux · веб-версия beta</p>
+        <div class="platform-grid">
+          <article class="platform-card tilt" data-tilt data-tilt-max="4" data-reveal style="--i:0">
+            <div class="platform-top">
+              <span class="platform-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 20h8M12 17v3"/></svg>
+              </span>
+              <span class="platform-version">v0.23.2</span>
+            </div>
+            <h3>macOS</h3>
+            <p>Нативное приложение на SwiftUI и WKWebView. Автозапись конфигураций 11 интеграций и всё управление устройствами.</p>
+            <div class="platform-meta"><span>arm64</span><i></i><span>44 МБ</span><i></i><span>ZIP</span></div>
+            <a class="btn btn-primary platform-btn" href="/download/">
+              Скачать для macOS
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </article>
+          <article class="platform-card tilt" data-tilt data-tilt-max="4" data-reveal style="--i:1">
+            <div class="platform-top">
+              <span class="platform-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 20h8M12 17v3"/></svg>
+              </span>
+              <span class="platform-version">v0.23.2</span>
+            </div>
+            <h3>Windows</h3>
+            <p>Electron-оболочка со встроенным Node.js. Готовые карточки копирования для интеграций и управление ключами.</p>
+            <div class="platform-meta"><span>x64</span><i></i><span>182 МБ</span><i></i><span>ZIP</span></div>
+            <a class="btn btn-ghost platform-btn" href="/download/">
+              Скачать для Windows
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </article>
+          <article class="platform-card tilt" data-tilt data-tilt-max="4" data-reveal style="--i:2">
+            <div class="platform-top">
+              <span class="platform-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 20h8M12 17v3"/></svg>
+              </span>
+              <span class="platform-version">v0.23.2</span>
+            </div>
+            <h3>Linux</h3>
+            <p>Та же Electron-оболочка и встроенный Node.js. Запуск через <code>start-linux.sh</code>, трей - если поддерживает окружение.</p>
+            <div class="platform-meta"><span>x64</span><i></i><span>166 МБ</span><i></i><span>ZIP</span></div>
+            <a class="btn btn-ghost platform-btn" href="/download/">
+              Скачать для Linux
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </article>
         </div>
+
+        <p class="platform-note" data-reveal>Кнопки ведут на <a href="/download/">byokdock.ru/download</a> - там страница сама определит вашу систему и предложит нужный файл. Веб-версия beta открывается в браузере: <a href="https://work.byokdock.ru/">work.byokdock.ru</a>.</p>
       </div>
     </section>
 
