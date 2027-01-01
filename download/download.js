@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var VERSION = '0.23.2';
+  var VERSION = '1.0.0';
   var BASE = 'https://github.com/YumDaniil/byok-dock/releases/download/v' + VERSION + '/BYOK.Dock-' + VERSION + '-';
   var OS = {
     mac: {
