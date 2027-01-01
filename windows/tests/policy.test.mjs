@@ -20,7 +20,7 @@ import { MemoryCredentials, SafeStorageCredentials } from '../src/credentials.mj
 
 test('windows: версия и настройки 1.0.0', () => {
   assert.equal(APP_VERSION, '1.0.0');
-  assert.equal(APP_BUILD, '29');
+  assert.equal(APP_BUILD, '30');
   const def = defaultSettings();
   assert.equal(def.port, 8787);
   assert.equal(def.mode, 'local');
