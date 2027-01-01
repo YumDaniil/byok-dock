@@ -318,7 +318,7 @@ test('windows first-run без пароля: мастер-ключ v2, серв�
     assert.equal(fs.existsSync(path.join(userData, 'vault-password.bin')), false);
 
     const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
-    assert.deepEqual(health, { ok: true, version: '0.23.2' });
+    assert.deepEqual(health, { ok: true, version: '1.0.0' });
     const stopped = await bridge.handle({ command: 'server.stop' });
     assert.equal(stopped.server.state, 'stopped');
   } finally {

@@ -321,7 +321,7 @@
     analyticsForbidden: false,
     analyticsBusy: false,
     analyticsLimit: { keyId: 'hub', period: 'day', tokenLimit: '', behavior: 'hard', enabled: true, subjectKind: '', subjectId: '' },
-    /* v0.23.2: облачный аккаунт и синхронизация через VPS */
+    /* v1.0.0: облачный аккаунт и синхронизация через VPS */
     cloudStatus: null,
     cloudStatusLoaded: false,
     cloudStatusLoading: false,
@@ -338,15 +338,15 @@
     cloudAnalytics: null,
     cloudAnalyticsError: null,
     cloudAnalyticsLoading: false,
-    /* v0.23.2: облачные команды, приглашения и покрытие синхронизации */
+    /* v1.0.0: облачные команды, приглашения и покрытие синхронизации */
     cloudTeams: [],
     cloudTeamsError: null,
     cloudInvite: null,
-    /* v0.23.2: облачный шлюз VPS -> устройство */
+    /* v1.0.0: облачный шлюз VPS -> устройство */
     cloudGateway: null,
     cloudGatewayTimer: null,
     cloudGatewayPolling: false,
-    /* v0.23.2: раздел API-ключи — две вкладки и черновики форм */
+    /* v1.0.0: раздел API-ключи — две вкладки и черновики форм */
     apiKeysTab: 'personal',
     apiKeysOutsideList: null,
     apiKeysDraft: { outsideLabel: '', teamId: '', teamLabel: '' },
@@ -593,7 +593,7 @@
     const status = appStatusInfo();
     if (status && status.app && status.app.version) return status.app.version;
     if (state.summary && state.summary.version) return state.summary.version;
-    return '0.23.2';
+    return '1.0.0';
   }
 
   function activePortNumber() {
@@ -1172,7 +1172,7 @@
     loadView(view, { silent });
   }
 
-  /* v0.23.2: горячие клавиши — разделы, настройки и масштаб */
+  /* v1.0.0: горячие клавиши — разделы, настройки и масштаб */
   const HOTKEY_VIEWS = ['overview', 'providers', 'models', 'integrations', 'analytics', 'account', 'settings'];
   const UI_ZOOM_MIN = 0.8;
   const UI_ZOOM_MAX = 1.6;
@@ -1638,7 +1638,7 @@
     )).join('');
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.23.2 · токены</p>
+        <p class="eyebrow">v1.0.0 · токены</p>
         <h2>Аналитика</h2>
         <p class="section-sub">Расход по BYOK-ключам, устройствам, команде, моделям и провайдерам. Промпты и ответы не сохраняются — только метаданные и число токенов.</p>
       </div>
@@ -2261,7 +2261,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.23.2: облачный аккаунт и синхронизация через VPS                */
+  /* v1.0.0: облачный аккаунт и синхронизация через VPS                */
   /* ------------------------------------------------------------------ */
 
   const CLOUD_PREF_KEYS = ['theme', 'accent', 'zoom'];
@@ -2275,7 +2275,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.23.2: обязательный облачный аккаунт - гейт разделов             */
+  /* v1.0.0: обязательный облачный аккаунт - гейт разделов             */
   /* ------------------------------------------------------------------ */
 
   /* cloud-gate:start */
@@ -2622,7 +2622,7 @@
     const s = state.cloudStatus || {};
     return `<div class="section-head">
       <div>
-        <p class="eyebrow">v0.23.2 · облачный аккаунт</p>
+        <p class="eyebrow">v1.0.0 · облачный аккаунт</p>
         <h2>Аккаунт</h2>
         <p class="section-sub">Облачный аккаунт BYOK Dock: только ник и пароль, сервер синхронизации, облачные команды, привязанные устройства и зашифрованные настройки. Вход обязателен: без облачного аккаунта доступны только вход/регистрация и настройки подключения к серверу.</p>
       </div>
@@ -3665,7 +3665,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* v0.23.2: раздел API-ключи — две вкладки и заметные типы ключей      */
+  /* v1.0.0: раздел API-ключи — две вкладки и заметные типы ключей      */
   /* ------------------------------------------------------------------ */
 
   function apiKeysDraft() {
@@ -5659,9 +5659,9 @@ hermes config set model.base_url ""</pre>`;
     const logsKind = state.logsKind;
     const lines = logsKind ? state.logs[logsKind] : null;
     return `<div class="card card-pad">
-      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '0.23.2')}</span></div>
+      <div class="card-head"><h3>О приложении</h3><span class="badge">v${esc(s.version || app.version || '1.0.0')}</span></div>
       <dl class="about-list">
-        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '0.23.2')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
+        <div><dt>Приложение</dt><dd>BYOK Dock ${esc(s.version || '1.0.0')}${s.bundleVersion ? ` (${esc(s.bundleVersion)})` : ''}</dd></div>
         <div><dt>Локальный UI</dt><dd>byokdock://app/index.html</dd></div>
         <div><dt>Сервер</dt><dd>${ready ? `http://127.0.0.1:${esc(port)}/` : 'остановлен'}</dd></div>
         <div><dt>Папка данных</dt><dd>${esc(s.dataDir || '~/.config/byokdock')}</dd></div>
@@ -6119,7 +6119,7 @@ hermes config set model.base_url ""</pre>`;
         <div><dt>ID устройства</dt><dd><code>${esc(device.deviceId || '—')}</code></dd></div>
         <div><dt>Роль</dt><dd>${esc(roleText)}${team ? ` · права: ${permissionChipsHtml(device.permissions)}` : ''}</dd></div>
         <div><dt>Отпечаток ключа</dt><dd><code>${esc(device.fingerprintShort || device.fingerprint || '—')}</code></dd></div>
-        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '0.23.2')}</dd></div>
+        <div><dt>Версия</dt><dd>${esc(device.version || ds.version || '1.0.0')}</dd></div>
       </dl>
       ${team
         ? `<div class="device-team-line"><strong>${esc(team.name)}</strong> <span class="badge">команда</span> <code>${esc(team.id)}</code></div>${teamForm}`
@@ -7207,7 +7207,7 @@ hermes config set model.base_url ""</pre>`;
         </div>
         <div class="settings-col">
           ${firstRunCardHtml()}
-          ${localityCardHtml('0.23.2')}
+          ${localityCardHtml('1.0.0')}
         </div>
       </div>`;
       return;
@@ -7216,7 +7216,7 @@ hermes config set model.base_url ""</pre>`;
       ? 'prefix'
       : 'plain';
     const pending = Boolean(state.modePending);
-    const version = state.summary && state.summary.version ? state.summary.version : '0.23.2';
+    const version = state.summary && state.summary.version ? state.summary.version : '1.0.0';
     const modeButtons = `
       <button type="button" class="${mode === 'plain' ? 'is-active' : ''}" data-action="set-mode" data-mode="plain" aria-pressed="${mode === 'plain'}" ${pending ? 'disabled' : ''}>alias/model</button>
       <button type="button" class="${mode === 'prefix' ? 'is-active' : ''}" data-action="set-mode" data-mode="prefix" aria-pressed="${mode === 'prefix'}" ${pending ? 'disabled' : ''}>[провайдер] название</button>`;

@@ -7,7 +7,7 @@ import { readCloudTeamKeyAuthRecords, writeCloudTeamKeyAuthRecords } from './clo
 import { DEFAULT_CLOUD_URL } from './cloud-client.mjs';
 
 /**
- * Агент облачного шлюза на устройстве (v0.23.2).
+ * Агент облачного шлюза на устройстве (v1.0.0).
  *
  * Держит исходящий WSS-туннель к VPS (`/v1/gateway/ws`), регистрирует только
  * scrypt-хеши BYOK-ключей (без сырых ключей и vault) и пересылает запросы

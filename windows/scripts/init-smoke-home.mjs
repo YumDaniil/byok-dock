@@ -28,7 +28,7 @@ const authMod = await import(pathToFileURL(path.join(appDir, 'src', 'auth.mjs'))
 fs.mkdirSync(home, { recursive: true });
 const hubKey = authMod.generateHubKey();
 configMod.saveConfig(home, {
-  version: '0.23.2',
+  version: '1.0.0',
   createdAt: new Date().toISOString(),
   ...authMod.createHubKeyRecord(hubKey),
   modelDisplayMode: 'plain',

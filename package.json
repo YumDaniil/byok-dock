@@ -1,6 +1,6 @@
 {
   "name": "byokdock",
-  "version": "0.23.2",
+  "version": "1.0.0",
   "description": "BYOK Dock — локальный OpenAI-совместимый шлюз для ваших API-ключей",
   "type": "module",
   "license": "MIT",

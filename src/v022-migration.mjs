@@ -5,7 +5,7 @@ import { TeamStore } from './team.mjs';
 import { PersonalKeyStore } from './personal-keys.mjs';
 
 /**
- * Миграция данных BYOK Dock v0.23.2.
+ * Миграция данных BYOK Dock v1.0.0.
  *
  * 1. Старый ключ хаба из config.json (keyHash/keySalt/keyKdf) становится
  *    личным ключом «Основной» (personal-outside) с тем же хешем — открытый

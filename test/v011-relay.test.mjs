@@ -199,12 +199,12 @@ test('v0.11 relay туннель на loopback: агент ↔ relay ↔ кли�
     const tunnelHealth = await client.requestJson({ method: 'GET', path: '/health' });
     assert.equal(tunnelHealth.status, 200);
     assert.equal(tunnelHealth.json.ok, true);
-    assert.equal(tunnelHealth.json.version, '0.23.2');
+    assert.equal(tunnelHealth.json.version, '1.0.0');
 
     // GET /api/summary с ключом хаба (ключ идёт только внутри E2E-кадра).
     const summary = await client.requestJson({ method: 'GET', path: '/api/summary', headers: { Authorization: `Bearer ${hubKey}` } });
     assert.equal(summary.status, 200);
-    assert.equal(summary.json.version, '0.23.2');
+    assert.equal(summary.json.version, '1.0.0');
     assert.equal(summary.body.toString('utf8').includes(hubKey), false);
 
     // POST /v1/chat/completions через туннель (обычный ответ, без SSE).

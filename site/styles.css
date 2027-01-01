@@ -2160,7 +2160,7 @@ html:not(.js) [data-reveal] { opacity: 1; }
   .release-cd__cell span { font-size: 9px; margin-top: 6px; }
 }
 
-/* v0.23.2: скачивание вынесено на /download/ */
+/* v1.0.0: скачивание вынесено на /download/ */
 .download-cta {
   display: flex;
   flex-direction: column;
@@ -2208,7 +2208,7 @@ a.contact-card:hover { border-color: var(--lime-line); background: rgba(215, 255
   .contacts-grid { grid-template-columns: 1fr; }
 }
 
-/* v0.23.2: интерактив и анимации главной */
+/* v1.0.0: интерактив и анимации главной */
 .cursor-aura {
   position: fixed;
   left: 0;
@@ -2329,7 +2329,7 @@ a.contact-card:hover { border-color: var(--lime-line); background: rgba(215, 255
   .btn-primary::after { display: none !important; }
 }
 
-/* v0.23.2: второй слой интерактива */
+/* v1.0.0: второй слой интерактива */
 .hero-rotator {
   margin: 14px 0 0;
   color: var(--dim);
